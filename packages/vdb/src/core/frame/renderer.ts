@@ -143,9 +143,9 @@ export interface VDBFrameRenderer {
    */
   readonly shadowGridResolution: number;
   /**
-   * K6.3 EXPERIMENTAL: the network of `multipleScattering: 'mlp'` / `'neural'` ('frame' lighting, grey): data for a
-   * generic small-MLP evaluator (shapes as uniforms, weights in a storage buffer; a new network needs no rebuild).
-   * Default: mjurczyk's trained weights. null: those modes run as 1D diffusion.
+   * K6.3 EXPERIMENTAL: the network of `multipleScattering: 'mlp'` / `'neural'` ('frame' lighting; K7.4a: spectral runs it
+   * once per channel): data for a generic small-MLP evaluator (shapes as uniforms, weights in a storage buffer; a new
+   * network needs no rebuild). Default: our trained weights (K6.N, D36). null: those modes run as 1D diffusion.
    */
   mlp: VDBFrameMlp | null;
   addVolume(slot: VDBVolumeSlot, params?: Partial<VDBFrameVolumeParams>): VDBFrameVolume;
@@ -426,8 +426,8 @@ class FrameRenderer implements VDBFrameRenderer {
       if (shadows) for (const multi of [false, true]) jobs.push(prepareCompute(this.device, vdbFrameGridDensitySpec(source, { multi, maxVolumes: this.#maxVolumes, spectral })));
     }
     if (modes.includes("frame")) {
-      // K6.3: the transmittance variant of the scattered-light term ('mlp' also its feature mips)
-      const scattering = spectral ? "none" : this.#scattering.kind(this.settings, this.mlp);
+      // K6.3: the transmittance variant of the scattered-light term ('mlp' also its feature mips; K7.4a: spectral too)
+      const scattering = this.#scattering.kind(this.settings, this.mlp);
       jobs.push(prepareCompute(this.device, vdbFrameTransmittanceSpec({ scattering, spectral })), prepareCompute(this.device, vdbFrameEnvironmentGridSpec({ spectral })));
       if (vdbFrameScatteringIsMlp(scattering)) jobs.push(prepareCompute(this.device, vdbFrameGridMipSpec({ first: true })), prepareCompute(this.device, vdbFrameGridMipSpec({ first: false })));
     }
@@ -706,7 +706,7 @@ class FrameRenderer implements VDBFrameRenderer {
     if (grid?.drawTransmittance && grid.count > 0) {
       const kind = grid.scattering;
       const version = this.#gridDraws;
-      if (vdbFrameScatteringIsMlp(kind) && this.#scattering.mipsStale(kind, version)) this.#scattering.recordMips(pass, group0, this.#grid!.shadow, version);
+      if (vdbFrameScatteringIsMlp(kind) && this.#scattering.mipsStale(kind, version)) this.#scattering.recordMips(pass, group0, this.#grid!.shadow, version, spectral ? this.#grid!.absorption : null);
       if (kind === "multi-scale" && this.#scattering.mipsStale(kind, version)) {
         pass.end();
         this.#scattering.recordMultiScale(encoder, this.#grid!.shadow, this.#grid!.shadowLayout.origins[grid.count - 1]!, version);
@@ -720,7 +720,8 @@ class FrameRenderer implements VDBFrameRenderer {
       pass.setPipeline(built.pipeline);
       pass.setBindGroup(0, group0);
       pass.setBindGroup(1, this.#transmittanceBind(built.layouts[1]!, gt));
-      const group2 = spectral ? null : this.#scattering.group2(grid.scattering, built.layouts[2]);
+      // K7.4a: spectral 'mlp' binds group 2 too (its absorption mips beside the extinction ones)
+      const group2 = this.#scattering.group2(grid.scattering, built.layouts[2]);
       if (group2) pass.setBindGroup(2, group2);
       // K6.4 spectral: one dispatch over the cascades x the slot groups in use
       pass.dispatchWorkgroups(Math.ceil(r / 4), Math.ceil(r / 4), Math.ceil((r * grid.count * (spectral ? grid.groups : 1)) / 4));
@@ -981,7 +982,8 @@ class FrameRenderer implements VDBFrameRenderer {
     // K6.5: the volume shadow maps alone ('volume' lighting, or no volume in view) need only the grid
     if (!transmittance) return { count, drawGrid, drawTransmittance: false, drawEnvironmentGrid: false, scattering: "none", groups };
     // K6.3: the scattered-light term of the slots ('mlp', 'multi-scale' as a pipeline key; two-sided, octaves uniforms)
-    const scattering = count > 0 && !spectral ? this.#scattering.kind(s, this.mlp) : "none";
+    // K7.4a: spectral 'mlp' runs per channel; spectral 'multi-scale' is 'none' (kind())
+    const scattering = count > 0 ? this.#scattering.kind(s, this.mlp) : "none";
     const last = Math.max(0, count - 1);
     const plan =
       count > 0

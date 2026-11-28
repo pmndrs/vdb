@@ -182,9 +182,10 @@ export function vdbFrameGridDensitySpec(source: VDBVolumeSource, key: VDBFrameGr
  */
 export function vdbFrameTransmittanceSpec(o: { scattering?: VDBFrameScatteringKernel; spectral?: boolean } = {}): VDBComputeSpec {
   const b = TRANSMITTANCE_BINDINGS;
-  // K6.4: spectral runs 'mlp' and 'multi-scale' as 1D diffusion (his isNeural; K7.3 is grey)
+  // K6.4: spectral runs 'multi-scale' as 1D diffusion (K7.3 is grey); K7.4a: 'mlp' runs per channel (his isNeural ran
+  // it as diffusion too)
   const spectral = !!o.spectral;
-  const scattering = spectral ? "none" : (o.scattering ?? "none");
+  const scattering = spectral && o.scattering === "multi-scale" ? "none" : (o.scattering ?? "none");
   const groups: GPUBindGroupLayoutDescriptor[] = [
     GROUP0_LAYOUT,
     {
@@ -205,6 +206,8 @@ export function vdbFrameTransmittanceSpec(o: { scattering?: VDBFrameScatteringKe
         { binding: m.weights, visibility: STAGE.COMPUTE, buffer: { type: "read-only-storage" } },
         { binding: m.shape, visibility: STAGE.COMPUTE, buffer: { type: "uniform" } },
         { binding: m.mips, visibility: STAGE.COMPUTE, texture: { sampleType: "float", viewDimension: "3d" } },
+        // K7.4a spectral: the absorption rgb mips beside the extinction rgb ones
+        ...(spectral ? [{ binding: m.absorptionMips, visibility: STAGE.COMPUTE, texture: { sampleType: "float" as const, viewDimension: "3d" as const } }] : []),
       ],
     });
   } else if (scattering === "multi-scale") {
