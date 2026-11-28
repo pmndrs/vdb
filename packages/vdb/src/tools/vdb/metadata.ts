@@ -20,7 +20,7 @@ function readMetadataValue(reader: ByteReader, type: string, byteLength: number)
   let value: MetadataValue;
   switch (type) {
     case "string":
-      value = reader.fixedString(byteLength);
+      value = reader.textOf(byteLength); // UTF-8, latin1 fallback (K7.17)
       break;
     case "bool":
       value = reader.bool();
