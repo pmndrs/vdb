@@ -29,6 +29,7 @@ import { VDBFrameRenderer, VDBFrameVolume, VDBGridNode, vdbDenseTextures, vdbSpa
 import { NvdbFile, buildFromVdb, nvdbToWvdb, parseVdb, readWvdb, vdbToWvdb, wvdbDenseToNvdb, wvdbDenseVolume, type WvdbDenseVolume } from "@pmndrs/vdb/tools";
 import cloudWvdbUrl from "../../../packages/vdb/test/tools/fixtures/wvdb/cloud_04_variant_0000.wvdb?url";
 import { installPassTimer } from "./k3-pass-timer.js";
+import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
 
 type Vec3 = [number, number, number];
 
@@ -36,6 +37,8 @@ interface Result {
   done: boolean;
   error?: string;
   adapter?: string;
+  /** K3.2f (`?brick=`): the brick cache's counters after the measured frames (misses 0: every level-0 read hit a brick). */
+  brick?: ReturnType<typeof brickCounters>;
   timestampQuery?: boolean;
   config?: Record<string, unknown>;
   /** Median GPU ms per froxel pass (still scene: cached 'frame' grid passes skipped). */
@@ -258,6 +261,7 @@ async function main(): Promise<void> {
       ...(asset.dense ? { stats: { meanNonZero: asset.dense.meanDensity, max: asset.dense.maxDensity, activeVoxels: asset.dense.activeTexels } } : {}),
       ...(asset.indexBox ? { indexBox: asset.indexBox } : {}),
       ...(asset.bbox ? { bbox: asset.bbox } : {}),
+      ...brickOptions(),
     });
     source = s;
     gpuBytes = { source: s.gpuBytes.pool, pyramid: 0, pyramidScratch: 0 }; // K6.11: the LOD bytes are the core source's (demo 15)
@@ -321,6 +325,13 @@ async function main(): Promise<void> {
     await device.queue.onSubmittedWorkDone();
   }
   await timer?.collect();
+  // K3.2f: `?brickWarm=N` frames (the brick cache fills; a cache-off comparison draws the same frames)
+  await brickWarm(async () => {
+    frame();
+    await device.queue.onSubmittedWorkDone();
+  }, frameRenderer, [volume]);
+  await timer?.collect();
+  result.brick = brickCounters(frameRenderer, [volume]);
   result.setupMs = Math.round(performance.now() - t0);
   if (IMAGE) {
     frame();
@@ -485,6 +496,7 @@ async function main(): Promise<void> {
   await device.queue.onSubmittedWorkDone();
   result.frameThroughputMs = (performance.now() - tp0) / FRAMES;
   await timer?.collect();
+  result.brick = brickCounters(frameRenderer, [volume]);
 
   const medians = (rows: Record<string, number>[]) => {
     const names = new Set(rows.flatMap((r) => Object.keys(r)));

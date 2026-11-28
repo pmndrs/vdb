@@ -175,6 +175,15 @@ test.describe("demo 16 — gallery: streaming", () => {
     expect(mean(upsample), detail).toBeGreaterThan(mean(background) + 3);
     // The finest LOD's pages build no shader module or pipeline (the fill kernels and the frame kernels exist by then).
     expect(upsample.frames.filter((f) => f.lod === 2).map((f) => f.builds), detail).toEqual(upsample.frames.filter((f) => f.lod === 2).map(() => 0));
+    // K4.22a: the dense WGSL no longer bakes stats.max, so no page rebuilds a frame kernel: after the first frame, empty
+    // bricks build nothing, and the fill modes build only the GPU filler (its module and two pipelines) at their first
+    // filled page. Before K4.22a: 7 at LOD 1's first page (upsample) and 4 at LOD 1's second (empty bricks).
+    expect(background.frames.slice(1).map((f) => f.builds), detail).toEqual(background.frames.slice(1).map(() => 0));
+    for (const run of [upsample, his]) {
+      const firstFill = run.frames.findIndex((f) => f.filled);
+      expect(run.frames[firstFill]!.builds, detail).toBeLessThanOrEqual(3);
+      expect(run.frames.slice(1).filter((_, i) => i + 1 !== firstFill).map((f) => f.builds), detail).toEqual(run.frames.slice(2).map(() => 0));
+    }
     expect(errors, detail).toEqual([]);
   });
 });

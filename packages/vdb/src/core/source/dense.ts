@@ -352,7 +352,9 @@ fn vdbSrcLodLevels(v: u32) -> f32 {
 }`);
     }
     if (o.profile === "march") {
-      // Dense: no empty-space structure; the march steps everywhere (R1 §4.2).
+      // Dense: no empty-space structure; the march steps everywhere (R1 §4.2). K4.22a: vdbSrcMaxIn is the r8unorm bound
+      // (every texel and every filtered sample is <= 1), not stats.max: baked into the WGSL, a max that moved with each
+      // partial LOD page rebuilt every frame kernel (demo 16: 7 builds at LOD 1's first page). stats.max stays on the CPU.
       lines.push(`fn vdbSrcSkipEmpty(v: u32, o: vec3f, d: vec3f, t0: f32, t1: f32) -> f32 {
   return t0;
 }
@@ -360,7 +362,7 @@ fn vdbSrcSkipSpan(v: u32, o: vec3f, d: vec3f, t0: f32, t1: f32, lod: f32, cutoff
   return vec2f(t0, 1e30);
 }
 fn vdbSrcMaxIn(v: u32, uvwMin: vec3f, uvwMax: vec3f) -> f32 {
-  return ${this.stats.max.toFixed(9)};
+  return 1.0;
 }
 `);
     }

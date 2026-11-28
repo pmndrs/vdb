@@ -106,7 +106,8 @@ isolated) pass the strict bar; ours on hardware is bit-identical to his in 6/7 (
 Done 2026-11-19. Parity against his renderer at 75e7345 on the Apple GPU (Chrome, metal-3): all 48 gating scenes
 (Steps 1, 3, 4, 5, 6) pass the strict bar; 46/48 bit-identical (white smoke max 1/255; two-bunnies 52.6 dB, his
 timer-driven second bunny). Step 7: level-set silhouette IoU 0.994 / 0.996, point count 9,802 = his. Timing gates
-deferred (D25); HDDA off (D30/D31).
+deferred (D25); HDDA off (D30/D31). K3.2f (2026-11-29): the sparse brick cache is built and proven (f32 bit-identical, f16
+bounded) as an internal option; its default waits for the K6.T timing (K3.2f-a).
 
 Compete on rendering (D18). Bring mjurczyk's renderer (three-openvdb, MIT) in as the basis of our three.js
 renderer, re-based on the sparse core, and lift its engine-independent parts into shared foundations that every
@@ -137,7 +138,8 @@ the A/B results are recorded.
 Done 2026-11-18 except owner-machine checks (K4.10, K4.15, K4.17: native OpenVDB/NanoVDB oracles; our `.wvdb` in his
 `WVDBLoader`). Exit gate met: `bunny_cloud.vdb` parses (Blosc, tiles) and round-trips through the oracle; his `.wvdb`
 files decode exactly; coarse-first `.nvdb` first paint 12.3 KiB on smoke (gate 14.8). Also: vector and point grids,
-level-set inactive values/tiles, resample bake, collapse, hostile-input hardening throughout.
+level-set inactive values/tiles, resample bake, collapse, hostile-input hardening throughout. K4.22a (2026-11-29): streamed `.wvdb` pages rebuild no frame kernel; the
+sparse partial-grid counterpart is designed (K4.22a-c, after K3.2f-a).
 
 CPU-side breadth, runnable in parallel from K0 since it touches no GPU code. His MIT `.vdb` reader is the
 reference for parser coverage.

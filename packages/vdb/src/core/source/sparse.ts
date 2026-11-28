@@ -42,6 +42,7 @@ import { vdbBoxPyramidLayout, vdbPackPyramidBlocks, type VDBBoxPyramidLayout } f
 import { vdbSparseDensityStats } from "../../tools/frame/sparse.js";
 import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslOptions } from "./types.js";
 import { packSparseRecord, sparseBindings, sparseSourceWgsl, SPARSE_FLAG, VDB_SPARSE_RECORD_BYTES, type SparseRecord, type SparseWgslConfig } from "./sparse-wgsl.js";
+import { VDBSparseBrickCache, type VDBSparseBrickCounters, type VDBSparseBrickMode } from "./brick-cache.js";
 
 type Vec3 = [number, number, number];
 
@@ -91,6 +92,21 @@ export interface VDBSparseSourceOptions {
   maxVolumes?: number;
   /** Label prefix of the GPU objects. */
   label?: string;
+}
+
+/**
+ * Internal options of {@link vdbSparseSource} (`core/internal.ts`; not part of the public options until the K6.T A/B).
+ * K3.2f: the brick cache (`brick-cache.ts`).
+ */
+export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
+  /** Level-0 density through a brick cache: `'off'` (default), `'f32'` (bit-identical) or `'f16'` (one filtered fetch). */
+  brickCache?: "off" | VDBSparseBrickMode;
+  /** Most atlas bricks (default: 64 MiB of atlas). */
+  brickCapacity?: number;
+  /** Most bricks filled per update (default 1024 f32, 256 f16). */
+  brickBudget?: number;
+  /** Most pages over the volumes (default 2²²); volumes past it read the tree. */
+  brickPagesMax?: number;
 }
 
 /** The pool ids of one volume's channels. `albedo`: one grey grid or three (RGB). */
@@ -396,8 +412,11 @@ class SparseSource implements VDBSparseSource {
   readonly #later = new VDBRetireQueue();
   readonly #mappings = new Set<Promise<void>>();
   #disposed = false;
+  /** K3.2f: the brick cache (null when off) and whether its page layout must be redone. */
+  readonly #bricks: VDBSparseBrickCache | null;
+  #bricksLayout = true;
 
-  constructor(pool: VDBGridPool, o: VDBSparseSourceOptions) {
+  constructor(pool: VDBGridPool, o: VDBSparseSourceInternalOptions) {
     if (!pool || typeof (pool as { info?: unknown }).info !== "function" || !(pool as { device?: unknown }).device) throw bad("pass a VDBGridPool.");
     this.pool = pool;
     this.#device = pool.device;
@@ -425,7 +444,9 @@ class SparseSource implements VDBSparseSource {
     this.maxVolumes = maxVolumes;
     this.#fixedChannels = o.channels ? { ...o.channels } : null;
     if (this.#fixedChannels) Object.assign(this.#channels, { mask: !!o.channels!.mask, albedo: !!o.channels!.albedo, emission: !!o.channels!.emission });
-    this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes };
+    const brick = o.brickCache ?? "off";
+    if (brick !== "off" && brick !== "f32" && brick !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.brickCache)}.`);
+    this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes, ...(brick !== "off" ? { brick } : {}) };
     const helpers: VDBModuleHelper[] = [];
     if (skipEmpty) helpers.push("cellBoundTrilinear", "hddaCellEnd");
     if (lod === "node-average") helpers.push("nodeAverage");
@@ -449,6 +470,28 @@ class SparseSource implements VDBSparseSource {
     } else {
       this.#sampler = null;
     }
+    this.#bricks =
+      brick === "off"
+        ? null
+        : new VDBSparseBrickCache(
+            this.#device,
+            pool,
+            {
+              mode: brick,
+              types: this.#types,
+              maxVolumes,
+              label: this.#label,
+              ...(o.brickCapacity !== undefined ? { capacity: o.brickCapacity } : {}),
+              ...(o.brickBudget !== undefined ? { budget: o.brickBudget } : {}),
+              ...(o.brickPagesMax !== undefined ? { pagesMax: o.brickPagesMax } : {}),
+            },
+            { retire: (destroy) => this.#retire(destroy), rebind: () => this.#ownVersion++ },
+          );
+  }
+
+  /** K3.2f: the brick cache (null when off), for counters, tests and probes. */
+  get brickCache(): VDBSparseBrickCache | null {
+    return this.#bricks;
   }
 
   // ---- VDBVolumeSourceInfo (aggregates over the live volumes; per volume, read the slot) ----
@@ -540,6 +583,7 @@ class SparseSource implements VDBSparseSource {
     for (const k of Object.keys(channels) as (keyof VDBVolumeChannels)[]) if (channels[k]) this.#channels[k] = true;
     this.#attachPyramid(volume);
     this.#tableDirty = true;
+    this.#bricksLayout = true;
     return volume;
   }
 
@@ -553,6 +597,7 @@ class SparseSource implements VDBSparseSource {
     // Not mapping yet: its copy may sit in an encoder that is not submitted (mapping ones free themselves).
     if (r && !r.mapping) this.#retire(() => r.buffer.destroy());
     this.#tableDirty = true;
+    this.#bricksLayout = true;
   }
 
   #attachPyramid(volume: SparseVolume): void {
@@ -671,6 +716,7 @@ class SparseSource implements VDBSparseSource {
     volume.layoutRevision = revision;
     volume.layoutPoolRevision = pool.revision;
     this.#tableDirty = true;
+    this.#bricksLayout = true;
     return true;
   }
 
@@ -712,6 +758,15 @@ class SparseSource implements VDBSparseSource {
     this.pyramidBuilds += builds;
 
     this.#stats(encoder);
+
+    // K3.2f: the brick cache after the pool's update (its fills read the resident images) and before the frame's passes.
+    if (this.#bricks) {
+      if (this.#bricksLayout) {
+        this.#bricksLayout = false;
+        this.#bricks.layout(this.volumes);
+      }
+      this.#bricks.update(encoder);
+    }
 
     if (this.#tableDirty) {
       this.#tableDirty = false;
@@ -768,6 +823,7 @@ class SparseSource implements VDBSparseSource {
 
   async settled(): Promise<void> {
     while (this.#mappings.size) await Promise.all([...this.#mappings]);
+    await this.#bricks?.settled();
   }
 
   // ---- group-2 contract ----
@@ -791,7 +847,7 @@ class SparseSource implements VDBSparseSource {
 
   layoutEntries(slot: VDBSlot, visibility: GPUShaderStageFlags = STAGE_FRAGMENT_COMPUTE): GPUBindGroupLayoutEntry[] {
     this.#check();
-    const b = sparseBindings(checkSlot(slot, "layoutEntries"), this.lod);
+    const b = sparseBindings(checkSlot(slot, "layoutEntries"), this.lod, this.#wgslBase.brick);
     const entries: GPUBindGroupLayoutEntry[] = [
       ...vdbModuleEntries({ slot, visibility }),
       { binding: b.table, visibility, buffer: { type: "uniform", minBindingSize: this.maxVolumes * VDB_SPARSE_RECORD_BYTES } },
@@ -800,17 +856,19 @@ class SparseSource implements VDBSparseSource {
       entries.push({ binding: b.pyramid, visibility, texture: { sampleType: "float", viewDimension: "3d" } });
       entries.push({ binding: b.sampler!, visibility, sampler: { type: "filtering" } });
     }
+    if (b.brick) entries.push(...this.#bricks!.layoutEntries(b.brick, visibility));
     return entries;
   }
 
   bindEntries(slot: VDBSlot): GPUBindGroupEntry[] {
     this.#check();
-    const b = sparseBindings(checkSlot(slot, "bindEntries"), this.lod);
+    const b = sparseBindings(checkSlot(slot, "bindEntries"), this.lod, this.#wgslBase.brick);
     const entries: GPUBindGroupEntry[] = [this.pool.bindGroupEntry(slot), { binding: b.table, resource: { buffer: this.#table } }];
     if (b.pyramid !== null) {
       entries.push({ binding: b.pyramid, resource: this.#atlas!.createView({ dimension: "3d" }) });
       entries.push({ binding: b.sampler!, resource: this.#sampler! });
     }
+    if (b.brick) entries.push(...this.#bricks!.bindEntries(b.brick));
     return entries;
   }
 
@@ -829,6 +887,7 @@ class SparseSource implements VDBSparseSource {
     this.#slots.length = 0;
     this.#atlas?.destroy();
     this.#atlas = null;
+    this.#bricks?.dispose();
     this.#table.destroy();
   }
 }
@@ -843,4 +902,14 @@ class SparseSource implements VDBSparseSource {
  */
 export function vdbSparseSource(pool: VDBGridPool, options: VDBSparseSourceOptions = {}): VDBSparseSource {
   return new SparseSource(pool, options);
+}
+
+/** K3.2f (internal): the brick cache's counters of a source made with `brickCache` (null when off). */
+export function vdbSparseBrickCacheInfo(source: VDBSparseSource): VDBSparseBrickCounters | null {
+  return (source as unknown as { brickCache?: VDBSparseBrickCache | null }).brickCache?.counters ?? null;
+}
+
+/** K3.2f (internal): the brick cache of a source (null when off), for tests and probes. */
+export function vdbSparseBrickCache(source: VDBSparseSource): VDBSparseBrickCache | null {
+  return (source as unknown as { brickCache?: VDBSparseBrickCache | null }).brickCache ?? null;
 }

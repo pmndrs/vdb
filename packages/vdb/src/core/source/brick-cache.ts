@@ -1,0 +1,674 @@
+/**
+ * K3.2f: the brick cache of the core sparse source (`vdbSparseSource`, internal option `brickCache`; design in
+ * docs/archive/handoffs/K3-2d.md, built and measured in K3-2f.md). CPU side and twins: `tools/frame/brick-cache.ts`.
+ *
+ * The level-0 density samples of a sparse source read the tree: 8 lower-node lookups and value decodes per sample
+ * (K3.2d). The cache decodes the 8³ blocks the frames touch into a dense atlas of 9³ bricks (the block plus a
+ * +x/+y/+z apron, so the 8 taps of every sample based in the block sit in one brick) and keeps a page table:
+ *
+ * - **Pages buffer** (storage, read): a header of 4 words per volume slot (first page, pages per axis; first page
+ *   `0xffffffff` = no pages, the volume reads the tree), then one word per page: 0 = not resident, else brick slot + 1.
+ * - **Marks buffer** (storage, read_write): one bit per page, set by the sampler on every page it reads (resident or
+ *   not). `update()` copies it into a readback buffer and clears it; once mapped, {@link VDBBrickResidency} gives the
+ *   marked pages without a brick a slot (least recently marked out first) and the next `update()` records the fills.
+ * - **Atlas**: `'f32'`: r32float, filled through a storage texture, sampled with 8 `textureLoad`s and the vendored
+ *   lerp order: bit-identical to the tree sampler. `'f16'`: r16float (core WebGPU has no r16float storage texture:
+ *   f16 words in a staging buffer, then one `copyBufferToTexture` per brick), sampled with ONE hardware-filtered fetch;
+ *   not identical (f16 values, quantized filter weights on some GPUs): the bound is `vdbBrickHalfBound`.
+ *
+ * A page that is not resident is a miss: the sampler reads the tree, so the f32 cache is exact from the first frame
+ * and only gets faster; a page marked in frame k is resident from about frame k + 2 (the marks' readback latency).
+ * An image change (`imageRevision`) drops the volume's bricks; a layout change (volumes added, removed or re-laid
+ * out) keeps the bricks of volumes whose page range is unchanged.
+ */
+
+import { VDBError } from "../errors.js";
+import type { VDBGridPool, VDBGridInfo } from "../pool/pool.js";
+import type { VDBGridTypeName } from "../types.js";
+import { vdbModuleEntries, vdbModuleWgsl } from "../wgsl/generate.js";
+import { COMPUTE_SLOT } from "../compute/shared.js";
+import {
+  VDBBrickResidency,
+  VDB_BRICK_NO_PAGES,
+  VDB_BRICK_SIDE,
+  vdbBrickOrigin,
+  vdbBrickPageLayout,
+  type VDBBrickPageLayout,
+} from "../../tools/frame/brick-cache.js";
+
+/** The atlas format of the cache. */
+export type VDBSparseBrickMode = "f32" | "f16";
+
+/** Internal options of the brick cache (`VDBSparseSourceInternalOptions`). */
+export interface VDBSparseBrickOptions {
+  /** `'f32'` (bit-identical to the tree) or `'f16'` (one filtered fetch; bounded). */
+  readonly mode: VDBSparseBrickMode;
+  /** Most bricks the atlas may hold (default: what fits in 64 MiB of atlas, rows padded to 256 bytes). */
+  readonly capacity?: number;
+  /** Most bricks filled per `update()` (default 1024 for f32, 256 for f16: its staging is 20.25 KiB a brick). */
+  readonly budget?: number;
+  /** Most pages over all volumes; volumes past it read the tree (default 2²², 16 MiB of page table). */
+  readonly pagesMax?: number;
+}
+
+/** What the cache did (K3.2f counters; `vdbSparseBrickCacheInfo`). */
+export interface VDBSparseBrickCounters {
+  readonly mode: VDBSparseBrickMode;
+  /** Atlas slots now (grows by layers up to `capacityMax`). */
+  readonly capacity: number;
+  readonly capacityMax: number;
+  /** Pages over all volumes, and the volumes that have none (past `pagesMax`). */
+  readonly pages: number;
+  readonly volumesWithoutPages: number;
+  /** Pages with a brick. */
+  readonly resident: number;
+  /** The last observation: pages the sampler marked, marked pages without a brick, misses left without one. */
+  readonly marked: number;
+  readonly misses: number;
+  readonly overflow: number;
+  /** Totals: bricks filled, bricks evicted, observations applied, bricks dropped by image or layout changes. */
+  readonly fills: number;
+  readonly fillsLast: number;
+  readonly evictions: number;
+  readonly observations: number;
+  readonly dropped: number;
+  /** GPU bytes the cache allocated. */
+  readonly bytes: { readonly atlas: number; readonly pages: number; readonly marks: number; readonly staging: number; readonly readback: number; readonly jobs: number };
+}
+
+const BUFFER = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, STORAGE: 0x80 } as const;
+const TEXTURE = { COPY_SRC: 0x1, COPY_DST: 0x2, TEXTURE_BINDING: 0x4, STORAGE_BINDING: 0x8 } as const;
+const STAGE_COMPUTE = 0x4;
+/** Bricks per atlas row and column (the atlas grows along z, one layer of 16 × 16 bricks at a time). */
+const ATLAS_BRICKS_XY = 16;
+const LAYER = ATLAS_BRICKS_XY * ATLAS_BRICKS_XY;
+/** f16 staging: one brick is 81 rows of 256 bytes (64 words): 9 texels of 2 bytes per row, padded. */
+const STAGING_ROW_WORDS = 64;
+const STAGING_BRICK_BYTES = VDB_BRICK_SIDE * VDB_BRICK_SIDE * STAGING_ROW_WORDS * 4;
+const DEFAULT_ATLAS_BYTES = 64 * 1024 * 1024;
+const DEFAULT_PAGES_MAX = 1 << 22;
+const align = (n: number, a: number) => Math.ceil(n / a) * a;
+
+const bad = (message: string) => new VDBError("VDB_BAD_OPTION", `vdbSparseSource: ${message}`);
+
+/** Bytes of the zero-filled atlas (Dawn clears a new texture through one buffer, rows padded to 256 bytes; Traps). */
+function atlasClearBytes(mode: VDBSparseBrickMode, layers: number): number {
+  const row = align(ATLAS_BRICKS_XY * VDB_BRICK_SIDE * (mode === "f32" ? 4 : 2), 256);
+  return row * ATLAS_BRICKS_XY * VDB_BRICK_SIDE * layers * VDB_BRICK_SIDE;
+}
+
+/** The fill kernels: one workgroup per brick, the 9³ tree values through `vdbReadValue` (twin `vdbBrickFillCpu`). */
+export function vdbBrickFillWgsl(mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[]): string {
+  const out =
+    mode === "f32"
+      ? `@group(1) @binding(1) var brickOut: texture_storage_3d<r32float, write>;`
+      : `@group(1) @binding(1) var<storage, read_write> brickOut: array<u32>;`;
+  const body =
+    mode === "f32"
+      ? `    let n = textureDimensions(brickOut) / 9u;
+    let o = vec3u(slot % n.x, (slot / n.x) % n.y, slot / (n.x * n.y)) * 9u;
+    for (var i = lid.x; i < 729u; i += 64u) {
+        let l = vec3u(i % 9u, (i / 9u) % 9u, i / 81u);
+        textureStore(brickOut, o + l, vec4f(vdbReadValue(&acc, origin + vec3i(l)), 0.0, 0.0, 0.0));
+    }`
+      : `    // 81 rows of 5 words (texels 2w, 2w + 1; texel 9 is padding) at 64 words a row.
+    for (var i = lid.x; i < 405u; i += 64u) {
+        let w = i % 5u;
+        let row = i / 5u;
+        let ijk = origin + vec3i(vec3u(2u * w, row % 9u, row / 9u));
+        let lo = brickHalf(vdbReadValue(&acc, ijk));
+        var hi = 0u;
+        if w < 4u {
+            hi = brickHalf(vdbReadValue(&acc, ijk + vec3i(1, 0, 0)));
+        }
+        brickOut[wid.x * ${VDB_BRICK_SIDE * VDB_BRICK_SIDE * STAGING_ROW_WORDS}u + row * ${STAGING_ROW_WORDS}u + w] = lo | (hi << 16u);
+    }`;
+  const half =
+    mode === "f16"
+      ? `
+// f32 -> f16 bits, round to nearest even (tools vdbFloatToHalf, after NanoVDB HalfLite; as K7.3's msHalf).
+fn brickHalf(v: f32) -> u32 {
+    let bits = bitcast<u32>(v);
+    let ui = bits & 0x7fffffffu;
+    var h = (bits >> 16u) & 0x8000u;
+    if ui >= 0x38800000u {
+        if ui >= 0x7f800000u {
+            h = h | 0x7c00u;
+            if ui == 0x7f800000u {
+                return h;
+            }
+            let m = (ui & 0x7fffffu) >> 13u;
+            return h | m | select(0u, 1u, m == 0u);
+        }
+        if ui > 0x477fefffu {
+            return h | 0x7c00u;
+        }
+        let r = ui - 0x38000000u;
+        return h | ((r + 0x00000fffu + ((r >> 13u) & 1u)) >> 13u);
+    }
+    if ui < 0x33000001u {
+        return h;
+    }
+    let shift = 0x7eu - (ui >> 23u);
+    let m = 0x800000u | (ui & 0x7fffffu);
+    let r = m << (32u - shift);
+    h = h | (m >> shift);
+    if r > 0x80000000u || (r == 0x80000000u && (h & 1u) != 0u) {
+        h = h + 1u;
+    }
+    return h;
+}`
+      : "";
+  return `${vdbModuleWgsl({ slot: COMPUTE_SLOT, types, profile: "read" })}
+// K3.2f brick fill (${mode}): job = (brick origin xyz, slot), then (grid id, 0, 0, 0).
+@group(1) @binding(0) var<storage, read> brickJobs: array<vec4i>;
+${out}
+${half}
+@compute @workgroup_size(64)
+fn vdbBrickFillCs(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+    let a = brickJobs[2u * wid.x];
+    let origin = a.xyz;
+    let slot = u32(a.w);
+    var acc = vdbAccessorInit(u32(brickJobs[2u * wid.x + 1u].x));
+${body}
+}
+`;
+}
+
+interface FillPipeline {
+  readonly pipeline: GPUComputePipeline;
+  readonly group0: GPUBindGroupLayout;
+  readonly group1: GPUBindGroupLayout;
+}
+
+const fillPipelines = new WeakMap<GPUDevice, Map<string, FillPipeline>>();
+
+function fillPipeline(device: GPUDevice, mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[]): FillPipeline {
+  let byKey = fillPipelines.get(device);
+  if (!byKey) fillPipelines.set(device, (byKey = new Map()));
+  const key = `${mode}:${types.join(",")}`;
+  const hit = byKey.get(key);
+  if (hit) return hit;
+  const group0 = device.createBindGroupLayout({ label: `vdb brick fill ${mode} group 0`, entries: vdbModuleEntries({ slot: COMPUTE_SLOT, visibility: STAGE_COMPUTE }) });
+  const group1 = device.createBindGroupLayout({
+    label: `vdb brick fill ${mode} group 1`,
+    entries: [
+      { binding: 0, visibility: STAGE_COMPUTE, buffer: { type: "read-only-storage" } },
+      mode === "f32"
+        ? { binding: 1, visibility: STAGE_COMPUTE, storageTexture: { access: "write-only", format: "r32float", viewDimension: "3d" } }
+        : { binding: 1, visibility: STAGE_COMPUTE, buffer: { type: "storage" } },
+    ],
+  });
+  const module = device.createShaderModule({ label: `vdb brick fill ${mode}`, code: vdbBrickFillWgsl(mode, types) });
+  const pipeline = device.createComputePipeline({
+    label: `vdb brick fill ${mode}`,
+    layout: device.createPipelineLayout({ bindGroupLayouts: [group0, group1] }),
+    compute: { module, entryPoint: "vdbBrickFillCs" },
+  });
+  const p = { pipeline, group0, group1 };
+  byKey.set(key, p);
+  return p;
+}
+
+/** A volume of the source, as the cache sees it. */
+export interface VDBBrickVolume {
+  readonly v: number;
+  readonly removed: boolean;
+  readonly ids: { readonly density: number };
+  readonly indexBox: { readonly min: readonly number[]; readonly max: readonly number[] };
+}
+
+interface Region {
+  readonly volume: VDBBrickVolume;
+  readonly gridId: number;
+  readonly layout: VDBBrickPageLayout;
+  /** First page (global), or -1 when the volume has no pages. */
+  readonly base: number;
+  /** The density imageRevision the bricks hold (-1: none yet). */
+  revision: number;
+  /** The grid is resident with that revision: its pages may be filled. */
+  ready: boolean;
+}
+
+interface MarksReadback {
+  readonly buffer: GPUBuffer;
+  readonly epoch: number;
+  readonly recordedAt: number;
+  mapping: Promise<void> | null;
+}
+
+/** The cache of one sparse source (owned by it; see the file comment). */
+export class VDBSparseBrickCache {
+  readonly mode: VDBSparseBrickMode;
+  readonly #device: GPUDevice;
+  readonly #pool: VDBGridPool;
+  readonly #types: readonly VDBGridTypeName[];
+  readonly #label: string;
+  readonly #maxVolumes: number;
+  readonly #budget: number;
+  readonly #pagesMax: number;
+  readonly #capacityMax: number;
+  readonly #retire: (destroy: () => void) => void;
+  readonly #rebind: () => void;
+  readonly #residency: VDBBrickResidency;
+  #regions: Region[] = [];
+  #pages = 0;
+  /** CPU mirror of the pages buffer (header, then entries) and its dirty word range. */
+  #table: Uint32Array<ArrayBuffer>;
+  #dirty: [number, number] = [0, 0];
+  #pagesBuffer: GPUBuffer;
+  #marks: GPUBuffer;
+  #atlas: GPUTexture;
+  #layers = 1;
+  #sampler: GPUSampler | null;
+  #staging: GPUBuffer | null = null;
+  #jobs: GPUBuffer | null = null;
+  #readback: MarksReadback | null = null;
+  #spare: GPUBuffer | null = null;
+  #observation: { bits: Uint32Array; epoch: number } | null = null;
+  #epoch = 0;
+  #updates = 0;
+  /** The update at which the marks buffer was last cleared or made (its marks start after it). */
+  #marksFrom = 1;
+  readonly #mappings = new Set<Promise<void>>();
+  #counters = { marked: 0, misses: 0, overflow: 0, fills: 0, fillsLast: 0, evictions: 0, observations: 0, dropped: 0 };
+
+  constructor(
+    device: GPUDevice,
+    pool: VDBGridPool,
+    o: VDBSparseBrickOptions & { types: readonly VDBGridTypeName[]; maxVolumes: number; label: string },
+    hooks: { retire: (destroy: () => void) => void; rebind: () => void },
+  ) {
+    if (o.mode !== "f32" && o.mode !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.mode)}.`);
+    this.mode = o.mode;
+    this.#device = device;
+    this.#pool = pool;
+    this.#types = o.types;
+    this.#label = `${o.label} bricks`;
+    this.#maxVolumes = o.maxVolumes;
+    this.#retire = hooks.retire;
+    this.#rebind = hooks.rebind;
+    const limits = (device.limits ?? {}) as { maxTextureDimension3D?: number; maxBufferSize?: number };
+    const maxLayers = Math.max(1, Math.floor((limits.maxTextureDimension3D ?? 2048) / VDB_BRICK_SIDE));
+    // Dawn's zero-fill of a new texture goes through one buffer of its padded size: stay under half maxBufferSize.
+    const clearCap = Math.max(1, Math.floor(Math.min(DEFAULT_ATLAS_BYTES, (limits.maxBufferSize ?? 268435456) / 2) / atlasClearBytes(o.mode, 1)));
+    const layersMax = Math.min(maxLayers, clearCap);
+    const capacity = o.capacity ?? layersMax * LAYER;
+    if (!Number.isInteger(capacity) || capacity < 1) throw bad(`brickCapacity must be a positive integer, got ${o.capacity}.`);
+    this.#capacityMax = Math.min(capacity, maxLayers * LAYER);
+    this.#budget = o.budget ?? (o.mode === "f32" ? 1024 : 256);
+    if (!Number.isInteger(this.#budget) || this.#budget < 1 || this.#budget > 65535) throw bad(`brickBudget must be an integer in [1, 65535], got ${o.budget}.`);
+    this.#pagesMax = o.pagesMax ?? DEFAULT_PAGES_MAX;
+    if (!Number.isInteger(this.#pagesMax) || this.#pagesMax < 0) throw bad(`brickPagesMax must be a non-negative integer, got ${o.pagesMax}.`);
+    this.#residency = new VDBBrickResidency(Math.min(LAYER, this.#capacityMax));
+    this.#table = new Uint32Array(4 * this.#maxVolumes).fill(VDB_BRICK_NO_PAGES);
+    this.#pagesBuffer = this.#newPages(this.#table.length);
+    this.#dirty = [0, this.#table.length];
+    this.#marks = this.#newMarks(0);
+    this.#atlas = this.#newAtlas(1);
+    this.#sampler =
+      o.mode === "f16"
+        ? device.createSampler({
+            label: `${this.#label} sampler`,
+            magFilter: "linear",
+            minFilter: "linear",
+            mipmapFilter: "nearest",
+            addressModeU: "clamp-to-edge",
+            addressModeV: "clamp-to-edge",
+            addressModeW: "clamp-to-edge",
+          })
+        : null;
+  }
+
+  #newPages(words: number): GPUBuffer {
+    return this.#device.createBuffer({ label: `${this.#label} pages`, size: align(words * 4, 16), usage: BUFFER.STORAGE | BUFFER.COPY_DST });
+  }
+
+  #newMarks(pages: number): GPUBuffer {
+    return this.#device.createBuffer({ label: `${this.#label} marks`, size: Math.max(16, align(Math.ceil(pages / 32) * 4, 16)), usage: BUFFER.STORAGE | BUFFER.COPY_SRC | BUFFER.COPY_DST });
+  }
+
+  #newAtlas(layers: number): GPUTexture {
+    const n = ATLAS_BRICKS_XY * VDB_BRICK_SIDE;
+    return this.#device.createTexture({
+      label: `${this.#label} atlas`,
+      size: [n, n, layers * VDB_BRICK_SIDE],
+      dimension: "3d",
+      format: this.mode === "f32" ? "r32float" : "r16float",
+      usage: TEXTURE.TEXTURE_BINDING | TEXTURE.COPY_SRC | TEXTURE.COPY_DST | (this.mode === "f32" ? TEXTURE.STORAGE_BINDING : 0),
+    });
+  }
+
+  /** The atlas (for probes and readbacks). */
+  get atlas(): GPUTexture {
+    return this.#atlas;
+  }
+
+  /** Pages buffer words before the first page entry (the per-volume header). */
+  get headerWords(): number {
+    return 4 * this.#maxVolumes;
+  }
+
+  /** The CPU mirror of the pages buffer (header, then entries), for tests. */
+  get table(): Uint32Array {
+    return this.#table;
+  }
+
+  /** The page layout of a volume slot and its first page (-1: no pages), for tests and probes. */
+  region(v: number): { base: number; layout: VDBBrickPageLayout; gridId: number } | null {
+    const r = this.#regions.find((x) => x.volume.v === v);
+    return r ? { base: r.base, layout: r.layout, gridId: r.gridId } : null;
+  }
+
+  get counters(): VDBSparseBrickCounters {
+    const t = this.#atlas;
+    const c = this.#counters;
+    return {
+      mode: this.mode,
+      capacity: this.#residency.capacity,
+      capacityMax: this.#capacityMax,
+      pages: this.#pages,
+      volumesWithoutPages: this.#regions.filter((r) => r.base < 0).length,
+      resident: this.#residency.resident,
+      marked: c.marked,
+      misses: c.misses,
+      overflow: c.overflow,
+      fills: c.fills,
+      fillsLast: c.fillsLast,
+      evictions: c.evictions,
+      observations: c.observations,
+      dropped: c.dropped,
+      bytes: {
+        atlas: t.width * t.height * t.depthOrArrayLayers * (this.mode === "f32" ? 4 : 2),
+        pages: this.#pagesBuffer.size,
+        marks: this.#marks.size,
+        staging: this.#staging?.size ?? 0,
+        readback: (this.#readback?.buffer.size ?? 0) + (this.#spare?.size ?? 0),
+        jobs: this.#jobs?.size ?? 0,
+      },
+    };
+  }
+
+  // ---- layout ----
+
+  /** Re-lays the page ranges out over `volumes` (slot order); keeps the bricks of unchanged ranges. */
+  layout(volumes: readonly VDBBrickVolume[]): void {
+    const old = this.#regions;
+    const next: Region[] = [];
+    let pages = 0;
+    for (const volume of [...volumes].sort((a, b) => a.v - b.v)) {
+      const layout = vdbBrickPageLayout(volume.indexBox);
+      const fits = pages + layout.count <= this.#pagesMax;
+      const prev = old.find((r) => r.volume === volume);
+      const same = prev && prev.base >= 0 && fits && prev.gridId === volume.ids.density && prev.layout.blockMin.every((x, a) => x === layout.blockMin[a]) && prev.layout.dims.every((x, a) => x === layout.dims[a]);
+      next.push({ volume, gridId: volume.ids.density, layout, base: fits ? pages : -1, revision: same ? prev.revision : -1, ready: same ? prev.ready : false });
+      if (fits) pages += layout.count;
+    }
+    // Pages of kept regions move to their new base; every other brick is freed.
+    const to = (page: number): number => {
+      const r = old.find((x) => x.base >= 0 && page >= x.base && page < x.base + x.layout.count);
+      const n = r ? next.find((x) => x.volume === r.volume && x.revision >= 0 && x.base >= 0) : undefined;
+      return r && n ? page - r.base + n.base : -1;
+    };
+    this.#counters.dropped += this.#residency.drop((page) => to(page) >= 0).length;
+    this.#residency.remap(to);
+    this.#regions = next;
+    const grewMarks = Math.ceil(pages / 32) * 4 > this.#marks.size;
+    this.#pages = pages;
+    this.#epoch++;
+    this.#observation = null;
+    // The whole table again: the header, then each resident page's slot.
+    const table = new Uint32Array(this.headerWords + pages).fill(0);
+    table.fill(VDB_BRICK_NO_PAGES, 0, this.headerWords);
+    for (const r of next) {
+      if (r.base < 0) continue;
+      table.set([r.base, ...r.layout.dims], 4 * r.volume.v);
+    }
+    for (const [page, slot] of this.#residency.entries()) table[this.headerWords + page] = slot + 1;
+    this.#table = table;
+    this.#dirty = [0, table.length];
+    if (table.length * 4 > this.#pagesBuffer.size) {
+      const old = this.#pagesBuffer;
+      this.#retire(() => old.destroy());
+      this.#pagesBuffer = this.#newPages(table.length + (table.length >> 1));
+      this.#rebind();
+    }
+    // New page numbers: the marks of the old layout mean nothing now, start from a clear buffer.
+    const oldMarks = this.#marks;
+    this.#retire(() => oldMarks.destroy());
+    this.#marks = this.#newMarks(grewMarks ? pages + (pages >> 1) : Math.max(pages, (this.#marks.size / 4) * 32));
+    // layout() runs in the source's update just before this cache's: that update's frame is the first to mark it.
+    this.#marksFrom = this.#updates + 1;
+    this.#rebind();
+  }
+
+  // ---- per update ----
+
+  #setEntry(page: number, value: number): void {
+    const w = this.headerWords + page;
+    this.#table[w] = value;
+    this.#dirty = this.#dirty[0] === this.#dirty[1] ? [w, w + 1] : [Math.min(this.#dirty[0], w), Math.max(this.#dirty[1], w + 1)];
+  }
+
+  /** Drops a region's bricks (its image changed). */
+  #dropRegion(r: Region): void {
+    if (r.base < 0) return;
+    const dropped = this.#residency.drop((page) => page < r.base || page >= r.base + r.layout.count);
+    for (const page of dropped) this.#setEntry(page, 0);
+    this.#counters.dropped += dropped.length;
+  }
+
+  /** Grows the atlas by layers (copying the old one) so `slots` fit, up to the capacity; returns the new capacity. */
+  #grow(encoder: GPUCommandEncoder, slots: number): void {
+    const want = Math.min(this.#capacityMax, slots);
+    if (want <= this.#residency.capacity) return;
+    let layers = this.#layers;
+    while (layers * LAYER < want) layers *= 2;
+    layers = Math.min(layers, Math.ceil(this.#capacityMax / LAYER));
+    const old = this.#atlas;
+    const next = this.#newAtlas(layers);
+    encoder.copyTextureToTexture({ texture: old }, { texture: next }, [old.width, old.height, old.depthOrArrayLayers]);
+    this.#retire(() => old.destroy());
+    this.#atlas = next;
+    this.#layers = layers;
+    this.#residency.grow(Math.min(this.#capacityMax, layers * LAYER));
+    this.#rebind();
+  }
+
+  /**
+   * One update (after the pool's, in the same encoder): drops the bricks of changed images, applies the last marks
+   * (allocations, evictions, fills recorded into `encoder`), writes the page table, and copies this window's marks out.
+   */
+  update(encoder: GPUCommandEncoder): void {
+    this.#updates++;
+    for (const r of this.#regions) {
+      let info: VDBGridInfo;
+      try {
+        info = this.#pool.info(r.gridId);
+      } catch {
+        r.ready = false;
+        continue;
+      }
+      if (info.imageRevision !== r.revision) {
+        if (r.revision >= 0) this.#dropRegion(r);
+        r.ready = false;
+        if (info.resident) {
+          r.revision = info.imageRevision;
+          r.ready = true;
+        }
+      } else if (!info.resident) {
+        r.ready = false;
+      } else {
+        r.ready = true;
+      }
+    }
+    const obs = this.#observation;
+    if (obs && obs.epoch === this.#epoch) {
+      this.#observation = null;
+      this.#apply(encoder, obs.bits);
+    }
+    if (this.#dirty[1] > this.#dirty[0]) {
+      const [lo, hi] = this.#dirty;
+      this.#device.queue.writeBuffer(this.#pagesBuffer, lo * 4, new Uint8Array(this.#table.buffer as ArrayBuffer, lo * 4, (hi - lo) * 4));
+      this.#dirty = [0, 0];
+    }
+    this.#marksOut(encoder);
+  }
+
+  #apply(encoder: GPUCommandEncoder, bits: Uint32Array): void {
+    const marked: number[] = [];
+    let missing = 0;
+    const ready = this.#regions.filter((r) => r.ready && r.base >= 0);
+    for (let w = 0; w < bits.length; w++) {
+      let word = bits[w]!;
+      while (word !== 0) {
+        const bit = 31 - Math.clz32(word & -word);
+        word &= word - 1;
+        const page = w * 32 + bit;
+        if (page >= this.#pages) continue;
+        // Only pages of resident images take a brick (the others keep reading the tree).
+        if (!ready.some((r) => page >= r.base && page < r.base + r.layout.count)) continue;
+        marked.push(page);
+        if (this.#residency.slotOf(page) < 0) missing++;
+      }
+    }
+    if (this.#residency.resident + Math.min(missing, this.#budget) > this.#residency.capacity) this.#grow(encoder, this.#residency.resident + Math.min(missing, this.#budget));
+    const o = this.#residency.observe(marked, this.#updates, this.#budget);
+    const c = this.#counters;
+    c.observations++;
+    c.marked = marked.length;
+    c.misses = o.misses;
+    c.overflow = o.overflow;
+    c.evictions += o.evicted.length;
+    c.fillsLast = o.allocated.length;
+    for (const page of o.evicted) this.#setEntry(page, 0);
+    if (o.allocated.length === 0) return;
+    const jobs = new Int32Array(o.allocated.length * 8);
+    o.allocated.forEach(([page, slot], j) => {
+      const r = ready.find((x) => page >= x.base && page < x.base + x.layout.count)!;
+      const origin = vdbBrickOrigin(r.layout, page - r.base);
+      jobs.set([origin[0], origin[1], origin[2], slot, r.gridId, 0, 0, 0], j * 8);
+      this.#setEntry(page, slot + 1);
+    });
+    this.#fill(encoder, jobs, o.allocated.map(([, slot]) => slot));
+    c.fills += o.allocated.length;
+  }
+
+  #fill(encoder: GPUCommandEncoder, jobs: Int32Array, slots: readonly number[]): void {
+    const device = this.#device;
+    const count = slots.length;
+    if (!this.#jobs || this.#jobs.size < jobs.byteLength) {
+      const old = this.#jobs;
+      if (old) this.#retire(() => old.destroy());
+      this.#jobs = device.createBuffer({ label: `${this.#label} jobs`, size: align(Math.max(jobs.byteLength, this.#budget * 32), 16), usage: BUFFER.STORAGE | BUFFER.COPY_DST });
+    }
+    device.queue.writeBuffer(this.#jobs, 0, new Uint8Array(jobs.buffer as ArrayBuffer));
+    if (this.mode === "f16" && (!this.#staging || this.#staging.size < count * STAGING_BRICK_BYTES)) {
+      const old = this.#staging;
+      if (old) this.#retire(() => old.destroy());
+      this.#staging = device.createBuffer({ label: `${this.#label} staging`, size: Math.max(count, Math.min(this.#budget, 64)) * STAGING_BRICK_BYTES, usage: BUFFER.STORAGE | BUFFER.COPY_SRC });
+    }
+    const p = fillPipeline(device, this.mode, this.#types);
+    const group0 = device.createBindGroup({ label: `${this.#label} fill group 0`, layout: p.group0, entries: [this.#pool.bindGroupEntry(COMPUTE_SLOT)] });
+    const group1 = device.createBindGroup({
+      label: `${this.#label} fill group 1`,
+      layout: p.group1,
+      entries: [
+        { binding: 0, resource: { buffer: this.#jobs, size: align(jobs.byteLength, 16) } },
+        { binding: 1, resource: this.mode === "f32" ? this.#atlas.createView({ dimension: "3d" }) : { buffer: this.#staging! } },
+      ],
+    });
+    const pass = encoder.beginComputePass({ label: `${this.#label} fill` });
+    pass.setPipeline(p.pipeline);
+    pass.setBindGroup(0, group0);
+    pass.setBindGroup(1, group1);
+    pass.dispatchWorkgroups(count);
+    pass.end();
+    if (this.mode === "f16") {
+      slots.forEach((slot, j) => {
+        const origin = [slot % ATLAS_BRICKS_XY, Math.floor(slot / ATLAS_BRICKS_XY) % ATLAS_BRICKS_XY, Math.floor(slot / LAYER)].map((c) => c * VDB_BRICK_SIDE);
+        encoder.copyBufferToTexture(
+          { buffer: this.#staging!, offset: j * STAGING_BRICK_BYTES, bytesPerRow: STAGING_ROW_WORDS * 4, rowsPerImage: VDB_BRICK_SIDE },
+          { texture: this.#atlas, origin: { x: origin[0]!, y: origin[1]!, z: origin[2]! } },
+          [VDB_BRICK_SIDE, VDB_BRICK_SIDE, VDB_BRICK_SIDE],
+        );
+      });
+    }
+  }
+
+  /** The marks readback: map one copied in an earlier (submitted) update, or copy this window's marks and clear them. */
+  #marksOut(encoder: GPUCommandEncoder): void {
+    const r = this.#readback;
+    if (r) {
+      if (!r.mapping && r.recordedAt < this.#updates) {
+        const mapping = r.buffer
+          .mapAsync(0x1)
+          .then(() => {
+            const bits = new Uint32Array(r.buffer.getMappedRange().slice(0));
+            r.buffer.unmap();
+            if (r.epoch === this.#epoch) this.#observation = { bits, epoch: r.epoch };
+          })
+          .catch(() => {})
+          .finally(() => {
+            this.#mappings.delete(mapping);
+            if (this.#readback === r) this.#readback = null;
+            if (r.buffer.size === this.#marks.size && !this.#spare) this.#spare = r.buffer;
+            else this.#retire(() => r.buffer.destroy());
+          });
+        r.mapping = mapping;
+        this.#mappings.add(mapping);
+      }
+      return;
+    }
+    // An observation not applied yet: its marks are still the newest; copy again after it is applied.
+    // Nor before a frame has sampled since the marks were cleared (the copy would be empty).
+    if (this.#observation || this.#pages === 0 || this.#updates <= this.#marksFrom) return;
+    const size = this.#marks.size;
+    let buffer = this.#spare;
+    this.#spare = null;
+    if (!buffer || buffer.size !== size) {
+      if (buffer) {
+        const b = buffer;
+        this.#retire(() => b.destroy());
+      }
+      buffer = this.#device.createBuffer({ label: `${this.#label} marks readback`, size, usage: BUFFER.MAP_READ | BUFFER.COPY_DST });
+    }
+    encoder.copyBufferToBuffer(this.#marks, 0, buffer, 0, size);
+    encoder.clearBuffer(this.#marks, 0, size);
+    this.#marksFrom = this.#updates;
+    this.#readback = { buffer, epoch: this.#epoch, recordedAt: this.#updates, mapping: null };
+  }
+
+  /** Resolves when the marks readback in flight has landed. */
+  async settled(): Promise<void> {
+    while (this.#mappings.size) await Promise.all([...this.#mappings]);
+  }
+
+  // ---- group 2 ----
+
+  layoutEntries(b: { pages: number; marks: number; atlas: number; sampler: number | null }, visibility: GPUShaderStageFlags): GPUBindGroupLayoutEntry[] {
+    const out: GPUBindGroupLayoutEntry[] = [
+      { binding: b.pages, visibility, buffer: { type: "read-only-storage" } },
+      { binding: b.marks, visibility, buffer: { type: "storage" } },
+      { binding: b.atlas, visibility, texture: { sampleType: this.mode === "f32" ? "unfilterable-float" : "float", viewDimension: "3d" } },
+    ];
+    if (b.sampler !== null) out.push({ binding: b.sampler, visibility, sampler: { type: "filtering" } });
+    return out;
+  }
+
+  bindEntries(b: { pages: number; marks: number; atlas: number; sampler: number | null }): GPUBindGroupEntry[] {
+    const out: GPUBindGroupEntry[] = [
+      { binding: b.pages, resource: { buffer: this.#pagesBuffer } },
+      { binding: b.marks, resource: { buffer: this.#marks } },
+      { binding: b.atlas, resource: this.#atlas.createView({ dimension: "3d" }) },
+    ];
+    if (b.sampler !== null) out.push({ binding: b.sampler, resource: this.#sampler! });
+    return out;
+  }
+
+  dispose(): void {
+    for (const b of [this.#pagesBuffer, this.#marks, this.#staging, this.#jobs, this.#spare]) b?.destroy();
+    if (this.#readback && !this.#readback.mapping) this.#readback.buffer.destroy();
+    this.#atlas.destroy();
+  }
+}

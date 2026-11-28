@@ -186,6 +186,15 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Changed
 
+- Core (K4.22a): the dense source's `vdbSrcMaxIn` returns `1.0`, the bound of its `r8unorm` texels, instead of
+  `stats.max` baked into the WGSL; a `replace` whose max moved (every page of a streamed `.wvdb` LOD) rebuilt every frame
+  kernel. `source.stats.max` is unchanged. No frame kernel reads `vdbSrcMaxIn`: frames are byte-identical.
+- Core (K3.2f, internal): the sparse source takes an internal `brickCache: 'f32' | 'f16'` option (`core/internal`
+  `VDBSparseSourceInternalOptions`; `./three` passes it through): level-0 density samples read a dense atlas of the
+  8³ blocks the frames touch (9³ bricks with the +x/+y/+z apron, a page table, least recently used bricks evicted)
+  instead of walking the tree. `'f32'` is bit-identical to the tree sampler; `'f16'` is one hardware-filtered fetch
+  within `vdbBrickHalfBound` of it. Off by default (it waits for the K6.T timing A/B); off, the WGSL and the frames are
+  unchanged.
 - Core (K6.Q1c, D37 (5)): with `ambientOcclusion`, `jitter` and `temporal` all on, the shadowed ambient's direction ring no
   longer turns per frame (K6.Q1a did; it averaged to the same picture within 0.1 points against the reference and left a
   small frame-to-frame shimmer). Jittered + temporal frames with ambient, hemisphere or light-probe light change a little;

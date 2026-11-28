@@ -105,20 +105,84 @@ export interface SparseWgslConfig {
   readonly maxVolumes: number;
   /** Issue #2: emit `vdbSrcDensityStochastic` (one level-0 voxel per call). */
   readonly stochastic?: boolean;
+  /** K3.2f: level-0 density through the brick cache (absent: off, the WGSL is the K6.7 text byte for byte). */
+  readonly brick?: "f32" | "f16";
 }
 
-/** Bindings after the pool's (which is at `slot.firstBinding`, declared by the VDB module). */
-export function sparseBindings(slot: VDBSlot, lod: SparseWgslConfig["lod"]): { table: number; pyramid: number | null; sampler: number | null } {
+/** The brick cache's bindings (K3.2f): pages, marks, atlas and, for f16, its sampler. */
+export interface SparseBrickBindings {
+  readonly pages: number;
+  readonly marks: number;
+  readonly atlas: number;
+  readonly sampler: number | null;
+}
+
+/** Bindings after the pool's (which is at `slot.firstBinding`, declared by the VDB module); the brick cache's last. */
+export function sparseBindings(
+  slot: VDBSlot,
+  lod: SparseWgslConfig["lod"],
+  brick?: SparseWgslConfig["brick"],
+): { table: number; pyramid: number | null; sampler: number | null; brick: SparseBrickBindings | null } {
   const b = slot.firstBinding;
-  return lod === "coarse-pyramid" ? { table: b + 1, pyramid: b + 2, sampler: b + 3 } : { table: b + 1, pyramid: null, sampler: null };
+  const base = lod === "coarse-pyramid" ? { table: b + 1, pyramid: b + 2, sampler: b + 3 } : { table: b + 1, pyramid: null, sampler: null };
+  const next = lod === "coarse-pyramid" ? b + 4 : b + 2;
+  return { ...base, brick: brick ? { pages: next, marks: next + 1, atlas: next + 2, sampler: brick === "f16" ? next + 3 : null } : null };
 }
 
 const R = "vdbSrcVolumes[v]";
 
+/**
+ * K3.2f: the brick cache's level-0 density (twins `tools/frame/brick-cache.ts`). The page of the base voxel's 8³ block
+ * is marked (one bit, set once per window); a resident page reads its brick, any other the tree (`vdbSrcLevel0`).
+ * f32: the 8 taps by `textureLoad` and the vendored lerp order (bit-identical to the tree sampler); f16: one filtered
+ * fetch at the brick-local position (f16 values, the hardware's filter weights).
+ */
+function brickWgsl(mode: "f32" | "f16", maxVolumes: number): string {
+  const sample =
+    mode === "f32"
+      ? `fn vdbSrcBrickSample(s: u32, p: vec3f) -> f32 {
+    let b = vec3i(floor(p));
+    let o = vdbSrcBrickTexel(s, b);
+    let c0 = vec4f(textureLoad(vdbSrcBrickAtlas, o, 0).x, textureLoad(vdbSrcBrickAtlas, o + vec3i(1, 0, 0), 0).x, textureLoad(vdbSrcBrickAtlas, o + vec3i(0, 1, 0), 0).x, textureLoad(vdbSrcBrickAtlas, o + vec3i(1, 1, 0), 0).x);
+    let c1 = vec4f(textureLoad(vdbSrcBrickAtlas, o + vec3i(0, 0, 1), 0).x, textureLoad(vdbSrcBrickAtlas, o + vec3i(1, 0, 1), 0).x, textureLoad(vdbSrcBrickAtlas, o + vec3i(0, 1, 1), 0).x, textureLoad(vdbSrcBrickAtlas, o + vec3i(1, 1, 1), 0).x);
+    let u = p - vec3f(b);
+    return mix(mix(mix(c0.x, c0.y, u.x), mix(c0.z, c0.w, u.x), u.y), mix(mix(c1.x, c1.y, u.x), mix(c1.z, c1.w, u.x), u.y), u.z);
+}`
+      : `fn vdbSrcBrickSample(s: u32, p: vec3f) -> f32 {
+    let b = vec3i(floor(p));
+    let t = vec3f(vdbSrcBrickTexel(s, b)) + (p - vec3f(b)) + vec3f(0.5);
+    return textureSampleLevel(vdbSrcBrickAtlas, vdbSrcBrickSampler, t / vec3f(textureDimensions(vdbSrcBrickAtlas)), 0.0).x;
+}`;
+  return `
+// K3.2f brick cache (${mode}). Pages buffer: 4 words per volume slot (first page, pages per axis), then a word per page
+// (0: not resident, else atlas slot + 1). Marks: a bit per page.
+fn vdbSrcBrickTexel(s: u32, b: vec3i) -> vec3i {
+    let n = textureDimensions(vdbSrcBrickAtlas) / 9u;
+    return vec3i(vec3u(s % n.x, (s / n.x) % n.y, s / (n.x * n.y)) * 9u) + (b & vec3i(7));
+}
+${sample}
+fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
+    let h = vec4u(vdbSrcBrickPages[4u * v], vdbSrcBrickPages[4u * v + 1u], vdbSrcBrickPages[4u * v + 2u], vdbSrcBrickPages[4u * v + 3u]);
+    let c = vec3u((vec3i(floor(p)) >> vec3u(3u)) - (vec3i(${R}.densityMin.xyz) >> vec3u(3u)));
+    if h.x != 0xffffffffu && all(c < h.yzw) {
+        let page = h.x + c.x + (c.y + c.z * h.z) * h.y;
+        let bit = 1u << (page & 31u);
+        if (atomicLoad(&vdbSrcBrickMarks[page >> 5u]) & bit) == 0u {
+            atomicOr(&vdbSrcBrickMarks[page >> 5u], bit);
+        }
+        let e = vdbSrcBrickPages[${4 * maxVolumes}u + page];
+        if e != 0u {
+            return vdbSrcBrickSample(e - 1u, p);
+        }
+    }
+    return vdbSrcLevel0(g, p);
+}`;
+}
+
 /** The `vdbSrc*` WGSL (without the VDB module, which must precede it in the same shader). */
 export function sparseSourceWgsl(c: SparseWgslConfig): string {
   const { slot } = c;
-  const bind = sparseBindings(slot, c.lod);
+  const bind = sparseBindings(slot, c.lod, c.brick);
   const out: string[] = [
     `// vdbSparseSource (K6.7): ${c.lod}, ${c.maxVolumes} volumes. Needs the VDB module at group ${slot.group}, binding ${slot.firstBinding}.`,
     sparseRecordStructWgsl(),
@@ -127,6 +191,13 @@ export function sparseSourceWgsl(c: SparseWgslConfig): string {
   if (bind.pyramid !== null) {
     out.push(`@group(${slot.group}) @binding(${bind.pyramid}) var vdbSrcPyramid: texture_3d<f32>;`);
     out.push(`@group(${slot.group}) @binding(${bind.sampler}) var vdbSrcSampler: sampler;`);
+  }
+  const bb = bind.brick;
+  if (bb) {
+    out.push(`@group(${slot.group}) @binding(${bb.pages}) var<storage, read> vdbSrcBrickPages: array<u32>;`);
+    out.push(`@group(${slot.group}) @binding(${bb.marks}) var<storage, read_write> vdbSrcBrickMarks: array<atomic<u32>>;`);
+    out.push(`@group(${slot.group}) @binding(${bb.atlas}) var vdbSrcBrickAtlas: texture_3d<f32>;`);
+    if (bb.sampler !== null) out.push(`@group(${slot.group}) @binding(${bb.sampler}) var vdbSrcBrickSampler: sampler;`);
   }
 
   // uvw → sample index position, clamped to the voxels (his clamp-to-edge); voxel centres at integers.
@@ -160,6 +231,10 @@ fn vdbSrcLevel0(g: u32, xyz: vec3f) -> f32 {
 }`,
   );
 
+  // K3.2f: the level-0 density read (the brick cache's, which falls back to vdbSrcLevel0 on a miss).
+  const level0 = (p: string) => (bb ? `vdbSrcBrickLevel0(v, g, ${p})` : `vdbSrcLevel0(g, ${p})`);
+  if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes));
+
   if (c.lod === "node-average") {
     out.push(`
 fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {
@@ -183,11 +258,11 @@ fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {
     return y0 + w.z * (y1 - y0);
 }
 // Level 0 -> 3 (leaf averages) -> 7 (lower-node averages), two taps at most; one level-0 call site.
-fn vdbSrcNodeLod(g: u32, p: vec3f, lod: f32) -> f32 {
+fn vdbSrcNodeLod(${bb ? "v: u32, " : ""}g: u32, p: vec3f, lod: f32) -> f32 {
     let fine = lod < 3.0;
     var a = 0.0;
     if fine {
-        a = vdbSrcLevel0(g, p);
+        a = ${level0("p")};
     } else {
         a = vdbSrcNodeAverage(g, p, 8u);
     }
@@ -243,17 +318,17 @@ fn vdbSrcPyrSample(v: u32, uvw: vec3f, lod: f32) -> f32 {
   const norm = (e: string) => (c.clamp01 ? `clamp(${e}, 0.0, 1.0)` : e);
   let density: string;
   if (c.lod === "none") {
-    density = `    return ${norm("vdbSrcLevel0(g, p)")};`;
+    density = `    return ${norm(level0("p"))};`;
   } else if (c.lod === "node-average") {
     density = `    let l = clamp(lod, 0.0, ${R}.lod.x);
-    return ${norm("vdbSrcNodeLod(g, p, l)")};`;
+    return ${norm(`vdbSrcNodeLod(${bb ? "v, " : ""}g, p, l)`)};`;
   } else {
     // lod in (0, L0) blends level 0 toward the pyramid base; lod >= L0 samples the pyramid. One level-0 call site.
     density = `    let l = clamp(lod, 0.0, ${R}.lod.x);
     let L0 = ${R}.lod.y;
     var fine = 0.0;
     if l < L0 {
-        fine = vdbSrcLevel0(g, p);
+        fine = ${level0("p")};
     }
     var r = 0.0;
     if l <= 0.0 {

@@ -1,0 +1,287 @@
+/**
+ * K3.2f: the CPU side and the CPU twins of the core sparse source's brick cache (`core/source/brick-cache.ts`,
+ * design: docs/archive/handoffs/K3-2d.md "Design note: a brick cache", built in K3-2f.md).
+ *
+ * The cache serves level-0 density samples of a sparse source from a dense atlas instead of the tree:
+ *
+ * - **Pages.** One page per 8³ block of a volume's density index box, the blocks aligned to the grid's leaves
+ *   (block `c` holds voxels `8c … 8c + 7`). A trilinear sample with base voxel `b = floor(p)` reads `b … b + 1`, all
+ *   inside the 9³ voxels `8c … 8c + 8` of the block `c = b >> 3` holding `b`.
+ * - **Bricks.** A resident page names a brick of the atlas: those 9³ voxels (the block plus a +x/+y/+z apron), decoded
+ *   from the tree. Every sample whose base voxel lies in the block reads its 8 taps from that one brick.
+ * - **Residency.** The sampler marks the pages it reads (a bit per page); the source reads the marks back, and
+ *   {@link VDBBrickResidency} gives each marked page that is not resident a brick (evicting the least recently marked
+ *   ones when the atlas is full). A page that is not resident is a miss: the sampler reads the tree (exact).
+ *
+ * Twins: {@link vdbBrickFillCpu} (the fill kernel), {@link vdbBrickSampleCpu} (the f32 brick sample, eight taps, and
+ * the r16f one, a hardware-filtered fetch over f16 texels with exact weights), {@link vdbBrickPageCpu} (the page
+ * lookup) and {@link vdbBrickHalfBound} (how far an r16f sample may sit from the tree's).
+ *
+ * Engine-free and core-free (D20).
+ */
+
+import { vdbReadValueF32Cpu } from "../cpu/march.js";
+import { vdbFloatToHalf, vdbHalfToFloat } from "../nanovdb/half.js";
+
+type Vec3 = [number, number, number];
+
+/** Voxels per page side (one leaf). */
+export const VDB_BRICK_BLOCK = 8;
+/** Texels per brick side: the block plus the +x/+y/+z apron. */
+export const VDB_BRICK_SIDE = 9;
+/** Texels per brick. */
+export const VDB_BRICK_TEXELS = VDB_BRICK_SIDE ** 3;
+/** A page-table header base that marks a volume without pages (it always reads the tree). */
+export const VDB_BRICK_NO_PAGES = 0xffffffff;
+
+/** The pages of one volume: the 8³ blocks its density index box touches. */
+export interface VDBBrickPageLayout {
+  /** First block (`indexBox.min >> 3`, floor division). */
+  readonly blockMin: Vec3;
+  /** Blocks per axis. */
+  readonly dims: Vec3;
+  /** Pages (`dims` product). */
+  readonly count: number;
+}
+
+/** The pages of a density index box (inclusive voxel box). */
+export function vdbBrickPageLayout(box: { readonly min: readonly number[]; readonly max: readonly number[] }): VDBBrickPageLayout {
+  const blockMin = [0, 1, 2].map((a) => box.min[a]! >> 3) as Vec3;
+  const dims = [0, 1, 2].map((a) => (box.max[a]! >> 3) - blockMin[a]! + 1) as Vec3;
+  if (dims.some((d) => !(d > 0))) throw new RangeError(`vdbBrickPageLayout: empty box ${JSON.stringify(box)}`);
+  return { blockMin, dims, count: dims[0] * dims[1] * dims[2] };
+}
+
+/**
+ * Twin of the sampler's page lookup: the page (local to the volume, `x + (y + z·dy)·dx`) holding the base voxel of
+ * the index-space sample position `p`, or -1 when the base lies outside the layout (the sampler then reads the tree).
+ */
+export function vdbBrickPageCpu(layout: VDBBrickPageLayout, p: readonly number[]): number {
+  const c = [0, 1, 2].map((a) => (Math.floor(p[a]!) >> 3) - layout.blockMin[a]!);
+  if (c.some((v, a) => v < 0 || v >= layout.dims[a]!)) return -1;
+  return c[0]! + (c[1]! + c[2]! * layout.dims[1]) * layout.dims[0];
+}
+
+/** The first voxel of a page's brick (`8 · block`). */
+export function vdbBrickOrigin(layout: VDBBrickPageLayout, page: number): Vec3 {
+  const [dx, dy] = layout.dims;
+  const c = [page % dx, Math.floor(page / dx) % dy, Math.floor(page / (dx * dy))];
+  return [0, 1, 2].map((a) => (layout.blockMin[a]! + c[a]!) * VDB_BRICK_BLOCK) as Vec3;
+}
+
+/**
+ * Twin of the fill kernel: the 9³ tree values of the brick at voxel `origin` (x fastest), read as the sampler's
+ * taps read them (`vdbReadValueF32Cpu`; on Fp grids the GPU decode may differ by 1 f32 ulp, as for every reader).
+ */
+export function vdbBrickFillCpu(image: Uint32Array, origin: readonly number[]): Float32Array {
+  const out = new Float32Array(VDB_BRICK_TEXELS);
+  let i = 0;
+  for (let z = 0; z < VDB_BRICK_SIDE; z++)
+    for (let y = 0; y < VDB_BRICK_SIDE; y++)
+      for (let x = 0; x < VDB_BRICK_SIDE; x++) out[i++] = vdbReadValueF32Cpu(image, [origin[0]! + x, origin[1]! + y, origin[2]! + z]);
+  return out;
+}
+
+/** The r16f brick: each value rounded to binary16, nearest even (the fill kernel's pack; NanoVDB `FloatToHalf`). */
+export function vdbBrickToHalf(values: Float32Array): Uint16Array {
+  const out = new Uint16Array(values.length);
+  for (let i = 0; i < values.length; i++) out[i] = vdbFloatToHalf(values[i]!);
+  return out;
+}
+
+/** The values of an r16f brick. */
+export function vdbBrickFromHalf(bits: Uint16Array): Float32Array {
+  const out = new Float32Array(bits.length);
+  for (let i = 0; i < bits.length; i++) out[i] = vdbHalfToFloat(bits[i]!);
+  return out;
+}
+
+/** The 8 taps of the base voxel `b` from a brick (c000, c100, c010, c110, c001, c101, c011, c111). */
+export function vdbBrickTaps(brick: Float32Array, b: readonly number[]): number[] {
+  const l = [b[0]! & 7, b[1]! & 7, b[2]! & 7];
+  const taps: number[] = [];
+  for (let k = 0; k < 8; k++) {
+    const x = l[0]! + (k & 1);
+    const y = l[1]! + ((k >> 1) & 1);
+    const z = l[2]! + (k >> 2);
+    taps.push(brick[x + (y + z * VDB_BRICK_SIDE) * VDB_BRICK_SIDE]!);
+  }
+  return taps;
+}
+
+/**
+ * Twin of the brick sample at index-space position `p` from the brick of the block holding `floor(p)`: the trilinear
+ * blend (the vendored lerp order: x, then y, then z) of its 8 taps, in f64. For an f32 brick it is the tree's
+ * trilinear sample (`vdbSampleTrilinearCpu`) to f32 rounding; for an r16f brick (values from {@link vdbBrickFromHalf})
+ * it is the hardware filter with exact weights.
+ */
+export function vdbBrickSampleCpu(brick: Float32Array, p: readonly number[]): number {
+  const b = [Math.floor(p[0]!), Math.floor(p[1]!), Math.floor(p[2]!)];
+  const u = [p[0]! - b[0]!, p[1]! - b[1]!, p[2]! - b[2]!];
+  const t = vdbBrickTaps(brick, b);
+  const lerp = (a: number, c: number, w: number) => a + w * (c - a);
+  const x00 = lerp(t[0]!, t[1]!, u[0]!);
+  const x10 = lerp(t[2]!, t[3]!, u[0]!);
+  const x01 = lerp(t[4]!, t[5]!, u[0]!);
+  const x11 = lerp(t[6]!, t[7]!, u[0]!);
+  return lerp(lerp(x00, x10, u[1]!), lerp(x01, x11, u[1]!), u[2]!);
+}
+
+/**
+ * The bound on |r16f brick sample − tree sample| at a sample whose 8 tree taps are `taps` (K3.2f, justified in
+ * K3-2f.md):
+ *
+ * - values: each tap rounds to binary16 to nearest, an error ≤ half an ulp: ≤ 2⁻¹¹ |v| for normal halves, ≤ 2⁻²⁵ for
+ *   subnormal ones; a convex blend of the taps keeps the largest (2⁻¹¹ max|v| + 2⁻²⁵);
+ * - weights: `weightError` per axis (0 for exact weights; the hardware filter quantizes the fraction: 8 bits on Apple
+ *   GPUs, ≤ 2⁻⁹ per axis), three nested lerps, each moving the result by ≤ weightError · (max − min of its inputs);
+ * - f32 arithmetic of the blend: 2⁻²¹ max|v| (a few roundings of values ≤ max|v|).
+ */
+export function vdbBrickHalfBound(taps: readonly number[], weightError = 0): number {
+  let lo = Infinity;
+  let hi = -Infinity;
+  let big = 0;
+  for (const v of taps) {
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+    big = Math.max(big, Math.abs(v));
+  }
+  // Past the largest half (65504) a tap rounds to infinity: no bound.
+  if (big > 65504) return Infinity;
+  return 2 ** -11 * big + 2 ** -25 + 3 * weightError * (hi - lo) + 2 ** -21 * big;
+}
+
+/** What one {@link VDBBrickResidency.observe} did. */
+export interface VDBBrickObservation {
+  /** Pages given a brick: `[page, slot]` (the fill must write those bricks before the pages are sampled). */
+  readonly allocated: readonly (readonly [number, number])[];
+  /** Pages that lost their brick (their entry must read 0 again). */
+  readonly evicted: readonly number[];
+  /** Marked pages that were not resident (each read the tree since the previous observation). */
+  readonly misses: number;
+  /** Misses left without a brick (the fill budget, or every brick marked in this observation). */
+  readonly overflow: number;
+}
+
+/**
+ * The brick allocator of the cache: which page holds which atlas slot, least recently marked first out. Pure (no
+ * GPU); the core source applies its answers to the page table and records the fills.
+ *
+ * `observe(marked, now, budget)` takes the pages the sampler marked since the previous observation: a marked
+ * resident page is stamped `now`; a marked page without a brick takes a free slot, else the slot of the resident
+ * page with the oldest stamp, never one stamped `now` (a page every frame reads is never evicted for another one the
+ * same frames read: such misses overflow instead, and read the tree).
+ */
+export class VDBBrickResidency {
+  /** Atlas slots. */
+  capacity: number;
+  readonly #slotOf = new Map<number, number>();
+  #pageOf: Int32Array;
+  #stamp: Float64Array;
+  #free: number[] = [];
+
+  constructor(capacity: number) {
+    if (!Number.isInteger(capacity) || capacity < 0) throw new RangeError(`VDBBrickResidency: capacity must be a non-negative integer, got ${capacity}`);
+    this.capacity = capacity;
+    this.#pageOf = new Int32Array(capacity).fill(-1);
+    this.#stamp = new Float64Array(capacity);
+    for (let s = capacity - 1; s >= 0; s--) this.#free.push(s);
+  }
+
+  /** Resident pages. */
+  get resident(): number {
+    return this.#slotOf.size;
+  }
+
+  /** The slot of `page`, or -1. */
+  slotOf(page: number): number {
+    return this.#slotOf.get(page) ?? -1;
+  }
+
+  /** The page in `slot`, or -1. */
+  pageOf(slot: number): number {
+    return this.#pageOf[slot] ?? -1;
+  }
+
+  /** Resident pages with their slots. */
+  entries(): [number, number][] {
+    return [...this.#slotOf.entries()];
+  }
+
+  /** More slots (the atlas grew; slots keep their numbers). */
+  grow(capacity: number): void {
+    if (capacity <= this.capacity) return;
+    const pageOf = new Int32Array(capacity).fill(-1);
+    pageOf.set(this.#pageOf);
+    const stamp = new Float64Array(capacity);
+    stamp.set(this.#stamp);
+    for (let s = this.capacity; s < capacity; s++) this.#free.push(s);
+    // A stack popped from the end: lowest slot last.
+    this.#free.sort((a, b) => b - a);
+    this.#pageOf = pageOf;
+    this.#stamp = stamp;
+    this.capacity = capacity;
+  }
+
+  observe(marked: Iterable<number>, now: number, budget = Infinity): VDBBrickObservation {
+    const missing: number[] = [];
+    for (const page of marked) {
+      const s = this.#slotOf.get(page);
+      if (s === undefined) missing.push(page);
+      else this.#stamp[s] = now;
+    }
+    const allocated: [number, number][] = [];
+    const evicted: number[] = [];
+    let want = Math.min(missing.length, budget);
+    // Free slots first (lowest slot first: the atlas fills front to back), then the oldest stamps.
+    const victims: number[] = [];
+    if (want > this.#free.length) {
+      for (let s = 0; s < this.capacity; s++) if (this.#pageOf[s]! >= 0 && this.#stamp[s]! < now) victims.push(s);
+      victims.sort((a, b) => this.#stamp[a]! - this.#stamp[b]! || a - b);
+    }
+    let v = 0;
+    for (const page of missing) {
+      if (want <= 0) break;
+      let slot = this.#free.pop();
+      if (slot === undefined) {
+        if (v >= victims.length) break;
+        slot = victims[v++]!;
+        const old = this.#pageOf[slot]!;
+        this.#slotOf.delete(old);
+        evicted.push(old);
+      }
+      this.#pageOf[slot] = page;
+      this.#slotOf.set(page, slot);
+      this.#stamp[slot] = now;
+      allocated.push([page, slot]);
+      want--;
+    }
+    return { allocated, evicted, misses: missing.length, overflow: missing.length - allocated.length };
+  }
+
+  /** Frees the bricks of the pages `keep` rejects (an image or layout change); returns the dropped pages. */
+  drop(keep: (page: number) => boolean): number[] {
+    const dropped: number[] = [];
+    for (const [page, slot] of [...this.#slotOf]) {
+      if (keep(page)) continue;
+      this.#slotOf.delete(page);
+      this.#pageOf[slot] = -1;
+      this.#stamp[slot] = 0;
+      this.#free.push(slot);
+      dropped.push(page);
+    }
+    // Lowest free slot next.
+    this.#free.sort((a, b) => b - a);
+    return dropped;
+  }
+
+  /** Renumbers resident pages (a layout change moved a volume's page range); `to` returns the new page. */
+  remap(to: (page: number) => number): void {
+    const moved = [...this.#slotOf].map(([page, slot]) => [to(page), slot] as const);
+    this.#slotOf.clear();
+    for (const [page, slot] of moved) {
+      this.#slotOf.set(page, slot);
+      this.#pageOf[slot] = page;
+    }
+  }
+}

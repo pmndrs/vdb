@@ -138,6 +138,15 @@ export interface VDBSparseSourceOptions {
   followImage?: boolean;
 }
 
+/**
+ * Internal options of {@link vdbSparseSource} (`three/internal.ts`): K3.2f, the core source's brick cache (level-0
+ * density from a dense atlas of the touched 8³ blocks; core `VDBSparseSourceInternalOptions`). Opt-in until K6.T times it.
+ */
+export interface VDBThreeSparseSourceInternalOptions extends VDBSparseSourceOptions {
+  /** `'off'` (default), `'f32'` (bit-identical to the tree) or `'f16'` (one filtered fetch, bounded). */
+  brickCache?: "off" | "f32" | "f16";
+}
+
 /** What the source needs from a pool: `info` and the ids' grids (a `VDBGridPool`). */
 interface PoolInfoLike {
   info(id: number): { indexBBox: { min: Vec3; max: Vec3 }; indexToWorld: Float64Array; hasStats: boolean; capacity: number; type: string; imageRevision?: number; resident?: boolean };
@@ -259,6 +268,8 @@ class SparseSource implements VDBThreeSparseSource {
   readonly cacheAccessor: boolean;
   readonly followImage: boolean;
   readonly pyramidOptions: { readonly pyramidMax?: number };
+  /** K3.2f (internal): the core source's brick cache. */
+  readonly brickCache: "off" | "f32" | "f16";
   layoutUpdates = 0;
   /** G16a: the newest channel imageRevision the layout describes, the pool revision last checked. */
   #layoutRevision = -1;
@@ -290,6 +301,9 @@ class SparseSource implements VDBThreeSparseSource {
     if (fastTrilinear && grids.options.sampler === "nearest") throw bad("fastTrilinear needs the VDBGridNode's sampler 'trilinear'.");
     this.fastTrilinear = fastTrilinear;
     this.cacheAccessor = o.cacheAccessor ?? true;
+    const brickCache = (o as VDBThreeSparseSourceInternalOptions).brickCache ?? "off";
+    if (brickCache !== "off" && brickCache !== "f32" && brickCache !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(brickCache)}.`);
+    this.brickCache = brickCache;
     const followImage = o.followImage ?? false;
     if (typeof followImage !== "boolean") throw bad("followImage must be a boolean.");
     if (followImage) {

@@ -22,12 +22,15 @@ import { WebGPURenderer } from "three/webgpu";
 import { VDBFrameRenderer, VDBFrameVolume, VDBGridNode, vdbDenseTextures, vdbSparseSource, type VDBFrameMultipleScatteringMode, type VDBSparseLod, type VDBThreeVolumeSource } from "@pmndrs/vdb/three";
 import { VDBGridPool } from "@pmndrs/vdb";
 import { K6_SCENES, k6LoadAsset, k6SceneFrame, k6SparseBox, type K6Lighting } from "./k6-scenes.js";
+import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
 
 
 interface Result {
   done: boolean;
   error?: string;
   adapter?: string;
+  /** K3.2f (`?brick=`): the brick cache's counters after the `?brickWarm=` frames. */
+  brick?: ReturnType<typeof brickCounters>;
   scene?: string;
   width?: number;
   height?: number;
@@ -172,6 +175,7 @@ async function main(): Promise<void> {
       images: { density: asset.image },
       stats: asset.stats,
       bbox: asset.bbox,
+      ...brickOptions(),
     });
     result.sourceKind = "sparse";
   } else {
@@ -245,6 +249,12 @@ async function main(): Promise<void> {
   const average = Math.min(frames, Math.max(0, Number(params.get("average") ?? 0)));
   const sum = new Float32Array(W * H * 3);
   let image: Float32Array | null = null;
+  // K3.2f: `?brickWarm=N` frames first (the brick cache fills; a cache-off comparison draws the same frames)
+  await brickWarm(async () => {
+    draw();
+    await device.queue.onSubmittedWorkDone();
+  }, frameRenderer, [volume]);
+  result.brick = brickCounters(frameRenderer, [volume]);
   for (let i = 0; i < frames; i++) {
     draw();
     await device.queue.onSubmittedWorkDone();

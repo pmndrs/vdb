@@ -98,6 +98,11 @@ When a froxel spans many voxels, a sparse source filters. `lod` picks how:
 way, and it is **off by default**: on the Apple GPU it slowed the shadow march in all 12 paired runs (D30). Dense
 sources ignore it.
 
+A sparse source's level-0 samples walk the tree (8 lower-node lookups per trilinear sample), which is most of the gap
+to a dense source. An experimental brick cache that reads the touched leaves from a dense atlas instead (bit-identical
+in f32, one filtered fetch in f16) exists as an internal option until it is timed on a quiet machine; it is not part of
+the public API yet.
+
 ### Dense sequences and sparse copies
 
 A dense source swaps frames with `source.replace(frame)`; the volume picks up a new size or mip layout by itself

@@ -467,6 +467,20 @@ describe("vdbDenseSource WGSL and bindings", () => {
     expect(fake.textures.map((t) => t.desc.format)).toEqual(["r8unorm", "r8unorm", "rgba8unorm", "rgba8unorm"]);
   });
 
+  it("K4.22a: the WGSL does not depend on the content (vdbSrcMaxIn is the r8unorm bound 1, not stats.max), so a replace keeps every kernel", () => {
+    const fake = textureFake();
+    const v = dense();
+    const src = vdbDenseSource(fake.device, v);
+    const slot = { group: 2, firstBinding: 0 };
+    const before = src.wgsl({ slot, profile: "march" });
+    expect(before).toMatch(/fn vdbSrcMaxIn\(v: u32, uvwMin: vec3f, uvwMax: vec3f\) -> f32 \{\n  return 1\.0;/);
+    // A same-size frame with another max (a partial LOD page): the stats move, the WGSL does not.
+    const third = { ...v, maxDensity: v.maxDensity / 3, meanDensity: v.meanDensity / 3 };
+    src.replace(third);
+    expect(src.stats.max).toBeCloseTo(v.maxDensity / 3, 9);
+    expect(src.wgsl({ slot, profile: "march" })).toBe(before);
+  });
+
   it("replace: same size rewrites in place; a new size makes new textures and bumps version (the old ones destroyed in a later task); dispose destroys them", async () => {
     const fake = textureFake();
     const v = dense();
