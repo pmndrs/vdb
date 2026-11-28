@@ -575,5 +575,179 @@
       }
     }
   ],
-  "timing": []
+  "timing": [],
+  "k3_9a": {
+    "task": "K3.9-a",
+    "generated": "2026-11-28T22:34:03.935Z",
+    "note": "Frame lighting only: ref with shadowRes 64 (refRes64) splits his-vs-ref into froxel/step quality (his vs refRes64) and shadow-grid resolution (refRes64 vs ref). his and ref re-rendered in the same run: his vs ref equals the K3.9 row (29.92 dB). SwiftShader on macOS arm64, images only, no timing. Per K6.Q1b the cascade fitter snaps voxels to powers of two with voxel >= extent / (R - 1), so R 64 / 128 put about 32 / 64 cells across the box.",
+    "host": {
+      "platform": "darwin arm64",
+      "load": [
+        3.7,
+        3.3,
+        2.7
+      ]
+    },
+    "adapter": "google swiftshader",
+    "renders": {
+      "frame/his": {
+        "query": "preset=k3.9-his&lighting=frame",
+        "width": 1920,
+        "height": 1080,
+        "config": {
+          "preset": "k3.9-his",
+          "asset": "wdas",
+          "source": "sparse",
+          "lod": "coarse-pyramid",
+          "hdda": true,
+          "fastTrilinear": true,
+          "cacheAccessor": true,
+          "lighting": "frame",
+          "width": 1920,
+          "height": 1080,
+          "froxels": [
+            512,
+            512,
+            24
+          ],
+          "subSteps": 32,
+          "shadowSteps": 32,
+          "frames": 30,
+          "warmup": 10,
+          "dist": 0.75
+        },
+        "pageSeconds": 15
+      },
+      "frame/ref": {
+        "query": "preset=k3.9-his&froxels=1024x576x48&substeps=64&shadowSteps=64&shadowRes=128&lighting=frame",
+        "width": 1920,
+        "height": 1080,
+        "config": {
+          "preset": "k3.9-his",
+          "asset": "wdas",
+          "source": "sparse",
+          "lod": "coarse-pyramid",
+          "hdda": true,
+          "fastTrilinear": true,
+          "cacheAccessor": true,
+          "lighting": "frame",
+          "width": 1920,
+          "height": 1080,
+          "froxels": [
+            1024,
+            576,
+            48
+          ],
+          "subSteps": 64,
+          "shadowSteps": 64,
+          "frames": 30,
+          "warmup": 10,
+          "dist": 0.75
+        },
+        "pageSeconds": 30
+      },
+      "frame/refRes64": {
+        "query": "preset=k3.9-his&froxels=1024x576x48&substeps=64&shadowSteps=64&shadowRes=64&lighting=frame",
+        "width": 1920,
+        "height": 1080,
+        "config": {
+          "preset": "k3.9-his",
+          "asset": "wdas",
+          "source": "sparse",
+          "lod": "coarse-pyramid",
+          "hdda": true,
+          "fastTrilinear": true,
+          "cacheAccessor": true,
+          "lighting": "frame",
+          "width": 1920,
+          "height": 1080,
+          "froxels": [
+            1024,
+            576,
+            48
+          ],
+          "subSteps": 64,
+          "shadowSteps": 64,
+          "frames": 30,
+          "warmup": 10,
+          "dist": 0.75
+        },
+        "pageSeconds": 34
+      }
+    },
+    "pairs": [
+      {
+        "lighting": "frame",
+        "candidate": "his",
+        "baseline": "ref",
+        "what": "preset his vs reference quality",
+        "rect": {
+          "x": 536,
+          "y": 280,
+          "w": 787,
+          "h": 717
+        },
+        "volumeRect": {
+          "psnr": 29.92,
+          "maxDiff": 79,
+          "over4Share": 0.49907,
+          "over4Pixels": 281615
+        },
+        "fullFrame": {
+          "psnr": 35.57,
+          "maxDiff": 79,
+          "over4Share": 0.13581,
+          "over4Pixels": 281615
+        }
+      },
+      {
+        "lighting": "frame",
+        "candidate": "his",
+        "baseline": "refRes64",
+        "what": "K3.9-a: preset his vs reference froxels and steps at his 64^3 shadow grid (froxel/step quality only)",
+        "rect": {
+          "x": 536,
+          "y": 280,
+          "w": 787,
+          "h": 717
+        },
+        "volumeRect": {
+          "psnr": 38.24,
+          "maxDiff": 80,
+          "over4Share": 0.087187,
+          "over4Pixels": 49198
+        },
+        "fullFrame": {
+          "psnr": 43.89,
+          "maxDiff": 80,
+          "over4Share": 0.023726,
+          "over4Pixels": 49198
+        }
+      },
+      {
+        "lighting": "frame",
+        "candidate": "refRes64",
+        "baseline": "ref",
+        "what": "K3.9-a: shadow grid 64^3 vs 128^3 at reference froxels and steps (grid resolution only)",
+        "rect": {
+          "x": 536,
+          "y": 280,
+          "w": 787,
+          "h": 717
+        },
+        "volumeRect": {
+          "psnr": 30.84,
+          "maxDiff": 27,
+          "over4Share": 0.427193,
+          "over4Pixels": 241056
+        },
+        "fullFrame": {
+          "psnr": 36.5,
+          "maxDiff": 27,
+          "over4Share": 0.11625,
+          "over4Pixels": 241056
+        }
+      }
+    ]
+  }
 }

@@ -26,7 +26,9 @@
 //   luminance of the volume's radiance recovered from the composite by inverting his sRGB blend at the reference's
 //   coverage (K6.R1; K6.R subtracted the background linearly, which goes negative where a volume is darker than it).
 //   Silhouette band (K6.R1, V80): pixels within one pixel of the reference's alpha = 0.02 contour (both sides): the
-//   composite's error Σ|A − R| / Σ|R − background| there (lower is better) and its RMSE. Overlap (K6.R1, V79): pixels
+//   composite's error Σ|A − R| / Σ|R − background| there and its RMSE. report.json only since K6.R2-c: the 1-pixel band
+//   depends on the resolution (128 % at 1280 × 720 vs 52 % at 640 × 360 for the same frames), so compare it within one
+//   resolution only; FLIP (rect) is the V80 column across resolutions. Overlap (K6.R1, V79): pixels
 //   where two volumes each reach optical depth 0.1: bias and median error there. The reference's own noise is listed:
 //   errors below it are not resolved.
 //
@@ -49,6 +51,9 @@
 // seen at FLIP's default 67 ppd (`--ppd=`: 67.02 · w / 1280). Group `silhouette-full`: V80 at his full 1280 × 720 (frames
 // not downsampled). Per-group caps (`maxBatches`, `budget`) for the slow Mie and environment references; `--batches=`,
 // `--out=<dir>` (another artifacts folder, e.g. for an A/B of a reference setting).
+// K6.R2-c: `--fromSaved` re-reports the groups of `--out` from what a run saved there (frame `<row>.png`, reference
+// `reference-*.json` whatever their query, his captures from the fixtures): no browser, no server. A frame of a group
+// with `scale` > 1 was saved after the box downsample, so its 8-bit PNG requantizes it (exact at scale 1).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -84,6 +89,7 @@ let BASE = arg("base", "");
 // K6.Q1: --reuse keeps a group's reference renders (artifacts/k6-reference/<group>/reference-*.json, same query) across
 // runs; --rows=<regex> renders only the frame rows whose label matches (A/B iterations on one setting).
 const REUSE = arg("reuse", false) === true;
+const FROM_SAVED = arg("fromSaved", false) === true;
 const ROWS = arg("rows", "") ? new RegExp(String(arg("rows", "")), "i") : null;
 // K6.Q1: --query=<a=b&c=d> appends to every frame row's query (core settings A/Bs, e.g. --query=ao=1)
 const EXTRA_QUERY = arg("query", "") ? `&${String(arg("query", ""))}` : "";
@@ -700,14 +706,16 @@ function groupUsable(g) {
   return null;
 }
 
-const server = await startServer();
-const browser = await chromium.launch({
-  ...(SWIFT ? {} : { channel: "chrome" }),
-  // Headed: macOS Chrome picks the hardware adapter only with a window server session (scripts/k3/time-hardware.mjs).
-  headless: SWIFT || arg("headless", false) === true,
-  args: ["--enable-unsafe-webgpu", ...(SWIFT ? ["--enable-features=Vulkan", "--enable-unsafe-swiftshader"] : [])],
-});
-const report = { at: new Date().toISOString(), browser: browser.version(), size: [W, H], scale: SCALE, target: TARGET, budgetSeconds: BUDGET, maxBounces: MAX_BOUNCES, groups: [] };
+const server = FROM_SAVED ? null : await startServer();
+const browser = FROM_SAVED
+  ? null
+  : await chromium.launch({
+      ...(SWIFT ? {} : { channel: "chrome" }),
+      // Headed: macOS Chrome picks the hardware adapter only with a window server session (scripts/k3/time-hardware.mjs).
+      headless: SWIFT || arg("headless", false) === true,
+      args: ["--enable-unsafe-webgpu", ...(SWIFT ? ["--enable-features=Vulkan", "--enable-unsafe-swiftshader"] : [])],
+    });
+const report = { at: new Date().toISOString(), browser: browser ? browser.version() : "re-reported from saved frames (--fromSaved)", size: [W, H], scale: SCALE, target: TARGET, budgetSeconds: BUDGET, maxBounces: MAX_BOUNCES, groups: [] };
 mkdirSync(OUT, { recursive: true });
 try {
   for (const key of GROUPS) {
@@ -729,6 +737,13 @@ try {
       if (ROWS && !ROWS.test(t.label)) continue;
       if (t.slot) {
         frames.push({ ...t });
+        continue;
+      }
+      if (FROM_SAVED) {
+        const file = path.join(dir, `${t.label.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.png`);
+        if (!existsSync(file)) throw new Error(`--fromSaved: ${path.relative(ROOT, file)} missing`);
+        const png = decodePng(readFileSync(file));
+        frames.push({ ...t, img: fromRgba8(png.data, png.width, png.height, 1) });
         continue;
       }
       process.stdout.write(`  ${t.label} … `);
@@ -757,8 +772,9 @@ try {
         process.stdout.write(`  reference ${lighting} ${kind === "full" ? `(multiple scattering, ≤ ${MAX_BOUNCES} bounces)` : "(single scattering)"} … `);
         const refQuery = `${query}${common}&maxBounces=${bounces}`;
         const cacheFile = path.join(dir, `reference-${lighting}-${kind}.json`);
-        const cached = REUSE && existsSync(cacheFile) ? JSON.parse(readFileSync(cacheFile, "utf8")) : null;
-        const r = cached?.query === refQuery ? { ...cached.result, reused: true } : await runPage(browser, "k6-reference", refQuery, "__VDB_K6_REFERENCE__", refTimeout);
+        const cached = (REUSE || FROM_SAVED) && existsSync(cacheFile) ? JSON.parse(readFileSync(cacheFile, "utf8")) : null;
+        if (FROM_SAVED && !cached) throw new Error(`--fromSaved: ${path.relative(ROOT, cacheFile)} missing`);
+        const r = cached?.query === refQuery || FROM_SAVED ? { ...cached.result, reused: true } : await runPage(browser, "k6-reference", refQuery, "__VDB_K6_REFERENCE__", refTimeout);
         if (!r.reused) writeFileSync(cacheFile, JSON.stringify({ query: refQuery, result: { report: r.report, adapter: r.adapter } }));
         const img = referenceImage(r.report);
         entry[kind] = { img, report: { ...r.report, mean: undefined, stderr: undefined, overlap: undefined, transmittanceRgb: undefined }, adapter: r.adapter };
@@ -771,7 +787,7 @@ try {
     const add = (label, img, kind, lighting, extra = {}) => {
       const ref = refs[lightings.includes(lighting) ? lighting : lightings[0]];
       const file = label.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
-      writeFileSync(path.join(dir, `${file}.png`), encodePng(toRgba8(img)));
+      if (!FROM_SAVED || kind !== "core") writeFileSync(path.join(dir, `${file}.png`), encodePng(toRgba8(img)));
       const vsFull = ref.full ? compare(img, ref.full.img) : null;
       const vsSingle = compare(img, ref.single.img);
       writeFileSync(path.join(dir, `${file}.err.png`), encodePng(diffHeatmap(toRgba8(img), toRgba8((ref.full ?? ref.single).img))));
@@ -807,11 +823,11 @@ try {
         continue;
       }
       const v = r.vsFull ?? r.vsSingle;
-      console.log(`  ${r.label.padEnd(56)}${r.shadowGridResolution ? ` [grid ${r.shadowGridResolution}]` : ""} vs ${r.vsFull ? "MS" : "SS"}: bias ${pct(v.lumBias)}  median ${pct(v.medianRelLum)}  SSIM ${f(v.ssimRect, 3)}  FLIP ${f(v.flipRect, 3)}  sil. err ${pct(v.silhouette.relError)} | vs SS: bias ${pct(r.vsSingle.lumBias)}  sil. err ${pct(r.vsSingle.silhouette.relError)}${g.spectral ? ` | rgb bias ${(r.vsFull ?? r.vsSingle).rgbBias.map((x) => pct(x)).join(" / ")}` : ""}`);
+      console.log(`  ${r.label.padEnd(56)}${r.shadowGridResolution ? ` [grid ${r.shadowGridResolution}]` : ""} vs ${r.vsFull ? "MS" : "SS"}: bias ${pct(v.lumBias)}  median ${pct(v.medianRelLum)}  SSIM ${f(v.ssimRect, 3)}  FLIP ${f(v.flipRect, 3)} | vs SS: bias ${pct(r.vsSingle.lumBias)}  FLIP ${f(r.vsSingle.flipRect, 3)}${g.spectral ? ` | rgb bias ${(r.vsFull ?? r.vsSingle).rgbBias.map((x) => pct(x)).join(" / ")}` : ""}`);
     }
   }
 } finally {
-  await browser.close();
+  await browser?.close();
   server?.kill();
 }
 
@@ -821,16 +837,16 @@ function markdown(g) {
     .map(([l, r]) => `${l} mapping: ${r.full ? `multiple scattering ${r.full.batches} × ${r.full.spp ?? SPP} spp (noise ${pct(r.noise.full, 2)}${r.full.converged ? "" : `, stopped by ${r.full.stop}`}), ` : ""}single ${r.single.batches} × ${r.single.spp ?? SPP} spp (noise ${pct(r.noise.single, 2)})`)
     .join("; ");
   md.push(`## ${g.key}: ${g.title}`, "", `\`${g.scenario}\`, reference ${g.size[0]}×${g.size[1]} (frames ${g.scale}× down): ${refLine}.`, "");
-  md.push("| Image | vs MS: lum. bias | median rel. err | SSIM (rect) | FLIP (rect) | PSNR dB | silhouette err | vs SS: lum. bias | median rel. err | FLIP (rect) | silhouette err |" + (g.rows.some((r) => r.vsSingle?.overlap) ? " overlap bias (MS / SS) |" : ""), "|---|---|---|---|---|---|---|---|---|---|---|" + (g.rows.some((r) => r.vsSingle?.overlap) ? "---|" : ""));
+  md.push("| Image | vs MS: lum. bias | median rel. err | SSIM (rect) | FLIP (rect) | PSNR dB | vs SS: lum. bias | median rel. err | FLIP (rect) |" + (g.rows.some((r) => r.vsSingle?.overlap) ? " overlap bias (MS / SS) |" : ""), "|---|---|---|---|---|---|---|---|---|" + (g.rows.some((r) => r.vsSingle?.overlap) ? "---|" : ""));
   for (const r of g.rows) {
     if (!r.vsSingle) {
-      md.push(`| ${r.label} | — | — | — | — | — | — | — | — | — | — |`);
+      md.push(`| ${r.label} | — | — | — | — | — | — | — | — |`);
       continue;
     }
     const a = r.vsFull;
     const s = r.vsSingle;
     const ovl = s.overlap ? ` ${a?.overlap ? pct(a.overlap.lumBias) : "—"} / ${pct(s.overlap.lumBias)} |` : "";
-    md.push(`| ${r.label}${r.shadowGridResolution ? ` (grid ${r.shadowGridResolution})` : ""} | ${a ? pct(a.lumBias) : "—"} | ${a ? pct(a.medianRelLum) : "—"} | ${a ? f(a.ssimRect, 3) : "—"} | ${a ? f(a.flipRect, 3) : "—"} | ${a ? f(a.psnr) : "—"} | ${a ? pct(a.silhouette.relError) : "—"} | ${pct(s.lumBias)} | ${pct(s.medianRelLum)} | ${f(s.flipRect, 3)} | ${pct(s.silhouette.relError)} |${ovl}`);
+    md.push(`| ${r.label}${r.shadowGridResolution ? ` (grid ${r.shadowGridResolution})` : ""} | ${a ? pct(a.lumBias) : "—"} | ${a ? pct(a.medianRelLum) : "—"} | ${a ? f(a.ssimRect, 3) : "—"} | ${a ? f(a.flipRect, 3) : "—"} | ${a ? f(a.psnr) : "—"} | ${pct(s.lumBias)} | ${pct(s.medianRelLum)} | ${f(s.flipRect, 3)} |${ovl}`);
   }
   md.push("");
   return md;
@@ -844,8 +860,10 @@ const header = [
   `a mean relative standard error of Y of ${pct(TARGET)} over the volume pixels (cap ${BUDGET} s). Frames at ${SCALE}× the size (his 1280 × 720 at`,
   "160 × 90), box-downsampled in linear light; his captures likewise. All composited with his sRGB blend over 0x598eff.",
   "Columns: luminance bias Σ Y / Σ Y_ref − 1 over the volume pixels (the energy error), median relative luminance error",
-  `per pixel (floor ≈ the reference noise), SSIM and LDR-FLIP (K6.R2; lower is better, ${PPD_1280.toFixed(2)} ppd at 1280 px across) of the volume rectangle, PSNR of the whole frame, the silhouette band's`,
-  "error Σ|A − R| / Σ|R − background| (V80), and vs single scattering the same (rows marked ms off compare there).",
+  `per pixel (floor ≈ the reference noise), SSIM and LDR-FLIP (K6.R2; lower is better, ${PPD_1280.toFixed(2)} ppd at 1280 px across) of the volume rectangle, PSNR of the whole frame,`,
+  "and vs single scattering the same (rows marked ms off compare there). FLIP (rect) is the V80 (silhouette) measure across",
+  "resolutions (K6.R2-c); the 1-pixel silhouette band error Σ|A − R| / Σ|R − background| is in report.json only (`silhouette`):",
+  "it grows with the resolution (the band holds lower-coverage pixels), so compare it within one resolution only.",
   "",
 ];
 // A partial run (--groups) keeps the other groups of the previous report.

@@ -257,6 +257,9 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Fixed
 
+- Tools (K7.17): `parseVdb` reads grid names and `string` metadata as UTF-8, with a one-char-per-byte (latin1)
+  fallback for bytes that are not valid UTF-8 (his VDB-173). It decoded latin1 before, so a non-ASCII grid name such as
+  `dichte_ü` came out as `dichte_Ã¼` and `buildFromVdb` → `writeNvdb` wrote it double-encoded.
 - Tools (K3.7b): `vdbQuantize` kept no inactive tiles, so a quantized (Fp8, FpN, …) level set's interior read as the
   background and traced in the wrong place. Inactive tiles whose value differs from the fill are kept, and a level set
   keeps its root background.

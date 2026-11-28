@@ -29,7 +29,7 @@ import {
   vdbSampleTrilinearCpu,
 } from "../../../packages/vdb/src/tools/internal.js";
 import type { MajorantSegment, VDBBrickMajorant, VDBBrickMajorantOptions, Vec3 } from "../../../packages/vdb/src/tools/internal.js";
-import { encodeMajorantRange } from "../../../packages/vdb/src/core/internal.js";
+import { encodeMajorantRange, VDB_MAJORANT_HEADER_BYTES } from "../../../packages/vdb/src/core/internal.js";
 import { majorantBuildWgsl } from "../../../packages/vdb/src/core/compute/majorant-build.js";
 import { contractPoints, denseTrilinear, rng, smokeDense, toXMajor } from "./p1-smoke.js";
 import { installWgslPatch, type VDBWgslPatches } from "./wgsl-patch.js";
@@ -388,16 +388,33 @@ interface BuildGrid {
   image: Uint32Array;
 }
 
-/** Bit-compares a pool's majorant range with `encodeMajorantRange(vdbBrickMajorant(image, options))`, one row entry per word. */
-function compareRange(c: Collector, row: string, label: string, words: Uint32Array, offset: number, image: Uint32Array, options: VDBBrickMajorantOptions): void {
+/** Fp4 / Fp8 / Fp16 / FpN fixtures: the GPU may fuse the decode's multiply-add (V214). */
+const isFpGrid = (name: string): boolean => /_fp(4|8|16|n)$/.test(name);
+/** Words of the range header (origin, flags, magic): never a float bound. */
+const HEADER_WORDS = VDB_MAJORANT_HEADER_BYTES / 4;
+/** Words of each build row within 1 ulp but not bit-equal (P1.15a: Fp grids on a GPU that fuses the decode). */
+const ulpWords: Record<string, number> = {};
+
+/**
+ * Compares a pool's majorant range with `encodeMajorantRange(vdbBrickMajorant(image, options))`, one row entry per word:
+ * bit-equal, except that a bound word may be `boundUlp` ulps off (same sign; the header stays exact). P1.15a: 0 on
+ * SwiftShader, 1 for Fp grids on hardware, where the GPU fuses the Fp decode's multiply-add and the bound lands one ulp
+ * from the CPU's (the sampler on that GPU reads the same values, so the bound still covers what it samples).
+ */
+function compareRange(c: Collector, row: string, label: string, words: Uint32Array, offset: number, image: Uint32Array, options: VDBBrickMajorantOptions, boundUlp = 0): void {
   const m = vdbBrickMajorant(image, options);
   const want = new Uint32Array(encodeMajorantRange({ origin: m.origin!, dims: m.dims, data: m.data, minima: m.minima }).buffer);
   const got = words.subarray(offset / 4, offset / 4 + want.length);
   let first = -1;
   for (let k = 0; k < want.length; k++) {
-    const ok = got[k] === want[k];
+    const g = got[k]!;
+    const w = want[k]!;
+    // Same sign: adjacent f32 bit patterns are one ulp apart.
+    const ulps = g === w ? 0 : k >= HEADER_WORDS && g >>> 31 === w >>> 31 ? Math.abs(g - w) : Infinity;
+    const ok = ulps <= boundUlp;
+    if (ok && ulps > 0) ulpWords[row] = (ulpWords[row] ?? 0) + 1;
     if (!ok && first < 0) first = k;
-    c.add(row, ok, ok ? 0 : 1, () => `${label} word ${k} of ${want.length}: ${got[k]} vs ${want[k]}`);
+    c.add(row, ok, ulps === Infinity ? 1e9 : ulps, () => `${label} word ${k} of ${want.length}: ${g} vs ${w}`);
   }
   if (first >= 0) log(`${row} ${label}: first mismatch at word ${first}`, "fail");
 }
@@ -416,7 +433,8 @@ async function updateAndRead(device: GPUDevice, pool: VDBGridPool): Promise<Uint
   return words;
 }
 
-async function buildRows(device: GPUDevice, c: Collector, grids: BuildGrid[], pathtracer: (BuildGrid & { resolution: Vec3 })[]): Promise<Record<string, unknown>> {
+async function buildRows(device: GPUDevice, c: Collector, grids: BuildGrid[], pathtracer: (BuildGrid & { resolution: Vec3 })[], fpUlp: number): Promise<Record<string, unknown>> {
+  const tol = (name: string): number => (isFpGrid(name) ? fpUlp : 0);
   const pool = await VDBGridPool.create(device, { initialBytes: 4096, maxGrids: 2, label: "p1 build" });
   const ids = grids.map((g) => pool.add(g.image, { label: g.name }));
   const ptIds = pathtracer.map((g) => pool.add(g.image, { label: `${g.name} (pathtracer)` }));
@@ -433,13 +451,13 @@ async function buildRows(device: GPUDevice, c: Collector, grids: BuildGrid[], pa
     grids.forEach((g, k) => {
       const info = pool.info(ids[k]!);
       cells += info.majorantDims!.reduce((a, b) => a * b, 1);
-      compareRange(c, row, g.name, words, info.majorantOffset!, g.image, options);
+      compareRange(c, row, g.name, words, info.majorantOffset!, g.image, options, tol(g.name));
     });
   }
   pathtracer.forEach((g, k) => pool.buildMajorant(ptIds[k]!, { align: "pathtracer", resolution: g.resolution, minima: true }));
   {
     const words = await updateAndRead(device, pool);
-    pathtracer.forEach((g, k) => compareRange(c, "build-pathtracer+minima", g.name, words, pool.info(ptIds[k]!).majorantOffset!, g.image, { align: "pathtracer", resolution: g.resolution, minima: true }));
+    pathtracer.forEach((g, k) => compareRange(c, "build-pathtracer+minima", g.name, words, pool.info(ptIds[k]!).majorantOffset!, g.image, { align: "pathtracer", resolution: g.resolution, minima: true }, tol(g.name)));
   }
   // The build follows replace (a sequence): Float -> another Float -> Fp8 (a new pipeline), rebuilt by update alone.
   const options: VDBBrickMajorantOptions = { minima: true, outside: "zero" };
@@ -449,9 +467,9 @@ async function buildRows(device: GPUDevice, c: Collector, grids: BuildGrid[], pa
   for (let f = 0; f < seq.length; f++) {
     if (f > 0) pool.replace(sid, seq[f]!.image);
     const words = await updateAndRead(device, pool);
-    compareRange(c, "build-replace", `frame ${f} (${seq[f]!.name})`, words, pool.info(sid).majorantOffset!, seq[f]!.image, options);
+    compareRange(c, "build-replace", `frame ${f} (${seq[f]!.name})`, words, pool.info(sid).majorantOffset!, seq[f]!.image, options, tol(seq[f]!.name));
   }
-  const out = { grids: grids.length + pathtracer.length, cells, poolBytes: pool.byteLength, poolVersion: pool.version };
+  const out = { grids: grids.length + pathtracer.length, cells, poolBytes: pool.byteLength, poolVersion: pool.version, fpUlp, ulpWords: { ...ulpWords } };
   pool.dispose();
   return out;
 }
@@ -686,7 +704,7 @@ async function run(): Promise<P1Parity> {
   ], [
     { name: "vdb-smoke", image: smokeImage, resolution: smoke.resolution },
     { name: "pt-block (touches every face)", image: ptBlock, resolution: ptRes },
-  ]);
+  ], result.isSwiftShader ? 0 : VALUE_ULP);
   checkWgslPatch();
 
   const scope = await device.popErrorScope();
