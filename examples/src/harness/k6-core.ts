@@ -136,6 +136,9 @@ import {
   vdbUnitBoxBounds,
   vdbFrameMlpMipTexel,
   vdbFrameMlpSampleLevel,
+  vdbFrameMlpMipTexelRgb,
+  vdbFrameMlpSampleLevelRgb,
+  vdbFrameSpectralMlpLight,
   vdbFrameMultiScaleLevelOffset,
   vdbFrameMultiScaleLight,
   vdbFrameMultiScaleSample,
@@ -828,6 +831,10 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-mlp-reach": ["return u32(max(i32(k) + i32(vdbFrameMlp.reach.y), 0));", "return k;"],
   // K6.Nb (?mlpExtra=g): the anisotropy input left at 0 in the kernel
   "wgsl-mlp-g": ["input[3u * levels + 2u] = vdbFrameMlp.reach.w;", "input[3u * levels + 2u] = 0.0;"],
+  // K7.4a (?spectral=1&ms=mlp): every channel's network reads the green channel's voxel features
+  "wgsl-mlp-channel": ["input[k] = local[k][c];", "input[k] = local[k][1u];"],
+  // K7.4a: the spectral kernel's slot totals without the network (the 1D diffusion totals: the spectral 'mlp' before K7.4a)
+  "wgsl-mlp-spectral-off": ["results[e].y = results[e].x + vdbFrameMlpLight3(world, directions[e].xyz, opticalDepths[e], local);", ""],
   // issue #2 step 2 (`&density=stochastic`): the swapped voxel pick; one key per volume; the seed off by one
   "wgsl-stochastic-pick": ["select(vec3i(0), vec3i(1), xi < p - b);", "select(vec3i(0), vec3i(1), xi >= p - b);"],
   "wgsl-stochastic-key": ["vdbFrameRand3(f.fragCoord, (vi << 16u) | i)", "vdbFrameRand3(f.fragCoord, vi << 16u)"],
@@ -1674,6 +1681,20 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const scatterAlpha = halves(await readTexture(device, tex.spectral.scatterAlpha, [GW, GH, GD], 8));
   const env = parseEnvironment(await readBuffer(device, vdbFrameRendererEnvironment(renderer).buffer, VDB_FRAME_ENVIRONMENT.size));
   const envGridTex: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.environment, [R, R, R], 8)), size: [R, R, R], channels: 4 };
+  // K7.4a spectral 'mlp': the extinction rgb and absorption rgb feature mips (rgba16float chains)
+  const sc = vdbFrameRendererScattering(renderer);
+  const mlpOn = MS_MODE === "mlp" || MS_MODE === "neural";
+  const readChain = async (t: GPUTexture): Promise<VDBFrameTexture3d[]> => {
+    const out: VDBFrameTexture3d[] = [];
+    for (let k = 0; k < t.mipLevelCount; k++) {
+      const side = Math.max(1, t.width >> k);
+      out.push({ data: halves(await readTexture(device, t, [side, side, side], 8, k)), size: [side, side, side], channels: 4 });
+    }
+    return out;
+  };
+  const mlpMips = mlpOn && sc.mips ? await readChain(sc.mips) : [];
+  const mlpAbsorptionMips = mlpOn && sc.absorptionMips ? await readChain(sc.absorptionMips) : [];
+  if (mlpOn && (mlpMips.length === 0 || mlpAbsorptionMips.length === 0)) throw new Error("spectral mlp: the renderer has no extinction or absorption feature mips");
   enc = device.createCommandEncoder();
   renderer.update(enc, frame(1));
   device.queue.submit([enc.finish()]);
@@ -1742,6 +1763,48 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   // (b) every slot group's transmittance targets from the read-back stacks
   const phaseFields = { phase: PHASE_NAME, phaseG: g, phaseBackG: backG, phaseBackWeight: backWeight, phaseGExponent: exponent };
   const msValue = ms ? vdbFrameMultipleScatteringValue(MS_MODE, phaseFields) : 0;
+
+  // (a') K7.4a spectral 'mlp': both feature mip chains from the read-back level before, then the per-channel network
+  let spectralSlotTotal: ((direct: VDBFrameVec3, world: VDBFrameVec3, direction: VDBFrameVec3, opticalDepth: VDBFrameVec3) => VDBFrameVec3) | null = null;
+  if (mlpOn) {
+    const lastCascade = layout.count - 1;
+    const lastOrigin = gt.shadowLayout.origins[lastCascade]!;
+    const mstats = newStats("2 f16 ulp (rgba16float spectral 'mlp' extinction and absorption rgb feature mips vs vdbFrameMlpMipTexelRgb on the read-back level before)");
+    for (const [chain, stack, name] of [[mlpMips, shadowStack, 0], [mlpAbsorptionMips, absorptionStack, 1]] as const) {
+      chain.forEach((m, k) => {
+        const source = k === 0 ? stack : chain[k - 1]!;
+        const origin = k === 0 ? lastOrigin : [0, 0, 0];
+        const size = k === 0 ? [R, R, R] : source.size;
+        for (let z = 0; z < m.size[2]; z++)
+          for (let y = 0; y < m.size[1]; y++)
+            for (let x = 0; x < m.size[0]; x++) {
+              // ?mutate=mlp-mip: the box one texel off along x
+              const cpu = vdbFrameMlpMipTexelRgb(source, MUTATE === "mlp-mip" ? [origin[0]! + 1, origin[1]!, origin[2]!] : origin, size, [x, y, z]);
+              compare(mstats, [name, k, x, y, z], at(m, [x, y, z]).slice(0, 3), cpu, 2, 2 ** -20);
+            }
+      });
+    }
+    result.mipStats = mstats;
+    const mlp = sc.mlp!;
+    // the output bias (the last weight): every voxel and channel reads it
+    const weights = MUTATE === "mlp-weights" ? Float32Array.from(mlp.weights, (w, i) => (i === mlp.weights.length - 1 ? w + 0.5 : w)) : mlp.weights;
+    const net: VDBFrameMlp = { ...mlp, weights };
+    const boxes = handles.filter((hd) => hd.castsShadow !== false).map((hd) => vdbUnitBoxBounds(hd.params.matrixWorld));
+    const extent = [0, 1, 2].map((k) => Math.max(...boxes.map((bx) => bx.max[k]!)) - Math.min(...boxes.map((bx) => bx.min[k]!)));
+    const reachMode = MS_SETTINGS.mlpReach === "world" ? "world" : "grid";
+    const reach = vdbFrameMlpReach(MUTATE === "mlp-reach" ? (reachMode === "world" ? "grid" : "world") : reachMode, extent, layout.gridVoxel[lastCascade]!);
+    result.mlpReach = { twin: reach, renderer: sc.reach };
+    if (MUTATE !== "mlp-reach" && (sc.reach?.unit !== reach.unit || sc.reach?.shift !== reach.shift)) result.warnings.push(`mlp reach: the renderer wrote ${JSON.stringify(sc.reach)}, the twin computes ${JSON.stringify(reach)}`);
+    // ?mutate=mlp-channel: every channel gets the green channel's features and depth (a grey network on a spectral medium)
+    const green = (v: VDBFrameVec3): VDBFrameVec3 => (MUTATE === "mlp-channel" ? [v[1], v[1], v[1]] : v);
+    const extinction = (level: number, world: VDBFrameVec3) => green(vdbFrameMlpSampleLevelRgb(layout, shadowStack, lastOrigin, mlpMips, level, world));
+    const absorption = (level: number, world: VDBFrameVec3) => green(vdbFrameMlpSampleLevelRgb(layout, absorptionStack, lastOrigin, mlpAbsorptionMips, level, world));
+    const gInput = net.extra === "g" ? [Math.fround(vdbFrameMlpPhaseG(vdbFramePhaseVector(phaseFields) as VDBFrameVec4, vdbFramePhaseSpectrum(phaseFields) as VDBFrameVec3))] : [];
+    spectralSlotTotal = (direct, world, direction, opticalDepth) => {
+      const light = vdbFrameSpectralMlpLight(net, extinction, absorption, reach.unit, world, direction, green(MUTATE === "mlp-depth" ? [0, 0, 0] : opticalDepth), reach.shift, gInput);
+      return [direct[0] + light[0], direct[1] + light[1], direct[2] + light[2]];
+    };
+  }
   const slotLights = lightRecords(lights).slice(0, 6).map((l) => l.position);
   const sceneSlots = slotLights.length;
   const envFlags = {
@@ -1781,6 +1844,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
               ambientDirections: MUTATE === "ao-pairs" ? AO_DIRECTIONS.slice(0, -1) : AO_DIRECTIONS,
               // K6.Q1d: group 0's dipole targets (?mutate=ao-phase: the twin drops b)
               ambientDipole: FRAME_DIPOLE ? (MUTATE === "ao-phase" ? [0, 0, 0, 0, 0, 0, 0, 0, 0] : ambientDipoleMatrix(AO_DIRECTIONS)) : null,
+              // K7.4a: spectral 'mlp', the network per channel
+              slotTotal: spectralSlotTotal,
             });
             // ?mutate=ao-grey: group 0's visibilities grey (the green channel in every channel)
             if (MUTATE === "ao-grey" && twinGroup === 0 && AO_PAIRS > 0) {
@@ -3159,6 +3224,9 @@ async function probeCompile(device: GPUDevice): Promise<void> {
       ...[false, true].map((multi) => vdbFrameGridDensitySpec(s, { multi, spectral: true })),
     ]),
     vdbFrameTransmittanceSpec({ spectral: true }),
+    // K7.4a: spectral 'mlp' (the network per channel), both evaluators
+    vdbFrameTransmittanceSpec({ scattering: "mlp", spectral: true }),
+    vdbFrameTransmittanceSpec({ scattering: "mlp-packed", spectral: true }),
     vdbFrameEnvironmentGridSpec({ spectral: true }),
     vdbFrameVolumeShadowSpec({ spectral: true }),
     ...[false, true].flatMap((temporal) => (["rgba16float", ...(device.features.has("texture-formats-tier1") ? (["rg16float"] as const) : [])] as const).map((alphaFormat) => vdbFrameResolveSpec({ temporal, spectral: true, alphaFormat }))),

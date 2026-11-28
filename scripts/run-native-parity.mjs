@@ -290,7 +290,7 @@ async function sectionBunny(tools) {
 
 async function sectionPoints(tools) {
   const file = path.join(SAMPLES_DIR, "waterfall_points.vdb");
-  if (!existsSync(file)) return { skipped: "fixtures/vdb-samples/waterfall_points.vdb missing", passed: true };
+  if (!existsSync(file)) return { skipped: "fixtures/vdb-samples/waterfall_points.vdb missing (pnpm fixtures:parity-samples)", passed: true };
   const out = path.join(OUTPUT, "waterfall_points.json");
   mustRun(tools, "vdb_probe", ["points", file, out, "128"]);
   return sidecar("waterfall_points.json", out);
@@ -418,7 +418,7 @@ function compareVec3(native, ours) {
 
 async function sectionVec3(tools) {
   const file = path.join(SAMPLES_DIR, "explosion.vdb");
-  if (!existsSync(file)) return { skipped: "fixtures/vdb-samples/explosion.vdb missing", passed: true };
+  if (!existsSync(file)) return { skipped: "fixtures/vdb-samples/explosion.vdb missing (pnpm fixtures:parity-samples)", passed: true };
   const out = path.join(OUTPUT, "explosion.v.json");
   mustRun(tools, "vdb_probe", ["vec3", file, "v", out]);
   const probe = await sidecar("explosion.v.json", out);

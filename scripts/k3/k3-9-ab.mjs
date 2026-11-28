@@ -13,6 +13,7 @@
 //   ref       reference quality: k3.9-his with 1024 x 576 x 48 froxels, 64 sub-steps, 64 shadow steps, 128^3 shadow grid
 //   dense     k3.9-his on the dense source (his source: the 128-texel bake, `?denseRes=`)
 //   denseRef  `ref` on the dense source
+//   refRes64  `ref` with the 64^3 shadow grid of `his` (K3.9-a: splits his-vs-ref into froxel/step quality and grid resolution)
 // Pairs (candidate vs baseline): his/fast/dense vs ref; fast vs his; sparse his vs dense his (the "sparse full-res vs his dense"
 // A/B); sparse ref vs dense ref (the source difference at reference quality). Metrics over the "volume rect" (the bounding
 // box of the pixels where the baseline differs from the background by > 2/255, padded 4 px) and over the full frame: PSNR
@@ -46,13 +47,15 @@ const NOTE = String(arg("note", ""));
 const FIXTURE = path.join(ROOT, "fixtures", "wdas", "wdas_cloud_quarter_fp8.nvdb");
 if (!existsSync(FIXTURE)) throw new Error("fixtures/wdas/wdas_cloud_quarter_fp8.nvdb is missing (git-ignored, local only)");
 
-const REF_Q = "froxels=1024x576x48&substeps=64&shadowSteps=64&shadowRes=128";
+const REF_STEPS = "froxels=1024x576x48&substeps=64&shadowSteps=64";
+const REF_Q = `${REF_STEPS}&shadowRes=128`;
 const QUERY = {
   his: "preset=k3.9-his",
   fast: "preset=k3.9-fast",
   ref: `preset=k3.9-his&${REF_Q}`,
   dense: "preset=k3.9-his&source=dense",
   denseRef: `preset=k3.9-his&source=dense&${REF_Q}`,
+  refRes64: `preset=k3.9-his&${REF_STEPS}&shadowRes=64`,
 };
 const PAIRS = [
   ["his", "ref", "preset his vs reference quality"],
@@ -61,6 +64,8 @@ const PAIRS = [
   ["dense", "ref", "dense (his source) at preset his vs sparse reference quality"],
   ["dense", "his", "dense vs sparse at preset his (sparse full-res vs his dense)"],
   ["denseRef", "ref", "dense vs sparse at reference quality"],
+  ["his", "refRes64", "K3.9-a: preset his vs reference froxels and steps at his 64^3 shadow grid (froxel/step quality only)"],
+  ["refRes64", "ref", "K3.9-a: shadow grid 64^3 vs 128^3 at reference froxels and steps (grid resolution only)"],
 ];
 
 let BASE = `http://127.0.0.1:${PORT}`;

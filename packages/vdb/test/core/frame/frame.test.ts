@@ -123,6 +123,8 @@ function allSpecs(): { compute: VDBComputeSpec[]; render: VDBRenderSpec[] } {
   compute.push(vdbFrameVolumeShadowSpec(), vdbFrameEmissionReduceSpec(), vdbFrameEmissionProbeSpec());
   // K6.4: the spectral transmittance, environment grid, shadow map and resolve (both alpha prefix formats)
   compute.push(vdbFrameTransmittanceSpec({ spectral: true }), vdbFrameEnvironmentGridSpec({ spectral: true }), vdbFrameVolumeShadowSpec({ spectral: true }));
+  // K7.4a: spectral 'mlp' (the network per channel), both evaluators
+  compute.push(vdbFrameTransmittanceSpec({ scattering: "mlp", spectral: true }), vdbFrameTransmittanceSpec({ scattering: "mlp-packed", spectral: true }));
   for (const temporal of [false, true]) for (const alphaFormat of ["rgba16float", "rg16float"] as const) compute.push(vdbFrameResolveSpec({ temporal, spectral: true, alphaFormat }));
   const render: VDBRenderSpec[] = [];
   for (const depth of ["depth", "r32float"] as const) for (const srgb of [false, true]) for (const spectral of [false, true]) render.push(vdbFrameCompositeSpec({ colorFormat: "rgba16float", depth, srgb, spectral }));

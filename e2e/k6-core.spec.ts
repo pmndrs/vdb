@@ -336,7 +336,7 @@ for (const p of K63_PROBES) {
 // read-back input of the kernel before it (extinction + absorption stacks → every slot group's transmittance → the
 // environment grid and the fused gather's two scatter textures; the 'volume' gather; resolve → two prefixes; the spectral
 // composite; spectral volume shadow maps and their rgb receivers). `mutations` maps a twin term to the stats it must break.
-type K64Key = "stats" | "renderStats" | "gridStats" | "transmittanceStats" | "environmentGridStats" | "receiverStats";
+type K64Key = "stats" | "renderStats" | "gridStats" | "mipStats" | "transmittanceStats" | "environmentGridStats" | "receiverStats";
 const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Record<string, K64Key> }[] = [
   { name: "gather spectral, dense", query: "?probe=gather&spectral=1", keys: ["stats", "renderStats"], mutations: { spectrum: "stats", extinction: "stats", "wgsl-gather-extinction": "stats", "wgsl-gather-phase": "stats" } },
   { name: "gather spectral, two groups (partials)", query: "?probe=gather&spectral=1&groups=2", keys: ["stats", "renderStats"], mutations: { mix: "stats" } },
@@ -363,7 +363,15 @@ const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Reco
     mutations: { "two-sided": "transmittanceStats" },
   },
   { name: "frame spectral, 'outward' environment, single scattering", query: "?probe=frame&spectral=1&ms=0&env=outward", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "env-outward": "stats" } },
-  { name: "frame spectral, 'mlp' runs as 1D diffusion", query: "?probe=frame&spectral=1&ms=mlp", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { diffusion: "transmittanceStats" } },
+  // K7.4a: spectral 'mlp' / 'neural' runs the network once per channel (both feature mip chains, the per-channel inputs)
+  {
+    name: "frame spectral, 'mlp' per channel (K7.4a)",
+    query: "?probe=frame&spectral=1&ms=mlp",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    // wgsl-mlp-spectral-off: the kernel without the network (the fail-before: spectral 'mlp' ran as diffusion before K7.4a)
+    mutations: { "mlp-weights": "transmittanceStats", "mlp-channel": "transmittanceStats", "mlp-mip": "mipStats", "mlp-depth": "transmittanceStats", diffusion: "transmittanceStats", "wgsl-mlp-channel": "transmittanceStats", "wgsl-mlp-spectral-off": "transmittanceStats" },
+  },
+  { name: "frame spectral, 'neural' packed evaluator, world reaches, sparse, two groups (K7.4a)", query: "?probe=frame&spectral=1&ms=neural&mlpRuntime=packed&mlpReach=world&source=sparse&groups=2", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-weights": "transmittanceStats", "mlp-reach": "transmittanceStats", "wgsl-mlp-packed": "transmittanceStats" } },
   { name: "frame spectral, occluder maps", query: "?probe=frame&spectral=1&occluders=1", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { occluder: "stats", "occluder-scattered": "transmittanceStats" } },
   { name: "frame spectral, emission colour LUT", query: "?probe=frame&spectral=1&ms=0&groups=2&emissionColor=lut", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "emission-color": "stats" } },
   { name: "resolve spectral", query: "?probe=resolve&spectral=1", keys: ["stats"], mutations: { "spectral-alpha": "stats", "scan-stop": "stats", "wgsl-resolve-order": "stats" } },
@@ -397,6 +405,7 @@ for (const p of K64_PROBES) {
       const bad = await run(page, `${p.query}&mutate=${m}`);
       expect(bad.error, detail(bad)).toBeUndefined();
       expect(bad[key]!.over, `mutation ${m} must fail ${key}: ${detail(bad)}`).toBeGreaterThan(Math.floor(bad[key]!.compared * 0.001));
+      console.log(`[k6-core] K6.4 ${p.name} mutation ${m}: ${key} ${bad[key]!.over} / ${bad[key]!.compared} over`);
     }
     expect(errors).toEqual([]);
   });

@@ -171,6 +171,29 @@ test("K3.5 a grey spectral medium renders as the grey path; a Rayleigh spectrum 
   console.log(`[k3-frame-spectral] grey spectral vs grey: ${d.psnr.toFixed(2)} dB (${d.above} px > 8/255); air channel means ${channelMeans(air).map((v) => v.toFixed(2)).join("/")} vs grey ${channelMeans(spectralGrey).map((v) => v.toFixed(2)).join("/")}`);
 });
 
+// K7.4a: spectral 'neural' runs the network once per channel; on a grey medium the three channels are the grey network's,
+// so the spectral 'neural' frame is the grey 'neural' frame: no further apart than the diffusion pair above (byte-identical
+// on SwiftShader). Before K7.4a it was the grey diffusion frame (25 dB, max 65/255 from the 'neural' one on this scene).
+test("K7.4a a grey spectral medium with 'neural' renders as the grey 'neural' frame (not as diffusion)", async ({ page }) => {
+  test.setTimeout(600_000);
+  const greyNeural = await run(page, `${BASE}&ms=neural`);
+  const spectralNeural = await run(page, `${BASE}&ms=neural&spectral=1&angstrom=0`);
+  const greyDiffusion = await run(page, `${BASE}&ms=1`);
+  const spectralDiffusion = await run(page, `${BASE}&ms=1&spectral=1&angstrom=0`);
+  for (const r of [greyNeural, spectralNeural, greyDiffusion, spectralDiffusion]) expectClean(r);
+  const neural = compareImages(image(greyNeural), image(spectralNeural));
+  const diffusion = compareImages(image(greyDiffusion), image(spectralDiffusion));
+  const vsDiffusion = compareImages(image(spectralNeural), image(spectralDiffusion));
+  console.log(`[k3-frame-spectral] K7.4a grey medium: spectral vs grey 'neural' ${neural.psnr.toFixed(2)} dB, max ${neural.maxDiff}/255, ${neural.above} px > 8/255; the diffusion pair ${diffusion.psnr.toFixed(2)} dB, max ${diffusion.maxDiff}/255; spectral 'neural' vs spectral diffusion ${vsDiffusion.psnr.toFixed(2)} dB, max ${vsDiffusion.maxDiff}/255`);
+  // no further apart than the diffusion pair (SwiftShader: both byte-identical, max 0/255)
+  expect(neural.maxDiff, JSON.stringify({ neural, diffusion })).toBeLessThanOrEqual(diffusion.maxDiff);
+  expect(neural.psnr, JSON.stringify(neural)).toBeGreaterThan(45);
+  expect(neural.above, JSON.stringify(neural)).toBe(0);
+  // the network is in the spectral frame: it is not the diffusion frame
+  expect(vsDiffusion.maxDiff, JSON.stringify(vsDiffusion)).toBeGreaterThan(8);
+  save("k3-frame-spectral-grey-neural", spectralNeural);
+});
+
 const MEDIA = ["cloud", "fog", "ice", "soot", "white-smoke", "dark-smoke", "haze", "dust"];
 
 test("K3.5 every medium preset renders cleanly and deterministically on both lighting paths", async ({ page }) => {

@@ -382,6 +382,10 @@ export {
   vdbFrameMlpPackedOffsets,
   vdbFrameMlpPackedShape,
   vdbFrameMlpForwardPacked,
+  // K7.4a: spectral 'mlp' / 'neural' (the network once per channel)
+  vdbFrameMlpMipTexelRgb,
+  vdbFrameMlpSampleLevelRgb,
+  vdbFrameSpectralMlpLight,
 } from "./frame/mlp.js";
 export type { VDBFrameMlp, VDBFrameMlpLayer } from "./frame/mlp.js";
 // K6.Na: the network in the pmndrs neural tooling's weight container (OIDN `.tza` v2, pmndrs/denoiser `parseTZA`)

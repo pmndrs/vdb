@@ -126,6 +126,50 @@ test.describe("demo 14 — .wvdb points streamed LOD by LOD (G14b)", () => {
   });
 });
 
+test.describe("demo 14 — .wvdb baked in the page (G14b-a)", () => {
+  test.skip(({ browserName }) => browserName !== "chromium", "WebGPU/SwiftShader path is chromium-only");
+
+  test("sphere_points.vdb baked to .wvdb in a worker streams the same LODs as the bake script's file", async ({ page }) => {
+    const errors = collectErrors(page);
+    const probe = await page.request.head("/fixtures/vdb-samples/sphere_points.vdb");
+    test.skip(!probe.ok(), "fixtures/vdb-samples/sphere_points.vdb missing (copied from a mjurczyk/openvdb clone)");
+    // ?bake=1: bake in the page even where fixtures/generated/sphere_points.wvdb exists (the hosted site has none).
+    await page.goto(`${DEMO}?${BASE}&gallery=0&source=wvdb&bake=1&stream=1`);
+    await page.waitForFunction(() => window.__DEMO14__?.error !== undefined || window.__DEMO14__?.ready === true, undefined, { timeout: 180_000 });
+    const state = (await page.evaluate(() => window.__DEMO14__))!;
+    const detail = () => JSON.stringify({ state, errors }, null, 2);
+    expect(state.error, detail()).toBeUndefined();
+    expect(state.info.source, detail()).toBe("wvdb");
+    expect(state.info.count, detail()).toBe(9_802);
+    expect(state.info.drawn, detail()).toBe(9_802);
+    const stream = state.info.stream as { from: string; fnv1a: number; total: number; received: number; firstDraw: { bytes: number; points: number }; framesBeforeEnd: number; lods: number[]; done: boolean };
+    console.log(`demo 14 page bake: ${JSON.stringify(stream)}`);
+    expect(stream.from).toBe("page-bake");
+    expect(stream.done).toBe(true);
+    expect(stream.received).toBe(stream.total);
+    expect(stream.lods).toEqual([154, 1_072, 8_576]);
+    expect(stream.firstDraw.bytes, detail()).toBeLessThan(stream.total / 4);
+    expect(stream.framesBeforeEnd, detail()).toBeGreaterThan(10);
+    // Same defaults as `pnpm fixtures:points-wvdb`: the page's bake equals the script's file byte for byte (when present).
+    const file = await page.request.get("/fixtures/generated/sphere_points.wvdb");
+    if (file.ok()) {
+      const bytes = await file.body();
+      let h = 0x811c9dc5;
+      for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+      expect(stream.total).toBe(bytes.length);
+      expect(stream.fnv1a).toBe(h);
+    }
+
+    const snap = await settle(page, 1);
+    expect(snap.width * snap.height).toBe(480 * 320);
+    const covered = await page.evaluate(() => window.__DEMO14_API__!.coverage());
+    expect(covered, detail()).toBeGreaterThan(480 * 320 * 0.1);
+    const after = (await page.evaluate(() => window.__DEMO14__))!;
+    expect(after.uncaptured, detail()).toEqual([]);
+    expect(errors, detail()).toEqual([]);
+  });
+});
+
 declare global {
   interface Window {
     __DEMO14__?: { ready: boolean; error?: string; frames: number; presentation: string; uncaptured: string[]; info: Record<string, unknown> };

@@ -3,7 +3,9 @@
  *
  * All primitive VDB stream fields (per the `OpenVDBReader`/`vdb-rs` format
  * facts, docs/archive/handoffs and docs/archive/v1/DECISIONS.md D3) are little-endian; strings are a
- * u32 length prefix + raw ASCII bytes (no terminator).
+ * u32 length prefix + raw bytes (no terminator). OpenVDB writes `std::string` bytes as they are, so
+ * names and string metadata are UTF-8 in practice; {@link ByteReader.string} decodes UTF-8 and
+ * falls back to latin1 for bytes that are not valid UTF-8 (K7.17, his VDB-173).
  */
 
 import { VdbFormatError } from "./errors.js";
@@ -20,6 +22,23 @@ function latin1(raw: Uint8Array): string {
     s += String.fromCharCode.apply(null, raw.subarray(i, i + CHUNK) as unknown as number[]);
   }
   return s;
+}
+
+/** Fatal: invalid UTF-8 throws (then {@link decodeVdbString} takes latin1). `ignoreBOM` keeps a
+ *  leading U+FEFF in the string, as the bytes say. */
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * UTF-8 when the bytes are valid UTF-8, else latin1 (one char per byte, never fails). ASCII
+ * decodes the same either way. A hostile length costs one native decode pass that stops at
+ * the first invalid byte, plus the chunked latin1 pass: linear, no per-byte JS loop (K7.17).
+ */
+export function decodeVdbString(raw: Uint8Array): string {
+  try {
+    return UTF8.decode(raw);
+  } catch {
+    return latin1(raw);
+  }
 }
 
 export class ByteReader {
@@ -130,13 +149,18 @@ export class ByteReader {
     return out;
   }
 
-  /** u32 length prefix + that many raw ASCII bytes (VDB's `readString`). */
+  /** u32 length prefix + that many bytes (VDB's `readString`), as UTF-8 with a latin1 fallback. */
   string(): string {
     const len = this.u32();
-    return latin1(this.bytes_(len));
+    return decodeVdbString(this.bytes_(len));
   }
 
-  /** Fixed-length ASCII string (no length prefix) — used for the UUID. */
+  /** Fixed-length string (no length prefix): `string` metadata values, as UTF-8 with a latin1 fallback. */
+  textOf(len: number): string {
+    return decodeVdbString(this.bytes_(len));
+  }
+
+  /** Fixed-length ASCII string (no length prefix), one char per byte: the UUID. */
   fixedString(len: number): string {
     return latin1(this.bytes_(len));
   }

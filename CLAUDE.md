@@ -404,7 +404,7 @@ From v1; details in docs/archive/handoffs/.
 - K6.3: K7.3's `mips.record(encoder, …)` opens its own compute pass. The core renderer ends its update pass, records the
   chain and begins a new pass ('multi-scale' only); anything recorded between them must follow the same order.
 - `'neural'` in the core is the generic MLP running `renderer.mlp` (`./three`'s `VDBFrameRenderer.mlp`, our K6.N weights by
-  default); spectral runs 'mlp' / 'multi-scale' as 1D diffusion (V133).
+  default); since K7.4a spectral runs 'mlp' / 'neural' once per channel (V232) and 'multi-scale' as 1D diffusion (V133).
 - Fail-before mutations on edge-only or far-field terms can pass silently: on the k6-core 16³ grid the 6th multi-scale level
   samples outside the box (levels − 1 changes nothing) and an edge-clamp change only moves texels where density reaches the
   border. Mutate something every voxel reads (2 levels, a shifted box).
@@ -765,8 +765,18 @@ From v1; details in docs/archive/handoffs/.
   k6-scenes do too: his `step3-default` capture is dual-lobe, not his library default (HG). An HG A/B needs
   `&phase=henyey-greenstein` (k3-frame) or a `-hg` scene (k6-scenes, K7.4), and its own reference: the phase is part of
   the medium, so never judge a phase change against the other phase's reference.
-- `?spectral=1` on a grey medium in 'frame' lighting turns 'neural' / 'multi-scale' into 1D diffusion (V133): the frame
-  equals the grey diffusion frame. A spectral A/B with 'neural' measures the lost network, not spectral transport.
+- `?spectral=1` on a grey medium in 'frame' lighting turns 'multi-scale' into 1D diffusion (V133). Before K7.4a it did the
+  same to 'neural' (K7.4's spectral rows measured the lost network); since K7.4a spectral 'neural' runs the network per
+  channel and a grey medium's spectral 'neural' frame equals the grey one byte for byte on SwiftShader. Reference rows from
+  before K7.4a (the K7.4 handoff's `+ spectral` 'neural' column) are diffusion numbers.
+- K7.4a spectral 'mlp': the feature mips are two rgba16float chains (extinction rgb from the shadow stack, absorption rgb from
+  the absorption stack; `vdbFrameRendererScattering(r).absorptionMips`), bound at group 2 binding 3 of the spectral
+  transmittance kernel; the grid mip kernel boxes all four channels now (grey zw stay 0). The spectral march leaves each
+  channel's direct optical depth in a private `vdbFrameSpectralMarchDepth` (MLP variant only) and stops on the SMALLEST
+  channel's depth (his rule), so a dense channel's direct depth can run past 6 there; the grey march stops at 6.
+- K7.4a: his Step 5 spectral captures (`step5-spectral`, `step5-medium-*`, `step5-angstrom-air`, 'frame' lighting, his
+  default 'neural') are his spectral DIFFUSION; ours run the network now, so K3 parity on those rows compares different
+  terms (k6-frames: these 10 frames moved, max 76–116/255). For a like-for-like parity row render them with `&ms=1`.
 - `packages/vdb/test/scripts/upstream-watch.test.mjs` runs its captured fixtures against its own capture-time pins
   (`CAPTURE_PINS`, a temp pins file for `main()`): bump `.github/upstream-pins.json` after a review without touching it.
 - A worktree-isolated agent's `git clone` must name its destination as a full literal path (no relative dir, no
@@ -882,3 +892,12 @@ From v1; details in docs/archive/handoffs/.
   reference at 3 % takes ~2 h even at 8 spp per dispatch: keep it with `--reuse`, and run the other groups in parallel
   with `--out=<another dir>` (merge by copying the `reference-*.json` and a `--reuse` pass). The page wait follows the cap
   (3 × budget + 1 h); before K6.R2 a fixed 1 h wait killed long references.
+- Vite's dev server answers `HEAD` without a `content-length`: size a served fixture with a GET (`page.request.get`)
+  in e2e, not `head()` (`Number(undefined)` is NaN).
+- openvdb.org samples (K7.14b): the artifacts.aswf.io `1.0.0` zips are not our bytes (their `explosion.vdb` is file
+  version 220, which OpenVDB v14 refuses: "VDB file version < 221 … no longer supported"). Our local `explosion.vdb` /
+  `waterfall_points.vdb` are the openvdb.org download links' files (openvdb-website LFS media; the LFS etag is the
+  sha256): `pnpm fixtures:parity-samples`. His repo never held them.
+- P1 parity on Metal (P1.15a): Fp8 / FpN brick-majorant bounds land 1 ulp below the CPU twin's (the fused decode, V214);
+  `p1-parity.ts` allows 1 ulp on Fp grids' bound words off SwiftShader only (SwiftShader stays bit-exact). Run it on
+  installed Chrome with a `channel: 'chrome'` Playwright launch against a frozen copy, under the GPU lock.

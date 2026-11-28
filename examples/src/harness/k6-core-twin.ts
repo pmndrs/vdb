@@ -115,6 +115,8 @@ export type TwinMutation =
   | "mlp-reach"
   // K6.Nb `?mlpExtra=g`: the twin's anisotropy input off by 0.3
   | "mlp-g"
+  // K7.4a spectral 'mlp': the twin feeds every channel the green channel's features and depth (a grey network)
+  | "mlp-channel"
   | "ms-edge"
   | "ms-levels"
   // K6.3a: the twin reads the plain levels (offset 0) where the kernel reads the paper's (offset 1), or the reverse
@@ -139,8 +141,12 @@ export type TwinMutation =
   | "wgsl-mlp-reach"
   // K6.Nb: the kernel's anisotropy input left at 0
   | "wgsl-mlp-g"
+  // K7.4a: the spectral kernel's networks all read the green channel's voxel features
+  | "wgsl-mlp-channel"
+  // K7.4a: the spectral kernel without the network (diffusion totals, the pre-K7.4a spectral 'mlp')
+  | "wgsl-mlp-spectral-off"
   // K7.4c: the twins exit the scattered light isotropically (his) while the kernel runs `?msExit=dipole|hg`; the WGSL
-  // patch drops the kernel's mean cosine's albedo (WGSL_PATCHES)
+  // patch halves the kernel's forward lobe g (WGSL_PATCHES)
   | "ms-exit"
   | "wgsl-ms-exit";
 

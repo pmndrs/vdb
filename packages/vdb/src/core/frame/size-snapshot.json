@@ -212,14 +212,14 @@
       "gz": 4832
     },
     "vdb frame grid mip (from the shadow grid)": {
-      "raw": 2858,
-      "min": 2403,
-      "gz": 940
+      "raw": 2838,
+      "min": 2385,
+      "gz": 929
     },
     "vdb frame grid mip": {
-      "raw": 2858,
-      "min": 2403,
-      "gz": 940
+      "raw": 2838,
+      "min": 2385,
+      "gz": 929
     },
     "vdb frame environment prefilter (equirect)": {
       "raw": 2349,
@@ -275,6 +275,16 @@
       "raw": 7922,
       "min": 5671,
       "gz": 2004
+    },
+    "vdb frame transmittance (mlp) (spectral)": {
+      "raw": 35564,
+      "min": 23407,
+      "gz": 6476
+    },
+    "vdb frame transmittance (mlp-packed) (spectral)": {
+      "raw": 35866,
+      "min": 23637,
+      "gz": 6541
     },
     "vdb frame resolve (spectral, rgba16float)": {
       "raw": 5117,

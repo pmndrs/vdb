@@ -210,7 +210,10 @@ export function vdbFrameSpectralGridSample(extinction: VDBFrameAtlas, absorption
   return { extinction: [e[0]!, e[1]!, e[2]!], absorption: [a[0]!, a[1]!, a[2]!] };
 }
 
-/** The spectral `march` of the transmittance pass: the grey march with the depths of each channel; stops when all channels are past depth 6. */
+/**
+ * The spectral `march` of the transmittance pass: the grey march with the depths of each channel; stops when all channels
+ * are past depth 6. K7.4a: `out.opticalDepth` gets the direct optical depth of each channel (the spectral MLP's input).
+ */
 export function vdbFrameSpectralGridMarch(
   sampleAt: (world: Vec3) => { extinction: Vec3; absorption: Vec3 },
   grid: VDBFrameGridLayout,
@@ -220,6 +223,7 @@ export function vdbFrameSpectralGridMarch(
   jitter: number,
   multipleScattering: number,
   octaves: Vec4 = vdbFrameOctavesOff,
+  out?: { opticalDepth: Vec3 },
 ): VDBFrameSpectralMarch {
   const depths: VDBFrameSpectralDepths = { x: [0, 0, 0], y: [0, 0, 0], z: [0, 0, 0] };
   let traveled = 0;
@@ -241,6 +245,7 @@ export function vdbFrameSpectralGridMarch(
     traveled += step;
   }
   const t = vdbFrameSpectralShadowTransmittance(depths, multipleScattering, octaves);
+  if (out) out.opticalDepth = [depths.x[0], depths.x[1], depths.x[2]];
   return { x: t.x, y: t.y, z: depths.z, w: depths.y };
 }
 
