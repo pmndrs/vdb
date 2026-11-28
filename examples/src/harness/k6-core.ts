@@ -123,6 +123,8 @@ import {
   vdbFramePhaseWeight,
   vdbFrameOctaveLight,
   vdbFrameScatteringOctaves,
+  vdbFrameMsExitCode,
+  type VDBFrameMsExit,
   vdbFrameShadowTotal,
   vdbFrameTwoSidedDiffusion,
   vdbFrameShadowedLightColor,
@@ -248,6 +250,8 @@ interface Result {
   mipStats?: Stats;
   // K6.Nb: the MLP feature reach of the twin and of the renderer (`?mlpReach=`)
   mlpReach?: { twin: unknown; renderer: unknown };
+  /** K7.4b `?albedo=`: the scene slots' scattered part (total − direct) on the GPU transmittance and the twin's. */
+  scattered?: unknown;
   /** K6.Nb `?mlpExtra=g`: the twin's anisotropy input. */
   mlpG?: number;
   /** `?probe=frame`: live cascades, redraw counters after a second identical update. */
@@ -295,7 +299,20 @@ const MS_PARAM = params.get("ms");
 const MS_MODE: VDBFrameMultipleScatteringMode = MS_PARAM === null || MS_PARAM === "1" ? true : MS_PARAM === "0" ? false : (MS_PARAM as VDBFrameMultipleScatteringMode);
 /** Octave settings of `?ms=octaves` (off the defaults so a swapped term shows). */
 const OCTAVE_SETTINGS = { scatteringOctaves: 3, scatteringOctaveExtinction: 0.6, scatteringOctaveContribution: 0.45, scatteringOctavePhase: 0.7 };
-const MS_SETTINGS = { multipleScattering: MS_MODE, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world" };
+/**
+ * K7.4c `?msExit=dipole|hg` (gather and frame probes, grey and spectral): the exit of the scene lights' scattered part
+ * (internal `msExit`). `?mutate=ms-exit`: the twins exit isotropically (his); `wgsl-ms-exit`: the kernel's forward lobe g halved.
+ */
+/**
+ * K7.4b `?albedo=<a>` (frame probe, dense): every probe volume's albedo is `a` (no albedo channel on A; base colour a on A,
+ * B, C), and the result's `scattered` counts the transmittance voxels whose scene-slot total exceeds the direct
+ * transmittance (the scattered light of the slot term), on the GPU targets and in the twin's.
+ */
+const ALBEDO = params.get("albedo") === null ? null : Number(params.get("albedo"));
+const MS_EXIT = (params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : "isotropic") as VDBFrameMsExit;
+const MS_EXIT_CODE = vdbFrameMsExitCode(MS_EXIT);
+const MS_EXIT_TWIN = MUTATE === "ms-exit" ? 0 : MS_EXIT_CODE;
+const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world" };
 // K6.Nb `?mlpReach=world`: the 'mlp' features at the side-64 reaches (R = 16 here: shift −2); the twin computes the reach
 // from the casters' boxes itself and checks the renderer's (result.mlpReach). Without the parameter the probes set 'grid'
 // (the K6.3 rows as they were; the renderer's default is 'world' since K6.Nb, probed by the `mlpReach=world` rows).
@@ -730,9 +747,9 @@ function sparseSampler(cpu: VDBSparseVolumeCpu, slot: VDBVolumeSlot, source: VDB
 }
 
 /** Two volumes (and optionally a third slot for a caster) on dense or sparse sources, one or two source groups. */
-async function probeScene(device: GPUDevice, o: { kind: "dense" | "sparse"; groups: number; mips: boolean; extra?: boolean }) {
+async function probeScene(device: GPUDevice, o: { kind: "dense" | "sparse"; groups: number; mips: boolean; extra?: boolean; albedo?: boolean }) {
   if (o.kind === "dense") {
-    const volA = synthDense([20, 16, 24], 1, { albedo: true, mips: o.mips });
+    const volA = synthDense([20, 16, 24], 1, { albedo: o.albedo ?? true, mips: o.mips });
     const volB = synthDense([16, 20, 18], 2, { mask: true, emission: true, mips: o.mips });
     const srcA = vdbDenseSource(device, volA, { label: "k6 A" });
     const srcB = o.groups === 2 ? vdbDenseSource(device, volB, { label: "k6 B" }) : srcA;
@@ -815,6 +832,8 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-stochastic-pick": ["select(vec3i(0), vec3i(1), xi < p - b);", "select(vec3i(0), vec3i(1), xi >= p - b);"],
   "wgsl-stochastic-key": ["vdbFrameRand3(f.fragCoord, (vi << 16u) | i)", "vdbFrameRand3(f.fragCoord, vi << 16u)"],
   "wgsl-stochastic-seed": ["vec3u(vdbFrame.flags.w, 0x9e3779b9u, 0x7f4a7c15u)", "vec3u(vdbFrame.flags.w + 1u, 0x9e3779b9u, 0x7f4a7c15u)"],
+  // K7.4c (`?msExit=`): the exit's forward lobe g halved in the kernel (its mean cosine and its exit lobe)
+  "wgsl-ms-exit": ["let g0 = vdbFrameMsExitLobe(phase, spectrum, phase.x);", "let g0 = vdbFrameMsExitLobe(phase, spectrum, phase.x * 0.5);"],
 };
 
 /** Installs the `?mutate=wgsl-*` patch; the returned check throws when it matched no module. */
@@ -1055,6 +1074,7 @@ async function probeGather(device: GPUDevice): Promise<void> {
     twoSided: MS_MODE === "two-sided",
     ambientOcclusion: AO_PAIRS > 0 ? { directions: AO_DIRECTIONS, steps: AO_STEPS, phase: AO_PHASE_MODE } : null,
     stochastic: DENSITY_STOCHASTIC ? { seed: FIRST_FRAME } : null,
+    msExit: MS_EXIT_CODE,
   };
   const gatherCount = { n: 0 };
   if (occ && MUTATE !== "occluder") twinFrame.occluder = occluderTwin(occ, gatherCount);
@@ -1142,7 +1162,9 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const kind = params.get("source") === "sparse" ? "sparse" : "dense";
   const [GW, GH, GD] = [24, 16, 12];
   const R = 16;
-  const scene = await probeScene(device, { kind, groups, mips: true, extra: true });
+  if (ALBEDO !== null && kind !== "dense") throw new Error("?albedo= needs the dense probe scene");
+  const scene = await probeScene(device, { kind, groups, mips: true, extra: true, albedo: ALBEDO === null });
+  const albedoParams: Partial<VDBFrameVolumeParams> = ALBEDO === null ? {} : { baseColor: [ALBEDO, ALBEDO, ALBEDO] };
   const g = 0.6;
   const backG = -0.3;
   const backWeight = 0.2;
@@ -1176,7 +1198,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const renderer = vdbCreateFrameRenderer(device, { settings });
   const envSource = ENV_MODE ? synthEnvironment(device, "equirect", "rgba16float") : null;
   const environment = envSource ? { id: 1, revision: 0, texture: envSource.texture, projection: "equirect" as const, rotation: Float32Array.from(probeEnvRotation()), intensity: 0.6 } : null;
-  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: compose([0, 0, 0], 0.4, [2, 1.6, 2.2]), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true };
+  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: compose([0, 0, 0], 0.4, [2, 1.6, 2.2]), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true, ...albedoParams };
   const pB: Partial<VDBFrameVolumeParams> = {
     matrixWorld: compose([0.7, 0.25, -0.3], -0.3, [1.8, 1.5, 1.7]),
     extinction: 3,
@@ -1189,10 +1211,11 @@ async function probeFrame(device: GPUDevice): Promise<void> {
     wrap3D: "mirror",
     offset3D: [0.1, 0, -0.05],
     ...frameEmissionColorParams(),
+    ...albedoParams,
   };
   // C: a caster that is not drawn (his collector: casters out of the view still shadow), between the sun and A; with
   // two cascades its box holds the camera, so the fine cascade around the camera is not empty
-  const pC: Partial<VDBFrameVolumeParams> = { matrixWorld: compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2]), extinction: 5, mipmaps: true };
+  const pC: Partial<VDBFrameVolumeParams> = { matrixWorld: compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2]), extinction: 5, mipmaps: true, ...albedoParams };
   const a = renderer.addVolume(scene.slots[0]!, pA);
   const b = renderer.addVolume(scene.slots[1]!, pB);
   const c = renderer.addVolume(scene.slots[2]!, pC);
@@ -1375,6 +1398,8 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const densityOccluder = occ && MUTATE !== "occluder" ? occluderTwin(occ, counts.density) : null;
   const lightingOccluder = occ && MUTATE !== "occluder" ? occluderTwin(occ, counts.lighting) : null;
   const tstats = newStats("2 f16 ulp (rgba16float transmittance vs vdbFrameTransmittanceVoxel3d on the read-back grid)");
+  const scatterCount = () => ({ slotVoxels: 0, shadowed: 0, scattered: 0, max: 0, sum: 0, directSum: 0 });
+  const scattered = { gpu: scatterCount(), twin: scatterCount() };
   const gridAt = (cc: number, uvw: VDBFrameVec3): [number, number] => {
     const s = vdbFrameStackSample(shadowStack, gt.shadowLayout.origins[cc]!, R, uvw);
     return [s[0]!, s[1]!];
@@ -1391,9 +1416,26 @@ async function probeFrame(device: GPUDevice): Promise<void> {
             // K6.Q1d: the fifth target (?mutate=ao-phase: the twin drops b)
             ambientDipole: FRAME_DIPOLE ? (MUTATE === "ao-phase" ? [0, 0, 0, 0, 0, 0, 0, 0, 0] : ambientDipoleMatrix(AO_DIRECTIONS)) : null,
           });
+          const gpuTargets: number[][] = [];
           for (let k = 0; k < 4; k++) {
             const o = gt.transmittanceLayout.origins[4 * cc + k]!;
-            compare(tstats, [cc, k, x, y, z], at(transStack, [o[0] + x, o[1] + y, o[2] + z]), t[k]!, 2, 2 ** -20);
+            gpuTargets.push(at(transStack, [o[0] + x, o[1] + y, o[2] + z]));
+            compare(tstats, [cc, k, x, y, z], gpuTargets[k]!, t[k]!, 2, 2 ** -20);
+          }
+          // K7.4b: the scene slots' scattered part (total − direct) on the GPU targets and the twin's
+          for (const [which, tt] of [["gpu", gpuTargets], ["twin", t]] as const) {
+            const totals = [tt[0]![2]!, tt[0]![3]!, tt[1]![0]!, tt[1]![1]!, tt[1]![2]!, tt[1]![3]!];
+            const directs = [tt[2]![0]!, tt[2]![1]!, tt[2]![2]!, tt[2]![3]!, tt[3]![0]!, tt[3]![1]!];
+            const acc = scattered[which];
+            for (let k = 0; k < Math.min(sceneSlotCount, 6); k++) {
+              const d = totals[k]! - directs[k]!;
+              acc.slotVoxels++;
+              if (directs[k]! < 1) acc.shadowed++;
+              if (d > 0) acc.scattered++;
+              acc.max = Math.max(acc.max, d);
+              acc.sum += Math.max(d, 0);
+              acc.directSum += directs[k]!;
+            }
           }
           if (FRAME_DIPOLE) {
             const o = gt.transmittanceLayout.origins[4 * gt.cascades + cc]!;
@@ -1401,6 +1443,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
           }
         }
   result.transmittanceStats = tstats;
+  result.scattered = { albedo: ALBEDO, multipleScattering: msValue, ...scattered };
 
   // (b') K6.2b: the environment grid from the read-back grid and buffer
   if (envFlags.grid && env.valid) {
@@ -1483,6 +1526,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
             occluderAt: densityOccluder,
             ambientOcclusion: AO_PAIRS > 0,
             ambientWeight: frameAmbientWeight,
+            msExit: MS_EXIT_TWIN,
             environmentAt: environment
               ? (world, local, skyTotals) => {
                   const outward = MUTATE !== "env-outward" && local && Math.hypot(...local) > 1e-4 ? normalizeV(mat3Of(eyeWorld, mat3Of(r.localToView, local))) : ([0, 1, 0] as VDBFrameVec3);
@@ -1867,6 +1911,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
           environmentShadowSlot: sceneSlots,
           groupsAt: layout.count > 0 ? groupsAt : null,
           occluderAt: lightingOccluder,
+          msExit: MS_EXIT_TWIN,
         });
         const i = ((z * GH + y) * GW + x) * 4;
         compare(stats, [x, y, z], [scatter[i]!, scatter[i + 1]!, scatter[i + 2]!, scatter[i + 3]!, scatterAlpha[i]!, scatterAlpha[i + 1]!, scatterAlpha[i + 2]!, scatterAlpha[i + 3]!], [...c0, ...c1], 2, 2 ** -20);

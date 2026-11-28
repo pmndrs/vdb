@@ -227,6 +227,15 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * the mean transmittance is biased upward (Jensen; V182): measure before a default. An A/B setting (K6.S2).
    */
   densityFilter: "trilinear" | "stochastic";
+  /**
+   * K7.4c (V229): the exit of a scene light's scattered part (total − direct of any multiple-scattering mode but octaves,
+   * whose octaves are phased already), both lightings. `'isotropic'` (default): his isotropic exit. `'dipole'` / `'hg'`:
+   * the scattered radiance's mean cosine along the light's travel, μ = (D^{1 − α ḡ} − D) / S clamped to [0, ḡ] (D the
+   * direct transmittance, S the scattered total, α the albedo, ḡ the phase's mean cosine: small-angle transport with
+   * Poisson scattering orders), weights the scattered part by mix_i max(1 + 3 g_i μ cos θ, 0) (`'dipole'`, the K6.Q1c form)
+   * or mix_i HG(g_i μ, cos θ) (`'hg'`, the HG convolution). An A/B setting (K7-4bc handoff, `tools/frame/ms-exit.ts`).
+   */
+  msExit: "isotropic" | "dipole" | "hg";
 }
 
 /** His v0.26 defaults (`FrameRenderer.js` L191–246, as `VDBFrameRenderer.settings`), plus `occlusion: true` and the K6.Q1 ambient occlusion (on since D35). */
@@ -284,6 +293,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     mlpRuntime: "generic",
     mlpReach: "world",
     densityFilter: "trilinear",
+    msExit: "isotropic",
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,

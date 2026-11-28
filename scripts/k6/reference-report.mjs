@@ -39,7 +39,8 @@
 // scene group and the V128 groups; the multi-frame rows keep the fixed AO ring (D37 (5)).
 //
 // K7.4 (issue #1): `--groups=k74-…` (not in the default list) measure his v0.30 defaults (dual-lobe phase, spectral on) as
-// setting changes: each phase against its own reference, spectral against the grey reference.
+// setting changes: each phase against its own reference, spectral against the grey reference. K7.4c: plus rows with the
+// scattered light's exit (`msExit`, internal; `--exits=dipole,hg` by default) and 'two-sided' rows in the scene groups.
 // K6.Q1d: 'dipole' is the 'volume' default (D38 (1)): the scene groups' explicit row is now the isotropic one
 // (`aoPhase=isotropic`); 'frame' rows with the per-voxel dipole (`aoPhase=dipole` sets `ambientPhaseFrame`): ms off, octaves,
 // neural (unweighted diffusion-class totals: should not move) and the size-adaptive grid (`shadowResMax=200`).
@@ -151,6 +152,8 @@ const sceneRows = (scene) => [
   k6("frame core ms neural, phase dipole", `scene=${scene}&lighting=frame&ms=neural&aoPhase=dipole`, { lighting: "frame" }),
   ...coreMsRows((label, query, extra) => k6(`frame ${label}`, query, extra), `scene=${scene}&lighting=frame`),
 ];
+// K7.4c: the exits of the k74 groups' extra rows (`--exits=dipole,hg`; `--exits=` none)
+const EXITS = String(arg("exits", "dipole,hg")).split(",").filter(Boolean);
 const GROUP_DEFS = {
   volume: {
     kind: "his",
@@ -401,6 +404,7 @@ const GROUP_DEFS = {
     ]),
   ),
   // K7.4 (issue #1): his v0.30 defaults as setting changes in our renderer. Not in the default group list (`--groups=k74-…`).
+  // K7.4c: every k74 group also has rows with the scattered light's exit (`msExit=dipole|hg`, internal; `--exits=` picks).
   // Phase: his bunny in 'frame' lighting with Henyey-Greenstein g 0.8 (his v0.26 default, ours) and with 'dual-lobe'
   // 0.8 / −0.3 / 0.2 (his v0.30 default), each against its own reference (the reference reads the phase from the frame's
   // settings); the same in 'volume' lighting; and the report scenes in both phases (`-hg` scenes, k6-scenes.ts).
@@ -424,6 +428,11 @@ const GROUP_DEFS = {
           k3("ms neural + spectral", `scene=step3-default-dir-isolated&ms=neural&spectral=1${q}`, { lighting: "frame" }),
           k3("ms diffusion", `scene=step3-default-dir-isolated&ms=1${q}`, { lighting: "frame", ...(captures.diffusion ? { capture: captures.diffusion } : {}) }),
           k3("ms off", `scene=step3-default-dir-isolated&ms=0${q}`, { lighting: "frame", vsSingle: true }),
+          // K7.4c: the scattered light's exit (internal `msExit`)
+          ...EXITS.flatMap((e) => [
+            k3(`ms neural, exit ${e}`, `scene=step3-default-dir-isolated&ms=neural&msExit=${e}${q}`, { lighting: "frame" }),
+            k3(`ms diffusion, exit ${e}`, `scene=step3-default-dir-isolated&ms=1&msExit=${e}${q}`, { lighting: "frame" }),
+          ]),
         ],
       },
     ]),
@@ -444,6 +453,7 @@ const GROUP_DEFS = {
           k3("ms on", `scene=step1-volume-dir-ms-on-isolated${q}`, { lighting: "volume" }),
           k3("ms on + spectral", `scene=step1-volume-dir-ms-on-isolated${q}&spectral=1`, { lighting: "volume" }),
           k3("ms off", `scene=step1-volume-dir-ms-off-isolated${q}`, { lighting: "volume", vsSingle: true }),
+          ...EXITS.map((e) => k3(`ms on, exit ${e}`, `scene=step1-volume-dir-ms-on-isolated${q}&msExit=${e}`, { lighting: "volume" })),
         ],
       },
     ]),
@@ -464,6 +474,14 @@ const GROUP_DEFS = {
             k6("frame ms off", `scene=${scene}&lighting=frame&ms=0`, { lighting: "frame", vsSingle: true }),
             k6("volume ms on", `scene=${scene}&lighting=volume&ms=1`, { lighting: "volume" }),
             k6("volume ms on + spectral", `scene=${scene}&lighting=volume&ms=1&spectral=1`, { lighting: "volume" }),
+            // K7.4c: the scattered light's exit (internal `msExit`); two-sided too (its scattered part is a slot total)
+            ...EXITS.flatMap((e) => [
+              k6(`frame ms neural, exit ${e}`, `scene=${scene}&lighting=frame&ms=neural&msExit=${e}`, { lighting: "frame" }),
+              k6(`frame ms diffusion, exit ${e}`, `scene=${scene}&lighting=frame&ms=1&msExit=${e}`, { lighting: "frame" }),
+              k6(`frame ms two-sided, exit ${e}`, `scene=${scene}&lighting=frame&ms=two-sided&msExit=${e}`, { lighting: "frame" }),
+              k6(`volume ms on, exit ${e}`, `scene=${scene}&lighting=volume&ms=1&msExit=${e}`, { lighting: "volume" }),
+            ]),
+            k6("frame ms two-sided", `scene=${scene}&lighting=frame&ms=two-sided`, { lighting: "frame" }),
           ],
         },
       ]),

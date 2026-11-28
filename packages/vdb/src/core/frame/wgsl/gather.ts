@@ -393,6 +393,10 @@ fn vdbFrameVolumeFroxel(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> VdbFrameSpec
       if (twoSided) {
         shadow.y = vdbFrameTwoSidedDiffusion3(front.x, front.z, front.w, back.z);
       }
+      // K7.4c (internal msExit; 0: his isotropic exit): the scattered part (total - direct) x its exit factor
+      if (vdbFrame.spectral.z > 0.5 && octaves.x <= 0.0) {
+        shadow.y = shadow.x + (shadow.y - shadow.x) * vdbFrameMsExit(vdbFrame.spectral.z, phase, phaseSpectrumMs.xyz, dot(rayDirection, lightDirection), shadow.x, shadow.y - shadow.x, clamp(albedo, vec3f(0.0), vec3f(1.0)));
+      }
       let light = vdbFrameSpectralShadowedLight(phase, phaseSpectrumMs.xyz, octaves, dot(rayDirection, lightDirection), shadow, albedo);
       irradiance += lightColor * light * spotAttenuation;
     } else if (envLights > 0u) {
@@ -492,7 +496,7 @@ ${write}
   }
 ${write}`;
 
-  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "shadow", "octaves", "spectral", "sh", "envSh", ...(o.stochastic ? (["rand"] as const) : [])])}
+  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "msExit", "shadow", "octaves", "spectral", "sh", "envSh", ...(o.stochastic ? (["rand"] as const) : [])])}
 ${bindings}
 
 const VDB_FRAME_MIN_TRANSMITTANCE: f32 = 1.2664165549e-14; // exp(-32): tau is at most 32
@@ -602,7 +606,7 @@ export function vdbFrameGatherWgsl(o: VDBFrameGatherOptions): string {
   }`
     : `  textureStore(vdbFrameScatter, cell, vdbFrameFinish(sum, count, single));`;
 
-  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "shadow", "octaves", "sh", "envSh", ...(o.stochastic ? (["rand"] as const) : [])])}
+  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "msExit", "shadow", "octaves", "sh", "envSh", ...(o.stochastic ? (["rand"] as const) : [])])}
 ${bindings}
 
 const VDB_FRAME_MIN_TRANSMITTANCE: f32 = 1.2664165549e-14; // exp(-32): tau is at most 32
@@ -808,7 +812,13 @@ fn vdbFrameVolumeFroxel(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> vec4f {
       if (twoSided) {
         shadow.y = vdbFrameTwoSidedDiffusion(front.x, front.z, front.w, back.z);
       }
-      let light = vdbFrameShadowedLight(phase, phaseSpectrumMs.xyz, octaves, dot(rayDirection, lightDirection), shadow);
+      var light = vdbFrameShadowedLight(phase, phaseSpectrumMs.xyz, octaves, dot(rayDirection, lightDirection), shadow);
+      // K7.4c (internal msExit; 0: his isotropic exit): the scattered part (total - direct) x its exit factor of each channel
+      if (vdbFrame.spectral.z > 0.5 && octaves.x <= 0.0) {
+        let exitAlbedo = clamp(dot(albedo, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        let exit = vdbFrameMsExit(vdbFrame.spectral.z, phase, phaseSpectrumMs.xyz, dot(rayDirection, lightDirection), vec3f(shadow.x), vec3f(shadow.y - shadow.x), vec3f(exitAlbedo));
+        light += (shadow.y - shadow.x) * (exit - vec3f(1.0));
+      }
       irradiance += lightColor * light * spotAttenuation;
     } else if (envLights > 0u) {
       // an environment light: isotropic, no phase (diffusion: the two-sided total)

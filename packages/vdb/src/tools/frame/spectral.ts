@@ -43,6 +43,7 @@ import {
   type VDBFrameGridLayout,
   type VDBFrameShadowLight,
 } from "./grid.js";
+import { vdbFrameMsExitFactor } from "./ms-exit.js";
 
 
 /** Wavelengths in nm of the red, green and blue channels. Green (550 nm) is the reference. */
@@ -466,6 +467,8 @@ export interface VDBFrameSpectralLightingInputs {
    * lit world position along the unit view ray, given them (up, down): both × it. Default none (1).
    */
   ambientWeight?: ((world: Vec3, ray: Vec3, up: Vec3, down: Vec3) => Vec3) | null;
+  /** K7.4c (internal `msExit`): the exit code of the slots' scattered part (0 isotropic, his; 1 dipole, 2 hg). Default 0. */
+  msExit?: number;
 }
 
 /** three's `getShIrradianceAt` (L2 SH irradiance of a light probe at a unit normal). */
@@ -545,7 +548,13 @@ export function vdbFrameSpectralLightingFroxel(
     const shadow: VDBFrameSpectralShadow = entry ? { x: entry.y, y: entry.x } : { x: [1, 1, 1], y: [1, 1, 1] };
     // K6.5b in the core: direct × v (passed as (direct·v, total − direct·(1 − v))), else the whole light × v
     const occludedSlot = !!entry && !(octaves[0] > 0);
-    const s2: VDBFrameSpectralShadow = occludedSlot ? { x: map3((c) => shadow.x[c]! * v), y: map3((c) => shadow.y[c]! - shadow.x[c]! * (1 - v)) } : shadow;
+    // K7.4c: the scattered part (total − direct) × its exit factor (code 0: his)
+    const exit = occludedSlot && (inputs.msExit ?? 0) > 0.5
+      ? vdbFrameMsExitFactor(inputs.msExit!, inputs.phase, spectrum, ray[0] * dir[0] + ray[1] * dir[1] + ray[2] * dir[2], shadow.x, map3((c) => shadow.y[c]! - shadow.x[c]!), albedo)
+      : null;
+    const s2: VDBFrameSpectralShadow = occludedSlot
+      ? { x: map3((c) => shadow.x[c]! * v), y: map3((c) => (exit ? shadow.x[c]! * v + (shadow.y[c]! - shadow.x[c]!) * exit[c]! : shadow.y[c]! - shadow.x[c]! * (1 - v))) }
+      : shadow;
     const l0 = vdbFrameSpectralShadowedLight(inputs.phase, spectrum, octaves, ray, dir, s2, albedo);
     const l = occludedSlot ? l0 : map3((c) => l0[c]! * v);
     for (let c = 0; c < 3; c++) irradiance[c] = irradiance[c]! + light.color[c]! * l[c]! * spot * dist;

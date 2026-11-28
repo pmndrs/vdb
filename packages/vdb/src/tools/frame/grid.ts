@@ -44,6 +44,7 @@ import {
   type Vec3,
   type Vec4,
 } from "./index.js";
+import { vdbFrameMsExitFactorGrey } from "./ms-exit.js";
 
 /** A writable 3-vector (three's `Vector3` fits). */
 export interface VDBVec3Like {
@@ -707,6 +708,11 @@ export interface VDBFrameDensityInputs {
    * the dipole target there (`vdbFrameStackTarget`) and `vdbFrameAmbientPhaseWeight`. Default none (1).
    */
   ambientWeight?: ((world: Vec3, ray: Vec3, up: number, down: number) => Vec3) | null;
+  /**
+   * K7.4c (internal `msExit`): the exit code of the scene slots' scattered part (0 isotropic, his; 1 dipole, 2 hg;
+   * `vdbFrameMsExitFactorGrey` with the albedo at the visible position). Default 0.
+   */
+  msExit?: number;
 }
 
 /**
@@ -818,6 +824,11 @@ function densityFroxelTail(
   ];
   const octaves = p.octaves ?? vdbFrameOctavesOff;
   const phaseSpectrum = p.phaseSpectrum ?? [1, 1, 0];
+  // K7.4c: the slot's total with the scattered part (total − direct) × its exit factor (green); code 0: his
+  const msExitTotal = (direct: number, total: number, v: number, ray: Vec3, lightDir: Vec3) =>
+    (p.msExit ?? 0) > 0.5
+      ? direct * v + (total - direct) * vdbFrameMsExitFactorGrey(p.msExit!, p.phase, phaseSpectrum, ray[0] * lightDir[0] + ray[1] * lightDir[1] + ray[2] * lightDir[2], direct, total - direct, albedo)
+      : total - direct * (1 - v);
   slotRef.forEach(([s, c], index) => {
     if (index < p.sceneLightCount) {
       const l = p.lightPositions[index]!;
@@ -830,7 +841,7 @@ function densityFroxelTail(
       s[c] =
         octaves[0] > 0
           ? vdbFrameShadowedLightColor(p.phase, phaseSpectrum, octaves, ray, lightDir, [direct, s[c]!])[1] * v
-          : vdbFrameShadowedLightColor(p.phase, phaseSpectrum, octaves, ray, lightDir, [direct * v, s[c]! - direct * (1 - v)])[1];
+          : vdbFrameShadowedLightColor(p.phase, phaseSpectrum, octaves, ray, lightDir, [direct * v, msExitTotal(direct, s[c]!, v, ray, lightDir)])[1];
     } else {
       s[c] = vdbFrameShadowTotal(s[c]!, octaves);
     }

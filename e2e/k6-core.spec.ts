@@ -260,7 +260,51 @@ const K63_PROBES: { name: string; query: string; keys: K63Key[]; mutations: Reco
   { name: "frame, emission colour LUT", query: "?probe=frame&ms=0&groups=2&emissionColor=lut", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "emission-color": "stats" } },
   { name: "frame, emission colour hook, sparse", query: "?probe=frame&ms=0&source=sparse&emissionColor=hook", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "emission-color": "stats" } },
   { name: "gather, 'two-sided' with occluder maps", query: "?probe=gather&ms=two-sided&occluders=1", keys: ["stats"], mutations: { occluder: "stats" } },
+  // K7.4c: the scattered light's exit (internal `msExit`) in both gathers, grey and spectral; `ms-exit` gives the twins his
+  // isotropic exit, `wgsl-ms-exit` halves the kernel's forward lobe g
+  { name: "frame, exit 'dipole' (K7.4c)", query: "?probe=frame&msExit=dipole", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
+  { name: "frame, exit 'hg', henyey-greenstein (K7.4c)", query: "?probe=frame&msExit=hg&phase=henyey-greenstein", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
+  { name: "frame, exit 'hg', 'neural' (K7.4c)", query: "?probe=frame&msExit=hg&ms=neural", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats" } },
+  { name: "frame spectral, exit 'hg', 'two-sided', henyey-greenstein (K7.4c)", query: "?probe=frame&spectral=1&msExit=hg&phase=henyey-greenstein&ms=two-sided", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
+  { name: "gather, exit 'dipole' (K7.4c)", query: "?probe=gather&msExit=dipole", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
+  { name: "gather, exit 'hg' (K7.4c)", query: "?probe=gather&msExit=hg", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
+  { name: "gather spectral, exit 'hg' (K7.4c)", query: "?probe=gather&spectral=1&msExit=hg", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
 ];
+
+// K7.4b: his 1D diffusion total (frameShadowDepth) adds no scattered light where sqrt(3 a (a + alpha m)) >= 1 (a = 1 - alpha,
+// m = 1 - g): at albedo 0.5 with the probe phase (m 0.58) the 'frame' transmittance slots hold total = direct in every voxel
+// for diffusion and 'multi-scale' (its depth is the same rule), on the GPU and in the twin; 'two-sided' and 'neural' and
+// albedo 0.9 carry scattered light. Not a defect: his rule (K7-4bc handoff, V228).
+const K74B_PROBES: { name: string; query: string; scattered: boolean }[] = [
+  { name: "diffusion, albedo 0.5", query: "?probe=frame&albedo=0.5", scattered: false },
+  { name: "'multi-scale', albedo 0.5", query: "?probe=frame&albedo=0.5&ms=multi-scale", scattered: false },
+  { name: "diffusion, albedo 0.9", query: "?probe=frame&albedo=0.9", scattered: true },
+  { name: "'two-sided', albedo 0.5", query: "?probe=frame&albedo=0.5&ms=two-sided", scattered: true },
+];
+
+for (const p of K74B_PROBES) {
+  test(`K7.4b probe: 'frame' transmittance, ${p.name}: scattered light ${p.scattered ? "present" : "none"}, twin parity`, async ({ page }) => {
+    test.setTimeout(900_000);
+    const errors = collectErrors(page);
+    const r = (await run(page, p.query)) as Result & { scattered?: { gpu: { scattered: number; slotVoxels: number; shadowed: number; sum: number }; twin: { scattered: number; sum: number } } };
+    expect(r.error, detail(r)).toBeUndefined();
+    expect(r.uncaptured, detail(r)).toEqual([]);
+    expect(r.warnings, detail(r)).toEqual([]);
+    const t = r.transmittanceStats!;
+    expect(t.over, detail(r)).toBeLessThanOrEqual(Math.floor(t.compared * 0.001));
+    const s = r.scattered!;
+    console.log(`[k6-core] K7.4b ${p.name} on ${r.adapter}: GPU ${s.gpu.scattered} / ${s.gpu.slotVoxels} slot voxels with total > direct (${s.gpu.shadowed} shadowed, sum ${s.gpu.sum.toFixed(3)}), twin ${s.twin.scattered} (sum ${s.twin.sum.toFixed(3)})`);
+    expect(s.gpu.shadowed, detail(r)).toBeGreaterThan(1000);
+    if (p.scattered) {
+      expect(s.gpu.scattered, detail(r)).toBeGreaterThan(1000);
+      expect(s.twin.scattered, detail(r)).toBeGreaterThan(1000);
+    } else {
+      expect(s.gpu.scattered, detail(r)).toBe(0);
+      expect(s.twin.scattered, detail(r)).toBe(0);
+    }
+    expect(errors).toEqual([]);
+  });
+}
 
 for (const p of K63_PROBES) {
   test(`K6.3 probe: ${p.name} matches its CPU twins; mutations fail`, async ({ page }) => {
