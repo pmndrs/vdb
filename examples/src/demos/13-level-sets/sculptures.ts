@@ -118,7 +118,9 @@ export class Sculpture {
     pool.flush();
     await pool.settled();
     const grids = new VDBGridNode(renderer, pool, { profile: "march", helpers: ["levelSet"] });
-    const material = new VDBLevelSetPhysicalMaterial(renderer, grids, id, { color: 0xd8d2c4, roughness: 0.8, metalness: 0 });
+    // G13c: backdrop 'object': each glass piece copies the frame before it draws, so it sees the glass behind it;
+    // specular antialiasing spreads the porcelain's clearcoat highlight on creases over the pixel.
+    const material = new VDBLevelSetPhysicalMaterial(renderer, grids, id, { color: 0xd8d2c4, roughness: 0.8, metalness: 0, backdrop: "object", specularAntialiasing: true });
 
     const ib = pool.info(id).indexBBox;
     const dims: [number, number, number] = [ib.max[0] - ib.min[0] + 1, ib.max[1] - ib.min[1] + 1, ib.max[2] - ib.min[2] + 1];

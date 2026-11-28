@@ -28,6 +28,7 @@ type VDBGridNodeOptions
 type VDBGridNodePoolLike
 type VDBGridStatsResult
 type VDBIndexBox
+type VDBLevelSetBackdrop
 value VDBLevelSetMaterial
 type VDBLevelSetMaterialParameters
 value VDBLevelSetPhysicalMaterial

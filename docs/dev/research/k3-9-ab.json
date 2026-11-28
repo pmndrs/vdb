@@ -1,0 +1,579 @@
+{
+  "task": "K3.9",
+  "generated": "2026-11-28T16:51:45.933Z",
+  "note": "K3.9 non-timing record, SwiftShader on macOS arm64, loaded machine (images only)",
+  "host": {
+    "platform": "darwin arm64",
+    "load": [
+      55.9,
+      70.4,
+      65.5
+    ]
+  },
+  "adapter": "google swiftshader",
+  "renders": {
+    "volume/his": {
+      "query": "preset=k3.9-his&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 141
+    },
+    "volume/fast": {
+      "query": "preset=k3.9-fast&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-fast",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          256,
+          256,
+          24
+        ],
+        "subSteps": 16,
+        "shadowSteps": 8,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 53
+    },
+    "volume/ref": {
+      "query": "preset=k3.9-his&froxels=1024x576x48&substeps=64&shadowSteps=64&shadowRes=128&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          1024,
+          576,
+          48
+        ],
+        "subSteps": 64,
+        "shadowSteps": 64,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 2080
+    },
+    "volume/dense": {
+      "query": "preset=k3.9-his&source=dense&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "dense",
+        "lod": "dense mips",
+        "hdda": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 62
+    },
+    "volume/denseRef": {
+      "query": "preset=k3.9-his&source=dense&froxels=1024x576x48&substeps=64&shadowSteps=64&shadowRes=128&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "dense",
+        "lod": "dense mips",
+        "hdda": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          1024,
+          576,
+          48
+        ],
+        "subSteps": 64,
+        "shadowSteps": 64,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 182
+    },
+    "frame/his": {
+      "query": "preset=k3.9-his&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 190
+    },
+    "frame/fast": {
+      "query": "preset=k3.9-fast&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-fast",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          256,
+          256,
+          24
+        ],
+        "subSteps": 16,
+        "shadowSteps": 8,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 87
+    },
+    "frame/ref": {
+      "query": "preset=k3.9-his&froxels=1024x576x48&substeps=64&shadowSteps=64&shadowRes=128&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          1024,
+          576,
+          48
+        ],
+        "subSteps": 64,
+        "shadowSteps": 64,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 950
+    },
+    "frame/dense": {
+      "query": "preset=k3.9-his&source=dense&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "dense",
+        "lod": "dense mips",
+        "hdda": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 63
+    },
+    "frame/denseRef": {
+      "query": "preset=k3.9-his&source=dense&froxels=1024x576x48&substeps=64&shadowSteps=64&shadowRes=128&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "dense",
+        "lod": "dense mips",
+        "hdda": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          1024,
+          576,
+          48
+        ],
+        "subSteps": 64,
+        "shadowSteps": 64,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 183
+    }
+  },
+  "pairs": [
+    {
+      "lighting": "volume",
+      "candidate": "his",
+      "baseline": "ref",
+      "what": "preset his vs reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 716
+      },
+      "volumeRect": {
+        "psnr": 40.35,
+        "maxDiff": 67,
+        "over4Share": 0.069843,
+        "over4Pixels": 39356
+      },
+      "fullFrame": {
+        "psnr": 46.01,
+        "maxDiff": 67,
+        "over4Share": 0.01898,
+        "over4Pixels": 39356
+      }
+    },
+    {
+      "lighting": "volume",
+      "candidate": "fast",
+      "baseline": "ref",
+      "what": "preset fast vs reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 716
+      },
+      "volumeRect": {
+        "psnr": 34.72,
+        "maxDiff": 92,
+        "over4Share": 0.1895,
+        "over4Pixels": 106782
+      },
+      "fullFrame": {
+        "psnr": 40.38,
+        "maxDiff": 92,
+        "over4Share": 0.051496,
+        "over4Pixels": 106782
+      }
+    },
+    {
+      "lighting": "volume",
+      "candidate": "fast",
+      "baseline": "his",
+      "what": "preset fast vs preset his",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 788,
+        "h": 711
+      },
+      "volumeRect": {
+        "psnr": 38.67,
+        "maxDiff": 37,
+        "over4Share": 0.151299,
+        "over4Pixels": 84768
+      },
+      "fullFrame": {
+        "psnr": 44.35,
+        "maxDiff": 37,
+        "over4Share": 0.04088,
+        "over4Pixels": 84768
+      }
+    },
+    {
+      "lighting": "volume",
+      "candidate": "dense",
+      "baseline": "ref",
+      "what": "dense (his source) at preset his vs sparse reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 716
+      },
+      "volumeRect": {
+        "psnr": 38.26,
+        "maxDiff": 92,
+        "over4Share": 0.088037,
+        "over4Pixels": 49608
+      },
+      "fullFrame": {
+        "psnr": 43.92,
+        "maxDiff": 92,
+        "over4Share": 0.023924,
+        "over4Pixels": 49608
+      }
+    },
+    {
+      "lighting": "volume",
+      "candidate": "dense",
+      "baseline": "his",
+      "what": "dense vs sparse at preset his (sparse full-res vs his dense)",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 788,
+        "h": 711
+      },
+      "volumeRect": {
+        "psnr": 40.73,
+        "maxDiff": 62,
+        "over4Share": 0.078994,
+        "over4Pixels": 44258
+      },
+      "fullFrame": {
+        "psnr": 46.41,
+        "maxDiff": 62,
+        "over4Share": 0.021344,
+        "over4Pixels": 44258
+      }
+    },
+    {
+      "lighting": "volume",
+      "candidate": "denseRef",
+      "baseline": "ref",
+      "what": "dense vs sparse at reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 716
+      },
+      "volumeRect": {
+        "psnr": 38.28,
+        "maxDiff": 90,
+        "over4Share": 0.085797,
+        "over4Pixels": 48346
+      },
+      "fullFrame": {
+        "psnr": 43.94,
+        "maxDiff": 90,
+        "over4Share": 0.023315,
+        "over4Pixels": 48346
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "his",
+      "baseline": "ref",
+      "what": "preset his vs reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 717
+      },
+      "volumeRect": {
+        "psnr": 29.92,
+        "maxDiff": 79,
+        "over4Share": 0.49907,
+        "over4Pixels": 281615
+      },
+      "fullFrame": {
+        "psnr": 35.57,
+        "maxDiff": 79,
+        "over4Share": 0.13581,
+        "over4Pixels": 281615
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "fast",
+      "baseline": "ref",
+      "what": "preset fast vs reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 717
+      },
+      "volumeRect": {
+        "psnr": 28.49,
+        "maxDiff": 110,
+        "over4Share": 0.529662,
+        "over4Pixels": 298877
+      },
+      "fullFrame": {
+        "psnr": 34.14,
+        "maxDiff": 110,
+        "over4Share": 0.144134,
+        "over4Pixels": 298877
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "fast",
+      "baseline": "his",
+      "what": "preset fast vs preset his",
+      "rect": {
+        "x": 535,
+        "y": 280,
+        "w": 790,
+        "h": 717
+      },
+      "volumeRect": {
+        "psnr": 39.12,
+        "maxDiff": 45,
+        "over4Share": 0.098487,
+        "over4Pixels": 55786
+      },
+      "fullFrame": {
+        "psnr": 44.76,
+        "maxDiff": 45,
+        "over4Share": 0.026903,
+        "over4Pixels": 55786
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "dense",
+      "baseline": "ref",
+      "what": "dense (his source) at preset his vs sparse reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 717
+      },
+      "volumeRect": {
+        "psnr": 32.72,
+        "maxDiff": 108,
+        "over4Share": 0.339779,
+        "over4Pixels": 191730
+      },
+      "fullFrame": {
+        "psnr": 38.37,
+        "maxDiff": 108,
+        "over4Share": 0.092462,
+        "over4Pixels": 191730
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "dense",
+      "baseline": "his",
+      "what": "dense vs sparse at preset his (sparse full-res vs his dense)",
+      "rect": {
+        "x": 535,
+        "y": 280,
+        "w": 790,
+        "h": 717
+      },
+      "volumeRect": {
+        "psnr": 29.26,
+        "maxDiff": 75,
+        "over4Share": 0.552907,
+        "over4Pixels": 313183
+      },
+      "fullFrame": {
+        "psnr": 34.89,
+        "maxDiff": 75,
+        "over4Share": 0.151033,
+        "over4Pixels": 313183
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "denseRef",
+      "baseline": "ref",
+      "what": "dense vs sparse at reference quality",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 787,
+        "h": 717
+      },
+      "volumeRect": {
+        "psnr": 34.35,
+        "maxDiff": 105,
+        "over4Share": 0.248248,
+        "over4Pixels": 140081
+      },
+      "fullFrame": {
+        "psnr": 40,
+        "maxDiff": 105,
+        "over4Share": 0.067554,
+        "over4Pixels": 140081
+      }
+    }
+  ],
+  "timing": []
+}

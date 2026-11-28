@@ -41,6 +41,7 @@ import { Mesh, PhysicalLightingModel, WebGPURenderer } from "three/webgpu";
 import * as TSL from "three/tsl";
 import { VDBGridPool } from "@pmndrs/vdb";
 import { VDBGridNode, VDBLevelSetMaterial, VDBLevelSetPhysicalMaterial, VDBPoints, vdbProxyGeometry, type VDBTslNode } from "@pmndrs/vdb/three";
+import { vdbLevelSetShadowTint, type VDBLevelSetShadowTintInputs } from "../../../packages/vdb/src/three/internal.js";
 import {
   buildFromVdb,
   levelSetHit,
@@ -123,6 +124,23 @@ interface Result {
   vsStandard?: { pixels: number; differing: number; maxDiff: number; planePixels: number };
   /** K3.7b `&shadow=1`: a directional light's shadow of the level set on a ground plane vs the CPU twin's shadow rays. */
   shadow?: { planePixels: number; gpuShadow: number; cpuShadow: number; iou: number; mismatched: number; offEdge: number };
+  /**
+   * G13c `&shadow=1&glass=1`: a glass caster with `renderer.shadowMap.transmitted`: the plane's colour in the twin's
+   * shadow (2 px inside its edge) over the lit plane's, per channel, vs `vdbLevelSetShadowTint`; and outside the shadow.
+   */
+  shadowTint?: { expected: number[]; pixels: number; meanRatio: number[]; maxAbsError: number; litPixels: number; litMaxAbsError: number };
+  /**
+   * G13c `&glassBehind=1`: two clear-ish glass copies of the grid, the back one tinted. Where the front glass covers the
+   * back one: |R − R_front·R_back| / (R_front·R_back) per channel (R_front: the front glass over the background alone,
+   * R_back: the back glass alone; ior 1, roughness 0, white background, so glass multiplies what it covers).
+   */
+  glassBehind?: { backdrop: string; pixels: number; meanRelError: number; p99RelError: number; maxRelError: number; frontPixels: number; backPixels: number };
+  /**
+   * G13c `&sparkle=N`: the porcelain (clearcoat roughness 0.04) on the teapot's lid under a sun, specular antialiasing on
+   * and off: the mean per-pixel luminance std over 8 sub-pixel camera offsets (flicker; display luminance), the pixels above 0.1, the largest linear std, and the
+   * RMS error at offset 0 against an NxN supersampled render without it (box-averaged).
+   */
+  sparkle?: { factor: number; offsets: number; pixels: number; flickerOn: number; flickerOff: number; fireflyOn: number; fireflyOff: number; maxFlickerOn: number; maxFlickerOff: number; rmsOn: number; rmsOff: number; dotsOn: number; dotsOff: number; dotsRef: number };
   /** K3.7b `?scene=points-wvdb`: per stream event, the streamed VDBPoints vs one built from the whole list at the same count. */
   wvdb?: { points: number; lods: number; events: number; drawn: number[]; identical: number; differing: number[] };
   warnings: string[];
@@ -478,8 +496,19 @@ async function levelSetScene(renderer: WebGPURenderer, device: GPUDevice): Promi
   }
   if (params.get("vsStandard") === "1") result.vsStandard = await vsStandardCheck(renderer, grids, id, geometry, camera, info);
   if (params.get("shadow") === "1") {
-    const { stats, picture } = await shadowCheck(renderer, grids, id, geometry, camera, image, info);
+    const { stats, picture, tint } = await shadowCheck(renderer, grids, id, geometry, camera, image, info, params.get("glass") === "1");
     result.shadow = stats;
+    if (tint) result.shadowTint = tint;
+    display = picture;
+  }
+  if (params.get("glassBehind") === "1") {
+    const { stats, picture } = await glassBehindCheck(renderer, pool, grids, image, objectToWorld, camera);
+    result.glassBehind = stats;
+    display = picture;
+  }
+  if (params.get("sparkle")) {
+    const { stats, picture } = await sparkleCheck(renderer, grids, id, geometry, camera, Number(params.get("sparkle")));
+    result.sparkle = stats;
     display = picture;
   }
 
@@ -929,6 +958,275 @@ async function vsStandardCheck(
 }
 
 /**
+ * G13c `&glassBehind=1`: glass behind glass. Two more copies of the grid: the front one at the scene's placement, the
+ * back one behind it (along the view, a little to the side). Both are glass with ior 1 and roughness 0 (the refracted
+ * ray goes straight on, so a glass pixel shows what lies behind that pixel); the front one is clear, the back one
+ * reddish (attenuation). Over a white background each glass multiplies what it covers, so where the front covers the
+ * back R = R_front · R_back (R_front: the front glass alone, R_back: the back one alone). `backdrop: 'object'` must
+ * give that; three's once-per-render copy ('render', `?mutate=backdrop-render`) shows the background there instead.
+ */
+async function glassBehindCheck(
+  renderer: WebGPURenderer,
+  pool: VDBGridPool,
+  grids: VDBGridNode,
+  image: Uint32Array,
+  objectToWorld: THREE.Matrix4,
+  camera: THREE.Camera,
+): Promise<{ stats: NonNullable<Result["glassBehind"]>; picture: Uint8Array }> {
+  const { vec3 } = TSL as unknown as Record<string, VDBTslNode>;
+  const front = pool.add(image);
+  const back = pool.add(image);
+  pool.setTransform(front, objectToWorld.elements);
+  pool.flush();
+  const fi = pool.info(front);
+  const lo = new THREE.Vector3(...(fi.worldBBox.min as V3));
+  const hi = new THREE.Vector3(...(fi.worldBBox.max as V3));
+  const centre = lo.clone().add(hi).multiplyScalar(0.5);
+  const radius = hi.clone().sub(lo).length() / 2;
+  const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  const dir = centre.clone().sub(eye).normalize();
+  const right = dir.clone().cross(new THREE.Vector3(0, 1, 0)).normalize();
+  const shift = dir.clone().multiplyScalar(1.2 * radius).addScaledVector(right, 0.45 * radius);
+  pool.setTransform(back, new THREE.Matrix4().makeTranslation(shift.x, shift.y, shift.z).multiply(objectToWorld).elements);
+  pool.flush();
+  grids.update();
+  const geometry = { front: vdbProxyGeometry(pool.info(front), { pad: 1 }), back: vdbProxyGeometry(pool.info(back), { pad: 1 }) };
+  const backdrop = MUTATE === "backdrop-render" ? "render" : "object";
+  const thickness = 0.2 * radius;
+  const clear = { color: 0xffffff, metalness: 0, roughness: 0, transmission: 1, ior: 1, thickness, toneMapped: false, backdrop } as const;
+  const tinted = { ...clear, attenuationColor: new THREE.Color(1, 0.25, 0.25), attenuationDistance: thickness };
+  const half = new THREE.RenderTarget(W, H, { type: THREE.HalfFloatType, depthBuffer: true, samples: 0 });
+  const render = async (which: ("front" | "back")[], mask = false): Promise<Float32Array> => {
+    const scene = new THREE.Scene();
+    (scene as unknown as { backgroundNode: VDBTslNode }).backgroundNode = vec3(mask ? 0 : 1);
+    scene.add(new THREE.AmbientLight(0xffffff, 0));
+    for (const w of which) {
+      const id = w === "front" ? front : back;
+      let m: VDBLevelSetMaterial | VDBLevelSetPhysicalMaterial;
+      if (mask) {
+        m = new VDBLevelSetMaterial(renderer, grids, id, { color: 0x000000, toneMapped: false });
+        m.emissiveNode = vec3(1);
+      } else m = new VDBLevelSetPhysicalMaterial(renderer, grids, id, w === "front" ? clear : tinted);
+      scene.add(new Mesh(geometry[w], m));
+    }
+    await renderTo(renderer, scene, camera, half);
+    return readHalf(renderer, half);
+  };
+  const maskOf = (rgba: Float32Array) => {
+    const m = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) m[i] = rgba[i * 4]! > 0.5 ? 1 : 0;
+    return m;
+  };
+  const frontMask = maskOf(await render(["front"], true));
+  const backMask = maskOf(await render(["back"], true));
+  const rFront = await render(["front"]);
+  const rBack = await render(["back"]);
+  const both = await render(["front", "back"]);
+  const fIn = erode(erode(erode(frontMask)));
+  const bIn = erode(erode(erode(backMask)));
+  const errors: number[] = [];
+  for (let i = 0; i < W * H; i++) {
+    if (!fIn[i] || !bIn[i]) continue;
+    for (let c = 0; c < 3; c++) {
+      const want = rFront[i * 4 + c]! * rBack[i * 4 + c]!;
+      errors.push(Math.abs(both[i * 4 + c]! - want) / Math.max(want, 1e-3));
+    }
+  }
+  errors.sort((a, b) => a - b);
+  const picture = toDisplay(both);
+  const count = (m: Uint8Array) => m.reduce((a, v) => a + v, 0);
+  return {
+    stats: {
+      backdrop,
+      pixels: errors.length / 3,
+      meanRelError: errors.length ? errors.reduce((a, e) => a + e, 0) / errors.length : 0,
+      p99RelError: errors.length ? errors[Math.min(errors.length - 1, Math.floor(errors.length * 0.99))]! : 0,
+      maxRelError: errors.length ? errors[errors.length - 1]! : 0,
+      frontPixels: count(frontMask),
+      backPixels: count(backMask),
+    },
+    picture,
+  };
+}
+
+/**
+ * G13c `&sparkle=N`: geometric specular antialiasing. The glazed porcelain of demo 13 (clearcoat roughness 0.04) under a
+ * bright sun, a close view of the teapot's lid (the crease that sparkled in demo 13), with `specularAntialiasing` on and
+ * off. Sparkle is flicker: each arm renders at 1x with 8 sub-pixel camera offsets (`setViewOffset`) and the per-pixel
+ * standard deviation of the display luminance (Reinhard) over them is the measure (mean over interior pixels; the pixels
+ * above 0.1; the largest linear std).
+ * Also, at offset 0, the RMS error of each arm against an NxN supersampled render without the term, box-averaged (the
+ * pixel integral). Interior pixels: every subsample and every offset's pixel hit, eroded by two. `?mutate=specaa-off`
+ * builds the "on" arm without it.
+ */
+async function sparkleCheck(
+  renderer: WebGPURenderer,
+  grids: VDBGridNode,
+  id: number,
+  geometry: THREE.BufferGeometry,
+  _camera: THREE.Camera,
+  factor: number,
+): Promise<{ stats: NonNullable<Result["sparkle"]>; picture: Uint8Array }> {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const size = box.getSize(new THREE.Vector3());
+  const lid = new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y - 0.12 * size.y, (box.min.z + box.max.z) / 2);
+  const camera = new THREE.PerspectiveCamera(30, W / H, 0.01 * size.length(), 10 * size.length());
+  camera.position.copy(lid).add(new THREE.Vector3(-0.55, 0.45, 0.7).normalize().multiplyScalar(0.85 * size.length()));
+  camera.lookAt(lid);
+  camera.updateMatrixWorld(true);
+  const porcelain = (aa: boolean) =>
+    new VDBLevelSetPhysicalMaterial(renderer, grids, id, { color: 0xf2efe8, roughness: 0.35, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04, toneMapped: false, specularAntialiasing: aa });
+  const sceneOf = (material: VDBLevelSetPhysicalMaterial) => {
+    const scene = new THREE.Scene();
+    scene.add(new Mesh(geometry, material));
+    const sun = new THREE.DirectionalLight(0xffffff, 4);
+    sun.position.set(100, 200, 100);
+    scene.add(sun, new THREE.HemisphereLight(0x88aaff, 0x443322, 0.4));
+    return scene;
+  };
+  const render = async (scene: THREE.Scene, scale: number, ox = 0, oy = 0): Promise<Float32Array> => {
+    const rt = new THREE.RenderTarget(W * scale, H * scale, { type: THREE.HalfFloatType, depthBuffer: true, samples: 0 });
+    if (ox !== 0 || oy !== 0) camera.setViewOffset(W, H, ox, oy, W, H);
+    else camera.clearViewOffset();
+    renderer.setClearColor(0x000000, 0);
+    await renderTo(renderer, scene, camera, rt);
+    camera.clearViewOffset();
+    const out = await readHalf(renderer, rt);
+    rt.dispose();
+    return out;
+  };
+  const lum = (a: Float32Array, i: number) => 0.2126 * a[i * 4]! + 0.7152 * a[i * 4 + 1]! + 0.0722 * a[i * 4 + 2]!;
+  // 8 sub-pixel offsets (a 2x4 stratified pattern within the pixel, centred).
+  const OFFSETS: [number, number][] = [[-0.375, -0.125], [-0.125, 0.375], [0.125, -0.375], [0.375, 0.125], [-0.25, 0.25], [0.25, -0.25], [0, 0.4375], [0.4375, 0]];
+  const hit = new Uint8Array(W * H).fill(1);
+  // Flicker as seen: the std of the display luminance (Reinhard l / (1 + l): a firefly of 100 and one of 2 both show as
+  // white), and the linear std (its max: how extreme the outliers are).
+  const flicker = async (aa: boolean): Promise<{ std: Float32Array; linear: Float32Array; first: Float32Array }> => {
+    const scene = sceneOf(porcelain(aa));
+    const sum = new Float64Array(W * H);
+    const sum2 = new Float64Array(W * H);
+    const lsum = new Float64Array(W * H);
+    const lsum2 = new Float64Array(W * H);
+    let first: Float32Array | null = null;
+    for (const [ox, oy] of OFFSETS) {
+      const img = await render(scene, 1, ox, oy);
+      first ??= img;
+      for (let i = 0; i < W * H; i++) {
+        if (!(img[i * 4 + 3]! > 0.999)) hit[i] = 0;
+        const l = lum(img, i);
+        const d = l / (1 + l);
+        sum[i]! += d;
+        sum2[i]! += d * d;
+        lsum[i]! += l;
+        lsum2[i]! += l * l;
+      }
+    }
+    const n = OFFSETS.length;
+    const std = new Float32Array(W * H);
+    const linear = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+      std[i] = Math.sqrt(Math.max(0, sum2[i]! / n - (sum[i]! / n) ** 2));
+      linear[i] = Math.sqrt(Math.max(0, lsum2[i]! / n - (lsum[i]! / n) ** 2));
+    }
+    return { std, linear, first: first! };
+  };
+  const fOn = await flicker(MUTATE !== "specaa-off");
+  const fOff = await flicker(false);
+  const on = await render(sceneOf(porcelain(MUTATE !== "specaa-off")), 1);
+  const off = await render(sceneOf(porcelain(false)), 1);
+  const big = await render(sceneOf(porcelain(false)), factor);
+  // Box-average the reference; a pixel is interior when all its subsamples and every 1x render hit (alpha 1).
+  const ref = new Float32Array(W * H * 4);
+  const bw = W * factor;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      if (!(on[i * 4 + 3]! > 0.999 && off[i * 4 + 3]! > 0.999)) hit[i] = 0;
+      for (let sy = 0; sy < factor; sy++) {
+        for (let sx = 0; sx < factor; sx++) {
+          const j = (y * factor + sy) * bw + x * factor + sx;
+          if (!(big[j * 4 + 3]! > 0.999)) hit[i] = 0;
+          for (let c = 0; c < 3; c++) ref[i * 4 + c]! += big[j * 4 + c]! / (factor * factor);
+        }
+      }
+      ref[i * 4 + 3] = 1;
+    }
+  }
+  const inside = erode(erode(hit));
+  let pixels = 0;
+  let sOn = 0;
+  let sOff = 0;
+  let flickerOn = 0;
+  let flickerOff = 0;
+  let fireflyOn = 0;
+  let fireflyOff = 0;
+  let maxFlickerOn = 0;
+  let maxFlickerOff = 0;
+  for (let i = 0; i < W * H; i++) {
+    if (!inside[i]) continue;
+    pixels++;
+    for (let c = 0; c < 3; c++) {
+      sOn += (on[i * 4 + c]! - ref[i * 4 + c]!) ** 2;
+      sOff += (off[i * 4 + c]! - ref[i * 4 + c]!) ** 2;
+    }
+    flickerOn += fOn.std[i]!;
+    flickerOff += fOff.std[i]!;
+    if (fOn.std[i]! > 0.1) fireflyOn++;
+    if (fOff.std[i]! > 0.1) fireflyOff++;
+    maxFlickerOn = Math.max(maxFlickerOn, fOn.linear[i]!);
+    maxFlickerOff = Math.max(maxFlickerOff, fOff.linear[i]!);
+  }
+  const p = Math.max(pixels, 1);
+  // Sparkles in a still frame: interior pixels whose display luminance exceeds the median of their 8 neighbours by 0.15.
+  const dots = (img: Float32Array): number => {
+    const d = (i: number) => {
+      const l = lum(img, i);
+      return l / (1 + l);
+    };
+    let count = 0;
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (!inside[i]) continue;
+        const n: number[] = [];
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) n.push(d(i + dy * W + dx));
+        n.sort((a, b) => a - b);
+        if (d(i) - (n[3]! + n[4]!) / 2 > 0.15) count++;
+      }
+    }
+    return count;
+  };
+  // The picture (`&sparkleView=`): `on` (default) the 1x render with the fix, `off`, `ref`, or `flicker` (red: the
+  // std without the term, green: with it, ×8; blue: interior).
+  const view = params.get("sparkleView") ?? "on";
+  let picture: Uint8Array;
+  if (view === "flicker") {
+    picture = new Uint8Array(W * H * 4);
+    for (let i = 0; i < W * H; i++) picture.set([toByte(4 * fOff.std[i]!), toByte(4 * fOn.std[i]!), inside[i] ? 40 : 0, 255], i * 4);
+  } else picture = toDisplay(view === "off" ? off : view === "ref" ? ref : on);
+  return {
+    stats: {
+      factor,
+      offsets: OFFSETS.length,
+      pixels,
+      flickerOn: flickerOn / p,
+      flickerOff: flickerOff / p,
+      fireflyOn,
+      fireflyOff,
+      maxFlickerOn,
+      maxFlickerOff,
+      rmsOn: Math.sqrt(sOn / (3 * p)),
+      rmsOff: Math.sqrt(sOff / (3 * p)),
+      dotsOn: dots(on),
+      dotsOff: dots(off),
+      dotsRef: dots(ref),
+    },
+    picture,
+  };
+}
+
+/**
  * K3.7b: a directional light (orthographic shadow camera, basic shadow map) casts the level set's shadow on a lit
  * ground plane below it. Oracle per pixel: the view ray's plane point P is shadowed when the CPU twin's trace from P
  * toward the light hits the level set. Pixels where the view ray meets the surface first (dilated by a pixel) are
@@ -942,7 +1240,8 @@ async function shadowCheck(
   camera: THREE.Camera,
   image: Uint32Array,
   info: { worldToIndex: Float64Array; worldBBox: { min: readonly number[]; max: readonly number[] } },
-): Promise<{ stats: NonNullable<Result["shadow"]>; picture: Uint8Array }> {
+  glass = false,
+): Promise<{ stats: NonNullable<Result["shadow"]>; picture: Uint8Array; tint?: NonNullable<Result["shadowTint"]> }> {
   const lo = new THREE.Vector3(...(info.worldBBox.min as V3));
   const hi = new THREE.Vector3(...(info.worldBBox.max as V3));
   const centre = lo.clone().add(hi).multiplyScalar(0.5);
@@ -950,7 +1249,11 @@ async function shadowCheck(
   const planeY = lo.y - 0.2 * (hi.y - lo.y);
   const toLight = new THREE.Vector3(0.45, 1, 0.3).normalize();
   const scene = new THREE.Scene();
-  const caster = new Mesh(geometry, new VDBLevelSetMaterial(renderer, grids, id, { color: 0xffffff, roughness: 1 }));
+  // G13c `&glass=1`: a tinted glass caster; its shadow carries vdbLevelSetShadowTint when the map is transmitted.
+  const glassParams = { color: new THREE.Color(1, 0.7, 0.45), transmission: 1, roughness: 0.1, ior: 1.5, thickness: 0.5 * radius, attenuationColor: new THREE.Color(0.6, 1, 0.9), attenuationDistance: radius };
+  const casterMaterial = glass ? new VDBLevelSetPhysicalMaterial(renderer, grids, id, glassParams) : new VDBLevelSetMaterial(renderer, grids, id, { color: 0xffffff, roughness: 1 });
+  if (glass && MUTATE === "shadow-tint-raw") casterMaterial.castShadowNode = TSL.vec4(TSL.materialColor, 1.0) as never;
+  const caster = new Mesh(geometry, casterMaterial);
   caster.castShadow = true;
   scene.add(caster);
   // A subdivided receiver (SwiftShader varyings over a large triangle are ~1e-4 off).
@@ -975,15 +1278,26 @@ async function shadowCheck(
   view.lookAt(centre.x + toLight.x * -radius, planeY, centre.z + toLight.z * -radius);
   view.updateMatrixWorld(true);
   void camera;
-  const shadowMap = renderer.shadowMap as unknown as { enabled: boolean; type: THREE.ShadowMapType };
+  const shadowMap = renderer.shadowMap as unknown as { enabled: boolean; type: THREE.ShadowMapType; transmitted: boolean };
   shadowMap.enabled = true;
   shadowMap.type = THREE.BasicShadowMap;
+  // `?mutate=shadow-opaque`: the map carries no colour, so the glass casts three's opaque shadow.
+  shadowMap.transmitted = glass && MUTATE !== "shadow-opaque";
   const half = new THREE.RenderTarget(W, H, { type: THREE.HalfFloatType, depthBuffer: true, samples: 0 });
   renderer.setClearColor(0x000000, 1);
   await renderTo(renderer, scene, view, half);
   await renderTo(renderer, scene, view, half);
   const rgba = await readHalf(renderer, half);
+  // G13c: the same view without the caster (its shadow and itself): each pixel's unshadowed plane colour.
+  let bare: Float32Array | null = null;
+  if (glass) {
+    caster.visible = false;
+    await renderTo(renderer, scene, view, half);
+    bare = await readHalf(renderer, half);
+    caster.visible = true;
+  }
   shadowMap.enabled = false;
+  shadowMap.transmitted = false;
 
   // CPU: the plane point of each pixel's ray, unless the surface is in front; shadowed if the twin trace toward the light hits.
   const lit = toLight.y; // Lambert: π · (1/π) · cos
@@ -1039,7 +1353,8 @@ async function shadowCheck(
       const i = y * W + x;
       if (!planeMask[i] || skip[i]) continue;
       planePixels++;
-      const g = rgba[i * 4]! < 0.5 * lit ? 1 : 0;
+      // A glass shadow is judged on the blue channel (the darkest of the tint; still < half lit).
+      const g = rgba[i * 4 + (glass ? 2 : 0)]! < 0.5 * lit ? 1 : 0;
       const c = cpu[i]!;
       gpuShadow += g;
       cpuShadow += c;
@@ -1064,7 +1379,49 @@ async function shadowCheck(
     picture.set([g, cpu[i] ? 255 : 0, planeMask[i] ? toByte(rgba[i * 4]!) : surfaceFront[i] ? 255 : 0, 255], i * 4);
     if (surfaceFront[i]) picture.set([255, 255, 255, 255], i * 4);
   }
-  return { stats: { planePixels, gpuShadow, cpuShadow, iou: union ? both / union : 1, mismatched, offEdge }, picture };
+  const stats = { planePixels, gpuShadow, cpuShadow, iou: union ? both / union : 1, mismatched, offEdge };
+  if (!glass) return { stats, picture };
+  // G13c: the tint. Pixels 2 px inside the twin's shadow (and 2 px outside it, for the lit check): the plane's colour
+  // over the same pixel without the caster.
+  const expected = vdbLevelSetShadowTint(casterMaterial as unknown as VDBLevelSetShadowTintInputs);
+  const away = (i: number, state: number) => {
+    const x = i % W;
+    const y = Math.floor(i / W);
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const j = (y + dy) * W + (x + dx);
+      if (x + dx < 0 || y + dy < 0 || x + dx >= W || y + dy >= H || !planeMask[j] || skip[j] || cpu[j] !== state) return false;
+    }
+    return true;
+  };
+  const shadowed: number[] = [];
+  let litPixels = 0;
+  let litMaxAbsError = 0;
+  for (let i = 0; i < W * H; i++) {
+    if (!planeMask[i] || skip[i]) continue;
+    if (cpu[i] && away(i, 1)) shadowed.push(i);
+    else if (!cpu[i] && away(i, 0)) {
+      litPixels++;
+      for (let c = 0; c < 3; c++) litMaxAbsError = Math.max(litMaxAbsError, Math.abs(rgba[i * 4 + c]! / bare![i * 4 + c]! - 1));
+    }
+  }
+  const sum = [0, 0, 0];
+  let maxAbsError = 0;
+  for (const i of shadowed) {
+    for (let c = 0; c < 3; c++) {
+      const ratio = rgba[i * 4 + c]! / bare![i * 4 + c]!;
+      sum[c]! += ratio;
+      maxAbsError = Math.max(maxAbsError, Math.abs(ratio - expected[c]!));
+    }
+  }
+  const tint = {
+    expected,
+    pixels: shadowed.length,
+    meanRatio: sum.map((v) => (shadowed.length ? v / shadowed.length : 0)),
+    maxAbsError,
+    litPixels,
+    litMaxAbsError,
+  };
+  return { stats, picture, tint };
 }
 
 /**
