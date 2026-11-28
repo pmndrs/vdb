@@ -127,6 +127,13 @@ export { vdbSampleNearestCpu, vdbSampleTrilinearCpu, vdbSampleTrilinearVec3Cpu }
 export type { VDBSampleCpuOptions } from "./cpu/sample-trilinear.js";
 
 /**
+ * A triangle mesh of a level set's zero surface (K3.7c), for collision and export: table-free surface nets
+ * (Gibson 1998) over the sparse leaves, positions in world or index space, optional unit normals.
+ */
+export { vdbLevelSetMesh } from "./cpu/surface-nets.js";
+export type { VDBLevelSetMesh, VDBLevelSetMeshOptions } from "./cpu/surface-nets.js";
+
+/**
  * Brick-majorant bounds for delta and ratio tracking (P1.2): the data the core's `majorant` WGSL profile
  * walks (`pool.setMajorant(id, vdbBrickMajorant(image))`). `align: 'pathtracer'` reproduces
  * pmndrs/pathtracer's `brickMajorants` layout.

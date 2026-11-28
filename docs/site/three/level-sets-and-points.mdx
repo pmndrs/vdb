@@ -58,6 +58,36 @@ An Fp8 or FpN level set (`vdbQuantize(image, 'fp8')` or `'fpn'` with a tolerance
 `@pmndrs/vdb/tools`) traces like the float one: the `VDBGridNode` compiles the pool's grid types. The OpenVDB teapot
 goes from 77 MiB to 26 MiB as Fp8, and its hits move by the quantization error (about 1/85 of a voxel for Fp8).
 
+### A mesh for collision or export
+
+The trace is for display. When a level set must become triangles (a collision shape, an export, picking on the CPU),
+`vdbLevelSetMesh(image, options)` from `@pmndrs/vdb/tools` meshes the zero surface with surface nets (Gibson 1998):
+one vertex per cell whose corners change sign, placed at the mean of that cell's edge crossings, and one quad per
+sign-changing lattice edge. It has no marching-cubes table. It walks the sparse leaves, reads corners in a
+neighbouring leaf, a tile or the background from there, and takes every grid type the CPU readers decode (Float, Half,
+Fp4, Fp8, Fp16, FpN). The result is a closed, consistently oriented mesh (an open one where a `bbox` clips it) with
+`positions`, `indices` and, with `normals: true`, unit normals pointing out of the solid.
+
+{/* snippet: level-set-mesh */}
+```ts
+import { vdbLevelSetMesh } from '@pmndrs/vdb/tools';
+
+// Surface nets over the sparse leaves: one vertex per cell the surface crosses, positions in world space.
+const mesh = vdbLevelSetMesh(levelSet, { normals: true });
+console.log(mesh.vertexCount, 'vertices,', mesh.triangleCount, 'triangles');
+
+// Triangles wind counter-clockwise seen from outside (normals point toward positive distance), so
+// three's BufferGeometry, a physics engine's trimesh or an exporter can take the arrays as they are.
+const { positions, indices, normals } = mesh;
+// Another level, or a clipped part of the grid (inclusive index-space voxel box):
+// vdbLevelSetMesh(levelSet, { isoValue: 0.02, bbox: { min: [-64, -64, -64], max: [64, 64, 64] } });
+```
+
+Vertices sit within a fraction of a voxel of the zero set (0.02 voxel from the analytic sphere in the tests), so the mesh
+is as fine as the grid: the OpenVDB teapot gives 1.68 million vertices (81 MB with normals), a 43-voxel-diameter sphere
+8,700. `space: 'index'` returns voxel coordinates. `isoValue` must stay inside the narrow band (`|isoValue| <
+background`), because only leaves are visited. A grid whose map mirrors an axis keeps its triangles outward in world space.
+
 ### Shadows cost a trace per texel
 
 A mesh that casts a shadow draws into the shadow map with the same material, so the map is traced too: one
