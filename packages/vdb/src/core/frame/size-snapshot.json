@@ -197,14 +197,14 @@
       "gz": 2060
     },
     "vdb frame transmittance (mlp-packed)": {
-      "raw": 25244,
-      "min": 16045,
-      "gz": 4927
+      "raw": 25683,
+      "min": 16154,
+      "gz": 4955
     },
     "vdb frame transmittance (mlp)": {
-      "raw": 24942,
-      "min": 15815,
-      "gz": 4860
+      "raw": 25381,
+      "min": 15924,
+      "gz": 4886
     },
     "vdb frame transmittance (multi-scale)": {
       "raw": 25096,

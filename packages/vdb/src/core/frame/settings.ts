@@ -211,6 +211,15 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    */
   mlpRuntime: "generic" | "packed";
   /**
+   * K6.Nb: the feature reaches of `'neural'` / `'mlp'` (EXPERIMENTAL). `'grid'` (K6.N, his): h 2^k with h the last shadow
+   * grid cascade's voxel, so the network's inputs move with the grid side (`shadowResolution`, `shadowResolutionMax`).
+   * `'world'` (default since K6.Nb): the voxel the last cascade would have at side 64 (the networks' training side), read
+   * at the mip level of the same reach (`tools/frame/mlp.ts` `vdbFrameMlpReach`): the inputs stay put across sides, and at
+   * side 64 the two are the same numbers. The K6.Nb reference A/B (16 groups): mean |bias| 10.9 % against 11.5 % at the
+   * adaptive side, 11.1 % against 11.9 % at side 128, identical at 64 (K6-Nb handoff).
+   */
+  mlpReach: "grid" | "world";
+  /**
    * Issue #2 step 2: how the slice march (both lightings) reads the density. `'trilinear'` (default): the source's
    * filter. `'stochastic'` (Pharr et al. 2024): at lod 0 one voxel of the trilinear cell, picked with its weight from
    * three uniforms per sub-step (`vdbFrameRand3`: the froxel, the volume and step, the frame id), so a sparse source
@@ -273,6 +282,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     ambientPhase: "dipole",
     ambientPhaseFrame: "isotropic",
     mlpRuntime: "generic",
+    mlpReach: "world",
     densityFilter: "trilinear",
     occlusion: true,
     ambientOcclusion: true,

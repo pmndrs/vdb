@@ -255,7 +255,7 @@ volume.phaseG = 0.3;
 | `true` | 1D diffusion toward the light |
 | `'two-sided'` | 2D slab diffusion toward and away from the light |
 | `'octaves'` | Indirect octaves: octave n has extinction a^n, light b^n and phase g c^n (`scatteringOctave*`) |
-| `'neural'` (default) | Our small trained network for the scene light slots in `'frame'` lighting, diffusion elsewhere. It runs in a generic small-MLP evaluator: `frameRenderer.mlp` (EXPERIMENTAL, `VDBFrameMlp` data) holds the network (our weights, trained on procedural media); `null` runs `'neural'` as 1D diffusion. `'mlp'` is the same evaluator by its own name. |
+| `'neural'` (default) | Our small trained network for the scene light slots in `'frame'` lighting, diffusion elsewhere. It runs in a generic small-MLP evaluator: `frameRenderer.mlp` (EXPERIMENTAL, `VDBFrameMlp` data) holds the network (our weights, trained on procedural media); `null` runs `'neural'` as 1D diffusion. `'mlp'` is the same evaluator by its own name. The network reads its features at the reaches of a 64-voxel shadow grid whatever `shadowResolution` is (K6.Nb), so a finer grid sharpens the shadows without changing what the network sees. |
 | `'multi-scale'` | Multi-scale diffusion from mips of the shadow grid (`multiScaleLevels`). |
 
 The phase is `'isotropic'`, `'henyey-greenstein'`, `'dual-lobe'`, `'lorenz-mie'` or `'lorenz-mie-rgb'`, with

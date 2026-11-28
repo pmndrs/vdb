@@ -5,6 +5,7 @@ import {
   vdbFrameMlpForward,
   vdbFrameMlpFromNeural,
   vdbFrameMlpInputs,
+  vdbFrameMlpReach,
   vdbFrameNeuralWeights,
 } from "../../src/tools/internal.js";
 
@@ -44,6 +45,43 @@ describe("K6.N neural trainer (scripts/k6/neural)", () => {
       checked++;
     }
     expect(checked).toBe(40);
+  });
+
+  it("K6.Nb: its 'world' features are the core's (vdbFrameMlpInputs with the reach of vdbFrameMlpReach) at sides 32 and 128", async () => {
+    const features = await load("features.mjs");
+    const media = await load("media.mjs");
+    const medium = media.createMedium("plume", 9);
+    for (const side of [32, 128]) {
+      const built = media.buildMediumGrid(medium, { voxelDepth: 2, albedo: 0.9, offset: [0.02, -0.01, 0.03], resolution: side });
+      const { grid, data } = built;
+      const levels = features.buildMips(grid, data);
+      const reach = features.referenceReach(built.boxMin, built.boxMax, grid);
+      const extent = [0, 1, 2].map((k) => built.boxMax[k] - built.boxMin[k]);
+      const core = vdbFrameMlpReach("world", extent, grid.voxel);
+      expect(core).toEqual({ unit: reach.unit, shift: reach.shift });
+      expect(reach.shift).toBe(side === 32 ? -1 : 1);
+      const sample = (level: number, w: number[]): [number, number] => {
+        const u = [0, 1, 2].map((k) => (w[k]! - grid.min[k]) / grid.size[k]);
+        if (u.some((v) => v < 0 || v > 1)) return [0, 0];
+        const out = features.sampleLevel(levels[Math.min(level, levels.length - 1)], u[0], u[1], u[2], [0, 0]);
+        return [out[0], out[1]];
+      };
+      let seed = 5;
+      const r = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+      let moved = 0;
+      for (let i = 0; i < 30; i++) {
+        const position = [0, 1, 2].map((k) => grid.min[k] + (0.2 + 0.6 * r()) * grid.size[k]);
+        const direction = [0.3, -0.5, 0.81].map((v, _, a) => v / Math.hypot(a[0]!, a[1]!, a[2]!));
+        const depths = features.marchShadow(grid, levels, position, direction, 0.2);
+        const mine = features.getFeatures(grid, levels, position, direction, depths, new Float32Array(features.neuralInputs), reach);
+        const twin = vdbFrameMlpInputs(sample as never, 6, core.unit, position as never, direction as never, depths[0], core.shift);
+        for (let k = 0; k < twin.length; k++) expect(mine[k]).toBeCloseTo(twin[k]!, 4);
+        // fail-before: the grid reach ('grid', his) gives other inputs on this side
+        const grid0 = vdbFrameMlpInputs(sample as never, 6, grid.unit, position as never, direction as never, depths[0]);
+        if (grid0.some((v, k) => Math.abs(v - twin[k]!) > 1e-3)) moved++;
+      }
+      expect(moved).toBeGreaterThan(20);
+    }
   });
 
   it("its path tracer matches a quadrature of single scattering in a uniform medium; ratio tracking agrees with the grid", async () => {
@@ -121,7 +159,7 @@ describe("K6.N neural trainer (scripts/k6/neural)", () => {
       expect(any).toBeGreaterThan(0);
     }
     // D35 (2): procedural media only. A static guard: the training sources import no file reader or decoder.
-    for (const name of ["media.mjs", "features.mjs", "trace.mjs"]) {
+    for (const name of ["media.mjs", "features.mjs", "trace.mjs", "inputs.mjs"]) {
       const text = readFileSync(new URL(name, dir), "utf8");
       expect(text).not.toMatch(/node:fs|readFileSync|wvdb|\.vdb|\.nvdb|inflateSync/i);
     }

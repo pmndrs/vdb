@@ -6,30 +6,42 @@
 // at voxels of random media, light directions, densities and albedos.
 // Run: node scripts/k6/neural/dataset.mjs [scenes] [workers] [output] [--seed=1] [--nee=ratio|march|grid]. Defaults: 600 scenes, 8 workers,
 // artifacts/k6-neural/dataset.bin (not in git).
-import { mkdirSync, writeFileSync } from 'node:fs';
+// K6.Nb options: --side=64|mixed|<n> (grid side; mixed: 32, 64, 96 or 128 per scene), --g=0.8|random|<g> (Henyey-Greenstein g
+// of the target; random: uniform in [-0.5, 0.95] per scene), --points=1000, --paths=16,128,0.15 (batch, most paths,
+// relative error stop), --bootstrap=<weights .ts>[,at] (paths end at collision `at`, default 1, with that network's
+// scattered fluence: K6-Nc §6), --target-side=<n> (trace the target in the same medium on an n³ grid, finer than the
+// features' grid: a target closer to the medium itself). Defaults give the K6.N dataset (the first 27 floats of a sample
+// are the same numbers). --first=<n>: start at scene n (parts of one dataset concatenate).
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import {
   createRandom,
+  featureWork,
   buildMips,
   marchShadow,
   getFeatures,
   getDiffusionIndirect,
   getOctaveIndirect,
   neuralInputs,
+  readNetworkModule,
+  referenceReach,
+  runNetwork,
   trainingPhaseG,
 } from './features.mjs';
 import { createMedium, buildMediumGrid, mediumKinds } from './media.mjs';
-import { createTraceScene, estimateScatteredFluence } from './trace.mjs';
+import { createTraceScene, estimateScatteredFluence, traceWork } from './trace.mjs';
 
-// NOTE Floats of one sample: inputs, target, target variance, diffusion, octaves, direct, scene, kind
-export const sampleFloats = neuralInputs + 7;
+// NOTE Floats of one sample: inputs, target, target variance, diffusion, octaves, direct, scene, kind (27, K6.N), then
+// (K6.Nb) the phase g, the grid side, the 'world' level shift and the 'world' inputs (neuralInputs).
+export const baseFloats = neuralInputs + 7;
+export const extraOffset = baseFloats;
+export const worldOffset = baseFloats + 3;
+export const sampleFloats = worldOffset + neuralInputs;
 
-const pointsPerScene = 1000;
-const minPaths = 16;
-const maxPaths = 128;
-const targetRelativeError = 0.15;
+const defaults = { points: 1000, minPaths: 16, maxPaths: 128, targetRelativeError: 0.15, side: '64', g: String(trainingPhaseG), bootstrap: null, targetSide: 0 };
+const sides = [32, 64, 96, 128];
 // NOTE Kind weights: cumulus, wisps, layer, shape, blobs, plume, puffs (media.mjs: all procedural)
 const kindWeights = [0.2, 0.12, 0.08, 0.12, 0.18, 0.18, 0.12];
 
@@ -157,8 +169,18 @@ const pickPoints = (grid, data, random, count) => {
   });
 };
 
+// K6.Nb: the per-scene side and g draws use their own stream, so the main stream (medium, light, points) is the K6.N one.
+const sceneExtras = (sceneIndex, seed, options) => {
+  const extra = createRandom(seed * 7727 + sceneIndex * 131 + 3);
+  const side = options.side === 'mixed' ? sides[Math.floor(extra() * sides.length)] : Number(options.side);
+  const g = options.g === 'random' ? -0.5 + 1.45 * extra() : Number(options.g);
+
+  return { side, g };
+};
+
 // NOTE Medium, grid, mips, light and sample voxels of a scene. The same for the same scene index and seed.
-export const makeSceneSetup = (sceneIndex, seed) => {
+export const makeSceneSetup = (sceneIndex, seed, options = defaults) => {
+  const { side, g } = sceneExtras(sceneIndex, seed, { ...defaults, ...options });
   const random = createRandom(seed * 104729 + sceneIndex * 31 + 7);
   const kind = pickKind(random);
   const medium = createMedium(mediumKinds[kind], sceneIndex + seed * 100000);
@@ -167,21 +189,45 @@ export const makeSceneSetup = (sceneIndex, seed) => {
   const albedo = albedoRoll < 0.45 ? 1 : albedoRoll < 0.6 ? 0.97 + random() * 0.03 : 0.2 + random() * 0.77;
   const extent = Math.max(...medium.boxMax.map((value, axis) => value - medium.boxMin[axis]));
   const offset = [0, 1, 2].map(() => (random() - 0.5) * extent * 0.1);
-  const { grid, data } = buildMediumGrid(medium, { voxelDepth, albedo, offset });
+  const { grid, data, boxMin, boxMax } = buildMediumGrid(medium, { voxelDepth, albedo, offset, resolution: side });
   const levels = buildMips(grid, data);
   const lightDirection = randomDirection(random);
-  const points = pickPoints(grid, data, random, pointsPerScene);
+  const points = pickPoints(grid, data, random, options.points ?? defaults.points);
+  const reach = referenceReach(boxMin, boxMax, grid);
 
-  return { random, kind, albedo, grid, data, levels, lightDirection, points };
+  // K6.Nb --target-side: the medium on a finer grid for the target only (the extinction scale is the 64 grid's, as above)
+  const fine = options.targetSide > 0 ? buildMediumGrid(medium, { voxelDepth, albedo, offset, resolution: options.targetSide }) : null;
+
+  return { random, kind, albedo, grid, data, levels, lightDirection, points, side, g, reach, fine };
 };
 
-const makeScene = (sceneIndex, seed, nee) => {
-  const { random, kind, albedo, grid, data, levels, lightDirection, points } = makeSceneSetup(sceneIndex, seed);
-  const scene = createTraceScene(grid, data, lightDirection, albedo);
-  const samples = new Float32Array(points.length * sampleFloats);
+// K6.Nb: a network's scattered fluence at a voxel-space point of a scene (the bootstrap of the target)
+const networkFluence = (network, grid, levels, lightDirection, g) => {
   const features = new Float32Array(neuralInputs);
   const depths = [0, 0, 0];
+
+  return (point) => {
+    const position = [0, 1, 2].map((axis) => grid.min[axis] + point[axis] * grid.voxel[axis]);
+
+    marchShadow(grid, levels, position, lightDirection, 1 - g, depths);
+    getFeatures(grid, levels, position, lightDirection, depths, features);
+
+    return Math.exp(Math.min(runNetwork(network, features), 4));
+  };
+};
+
+const makeScene = (sceneIndex, seed, nee, options = defaults) => {
+  const { random, kind, albedo, grid, data, levels, lightDirection, points, side, g, reach, fine } = makeSceneSetup(sceneIndex, seed, options);
+  const scene = fine ? createTraceScene(fine.grid, fine.data, lightDirection, albedo) : createTraceScene(grid, data, lightDirection, albedo);
+  // the voxel-space point of the trace scene at a feature voxel's centre
+  const tracePoint = (position, voxel) => (fine ? position.map((w, axis) => (w - fine.grid.min[axis]) / fine.grid.voxel[axis]) : voxel.map((v) => v + 0.5));
+  const samples = new Float32Array(points.length * sampleFloats);
+  const features = new Float32Array(neuralInputs);
+  const world = new Float32Array(neuralInputs);
+  const depths = [0, 0, 0];
   const r = grid.resolution;
+  const { minPaths, maxPaths, targetRelativeError } = options;
+  const bootstrap = options.bootstrapNetwork ? { at: options.bootstrapAt, fluence: networkFluence(options.bootstrapNetwork, grid, levels, lightDirection, g) } : undefined;
 
   points.forEach((index, sample) => {
     const x = index % r;
@@ -189,8 +235,9 @@ const makeScene = (sceneIndex, seed, nee) => {
     const z = Math.floor(index / (r * r));
     const position = [0, 1, 2].map((axis) => grid.min[axis] + ([x, y, z][axis] + 0.5) * grid.voxel[axis]);
 
-    marchShadow(grid, levels, position, lightDirection, 1 - trainingPhaseG, depths);
+    marchShadow(grid, levels, position, lightDirection, 1 - g, depths);
     getFeatures(grid, levels, position, lightDirection, depths, features);
+    getFeatures(grid, levels, position, lightDirection, depths, world, reach);
 
     // NOTE Paths in batches until the relative error is small, or maxPaths
     let sum = 0;
@@ -198,7 +245,7 @@ const makeScene = (sceneIndex, seed, nee) => {
     let paths = 0;
 
     while (paths < maxPaths) {
-      const batch = estimateScatteredFluence(scene, [x + 0.5, y + 0.5, z + 0.5], minPaths, random, trainingPhaseG, { nee });
+      const batch = estimateScatteredFluence(scene, tracePoint(position, [x, y, z]), minPaths, random, g, { nee, bootstrap });
 
       sum += batch.mean * minPaths;
       sumVariance += batch.variance * minPaths * minPaths;
@@ -214,6 +261,10 @@ const makeScene = (sceneIndex, seed, nee) => {
     const offsetFloats = sample * sampleFloats;
 
     samples.set(features, offsetFloats);
+    samples[offsetFloats + extraOffset] = g;
+    samples[offsetFloats + extraOffset + 1] = side;
+    samples[offsetFloats + extraOffset + 2] = reach.shift;
+    samples.set(world, offsetFloats + worldOffset);
     samples[offsetFloats + neuralInputs] = sum / paths;
     samples[offsetFloats + neuralInputs + 1] = sumVariance / (paths * paths);
     samples[offsetFloats + neuralInputs + 2] = getDiffusionIndirect(depths);
@@ -237,14 +288,31 @@ if (isMainThread && isScript) {
   const seed = Number(option('seed', 1));
   // NOTE Next-event transmittance of the targets (trace.mjs): 'ratio' (default, K6.N), 'march' or his 'grid'
   const nee = option('nee', 'ratio');
+  const [minPaths, maxPaths, targetRelativeError] = option('paths', `${defaults.minPaths},${defaults.maxPaths},${defaults.targetRelativeError}`).split(',').map(Number);
+  const [bootstrapPath, bootstrapAt] = (option('bootstrap', '') || ',').split(',');
+  const options = {
+    points: Number(option('points', defaults.points)),
+    minPaths,
+    maxPaths,
+    targetRelativeError,
+    side: option('side', defaults.side),
+    g: option('g', defaults.g),
+    bootstrap: bootstrapPath || null,
+    bootstrapAt: Number(bootstrapAt || 1),
+    targetSide: Number(option('target-side', 0)),
+  };
   const started = Date.now();
+  // K6.Nb: work of the whole run: tracer lookups, feature lookups, network evaluations
+  const lookups = [0, 0, 0];
+  // K6.Nb --first=<n>: scene indices n to n + scenes - 1 (a dataset in parts: the parts concatenate to the whole)
+  const first = Number(option('first', 0));
   const results = new Array(sceneCount);
   let next = 0;
   let done = 0;
 
   const runWorker = () =>
     new Promise((resolve, reject) => {
-      const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { seed, nee } });
+      const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { seed, nee, options } });
 
       const send = () => {
         if (next >= sceneCount) {
@@ -253,11 +321,12 @@ if (isMainThread && isScript) {
           return;
         }
 
-        worker.postMessage(next++);
+        worker.postMessage(first + next++);
       };
 
-      worker.on('message', ({ sceneIndex, samples }) => {
-        results[sceneIndex] = samples;
+      worker.on('message', ({ sceneIndex, samples, work }) => {
+        results[sceneIndex - first] = samples;
+        work.forEach((value, i) => (lookups[i] += value));
         done++;
 
         if (done % 20 === 0 || done === sceneCount) {
@@ -287,13 +356,21 @@ if (isMainThread && isScript) {
   writeFileSync(outputPath, Buffer.from(all.buffer));
   writeFileSync(
     `${outputPath}.json`,
-    JSON.stringify({ sceneCount, seed, nee, sampleFloats, samples: total / sampleFloats }, null, 2),
+    JSON.stringify({ sceneCount, first, seed, nee, sampleFloats, samples: total / sampleFloats, options, lookups }, null, 2),
   );
   console.log(`${total / sampleFloats} samples -> ${outputPath}`);
 } else if (!isMainThread) {
-  parentPort.on('message', (sceneIndex) => {
-    const samples = makeScene(sceneIndex, workerData.seed, workerData.nee);
+  const options = { ...defaults, ...workerData.options };
 
-    parentPort.postMessage({ sceneIndex, samples }, [samples.buffer]);
+  if (options.bootstrap) {
+    options.bootstrapNetwork = readNetworkModule(readFileSync(options.bootstrap, 'utf8'));
+  }
+
+  parentPort.on('message', (sceneIndex) => {
+    const before = [traceWork.lookups, featureWork.lookups, featureWork.networks];
+    const samples = makeScene(sceneIndex, workerData.seed, workerData.nee, options);
+    const work = [traceWork.lookups - before[0], featureWork.lookups - before[1], featureWork.networks - before[2]];
+
+    parentPort.postMessage({ sceneIndex, samples, work }, [samples.buffer]);
   });
 }

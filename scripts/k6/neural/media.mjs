@@ -239,10 +239,9 @@ export const createMedium = (kind, seed) => {
 // The world shadow grid of a medium, as the shadow density pass writes it: extinction and absorption at the voxel
 // centres, each the mean of 2 x 2 x 2 density samples. voxelDepth: the largest optical depth of one voxel (grid.unit),
 // albedo: one value for the whole medium.
-export const buildMediumGrid = (medium, { voxelDepth, albedo, offset = [0, 0, 0] }) => {
-  const boxMin = medium.boxMin.map((value, axis) => value + offset[axis]);
-  const boxMax = medium.boxMax.map((value, axis) => value + offset[axis]);
-  const grid = fitGrid(boxMin, boxMax);
+// K6.Nb: `resolution` (default 64) is the grid side; the extinction scale always comes from the 64 grid (its largest voxel
+// optical depth is voxelDepth), so one scene is one physical medium at every side.
+const sampleGrid = (medium, grid, boxMin, boxMax, offset) => {
   const { resolution, voxel, min } = grid;
   const density = new Float32Array(resolution ** 3);
   let maxDensity = 0;
@@ -268,7 +267,18 @@ export const buildMediumGrid = (medium, { voxelDepth, albedo, offset = [0, 0, 0]
     }
   }
 
-  const scale = maxDensity > 0 ? voxelDepth / (maxDensity * grid.unit) : 0;
+  return { density, maxDensity };
+};
+
+export const buildMediumGrid = (medium, { voxelDepth, albedo, offset = [0, 0, 0], resolution: side = 64 }) => {
+  const boxMin = medium.boxMin.map((value, axis) => value + offset[axis]);
+  const boxMax = medium.boxMax.map((value, axis) => value + offset[axis]);
+  const grid = fitGrid(boxMin, boxMax, side);
+  const { resolution } = grid;
+  const { density, maxDensity: ownMax } = sampleGrid(medium, grid, boxMin, boxMax, offset);
+  const reference = side === 64 ? grid : fitGrid(boxMin, boxMax, 64);
+  const maxDensity = side === 64 ? ownMax : sampleGrid(medium, reference, boxMin, boxMax, offset).maxDensity;
+  const scale = maxDensity > 0 ? voxelDepth / (maxDensity * reference.unit) : 0;
   const data = new Float32Array(resolution ** 3 * 2);
 
   for (let i = 0; i < density.length; i++) {
@@ -276,5 +286,5 @@ export const buildMediumGrid = (medium, { voxelDepth, albedo, offset = [0, 0, 0]
     data[i * 2 + 1] = density[i] * scale * (1 - albedo);
   }
 
-  return { grid, data };
+  return { grid, data, boxMin, boxMax };
 };

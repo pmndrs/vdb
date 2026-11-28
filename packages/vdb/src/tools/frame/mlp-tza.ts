@@ -161,7 +161,7 @@ export function vdbFrameMlpToTza(mlp: VDBFrameMlp, o: { type?: "f" | "h" } = {})
 }
 
 /** K6.Na: the network of a `.tza` blob written by {@link vdbFrameMlpToTza} (or any `layers.<i>.weight/bias` set). */
-export function vdbFrameMlpFromTza(bytes: ArrayBuffer | Uint8Array, o: { name?: string; output?: VDBFrameMlp["output"]; levels?: number } = {}): VDBFrameMlp {
+export function vdbFrameMlpFromTza(bytes: ArrayBuffer | Uint8Array, o: { name?: string; output?: VDBFrameMlp["output"]; levels?: number; extra?: VDBFrameMlp["extra"] } = {}): VDBFrameMlp {
   const tensors = vdbTzaRead(bytes);
   const layers: VDBFrameMlpLayer[] = [];
   const parts: Float32Array[] = [];
@@ -182,6 +182,7 @@ export function vdbFrameMlpFromTza(bytes: ArrayBuffer | Uint8Array, o: { name?: 
     weights.set(p, at);
     at += p.length;
   }
-  const levels = o.levels ?? (layers[0]!.inputs - 2) / 3;
-  return { name: o.name ?? "tza", levels, layers, output: o.output ?? "exp", weights };
+  // K6.Nb: an `extra: 'g'` network has one input after the 3 L + 2 features (the container has no attributes: an option)
+  const levels = o.levels ?? (layers[0]!.inputs - 2 - (o.extra === "g" ? 1 : 0)) / 3;
+  return { name: o.name ?? "tza", levels, layers, output: o.output ?? "exp", weights, ...(o.extra ? { extra: o.extra } : {}) };
 }

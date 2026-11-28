@@ -365,6 +365,15 @@ export {
   vdbFrameMlpOffsets,
   vdbFrameMlpSampleLevel,
   vdbFrameMlpShape,
+  // K6.Nb: 'world' feature reaches (`mlpReach`)
+  VDB_FRAME_MLP_MAX_MIPS,
+  VDB_FRAME_MLP_REACH_OFFSET,
+  VDB_FRAME_MLP_REFERENCE_RESOLUTION,
+  vdbFrameMlpReach,
+  vdbFrameMlpReachUniform,
+  vdbFrameMlpExtraInputs,
+  vdbFrameMlpPhaseG,
+  type VDBFrameMlpReach,
   // K6.Na: the packed layout (pmndrs/denoiser's layer packing, one tap) of the core's `mlpRuntime: 'packed'`
   vdbFrameMlpPack,
   vdbFrameMlpPackedLayerVectors,

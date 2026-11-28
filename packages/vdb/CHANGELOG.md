@@ -202,6 +202,13 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   sun-only error. `'volume'` frames with ambient-class light and multiple scattering off or `'octaves'` change; with
   multiple scattering on (the `'volume'` default, diffusion) nothing changes. `'frame'` lighting is unchanged (its
   phase-weighted form is an internal A/B).
+- Core (K6.Nb): `multipleScattering: 'neural'` keeps its network's feature reaches at the side-64 voxel whatever the shadow
+  grid side (`shadowResolution`, `shadowResolutionMax`): feature level k reads the mip level of the same world reach (the
+  internal setting `mlpReach: 'world'`; `'grid'` is the former behaviour). At the default side 64 every frame is
+  byte-identical; at larger sides 'neural' moves (the K6.N reference groups: mean |bias| 10.9 % against 11.5 % at the
+  adaptive side, 11.1 % against 11.9 % at 128). The network's feature mip chain runs to one voxel. Networks may carry an
+  anisotropy input (`VDBFrameMlp.extra: 'g'`, EXPERIMENTAL like `frameRenderer.mlp`: the phase's mean cosine after the
+  features; the default network has none).
 - Core (K6.Q1c, D37 (5)): with `ambientOcclusion`, `jitter` and `temporal` all on, the shadowed ambient's direction ring no
   longer turns per frame (K6.Q1a did; it averaged to the same picture within 0.1 points against the reference and left a
   small frame-to-frame shimmer). Jittered + temporal frames with ambient, hemisphere or light-probe light change a little;

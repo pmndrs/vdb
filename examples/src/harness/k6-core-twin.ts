@@ -110,6 +110,10 @@ export type TwinMutation =
   | "mlp-mip"
   | "mlp-weights"
   | "mlp-depth"
+  // K6.Nb: the twin reads 'grid' reaches while the kernel runs `?mlpReach=world` (and the other way round)
+  | "mlp-reach"
+  // K6.Nb `?mlpExtra=g`: the twin's anisotropy input off by 0.3
+  | "mlp-g"
   | "ms-edge"
   | "ms-levels"
   // K6.3a: the twin reads the plain levels (offset 0) where the kernel reads the paper's (offset 1), or the reverse
@@ -129,7 +133,11 @@ export type TwinMutation =
   | "wgsl-gather-phase"
   | "wgsl-resolve-order"
   // K6.Na: the packed MLP evaluator's input chunk turned (WGSL patch)
-  | "wgsl-mlp-packed";
+  | "wgsl-mlp-packed"
+  // K6.Nb: the kernel's level shift dropped (feature level k reads mip level k at the 'world' reach)
+  | "wgsl-mlp-reach"
+  // K6.Nb: the kernel's anisotropy input left at 0
+  | "wgsl-mlp-g";
 
 /** The source as the twin reads it: the `vdbSrc*` functions on the CPU (uvw already offset and wrapped). */
 export interface TwinSampler {
