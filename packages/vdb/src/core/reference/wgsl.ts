@@ -11,7 +11,8 @@
  * Group 0: `vdbRefU` (VdbRefUniforms), `vdbRefBatch` (dynamic offset, 256 B stride). Group 1: accumulation in
  * (sum, sum of squares; sampled, unfilterable), out (storage, write), the equirect environment map, and (K6.R1) the
  * table texture (one row per phase table: RGB + CDF; per emission colour table: RGB) and the majorant atlas (r32float
- * 3D: each volume's grid stacked along z).
+ * 3D: each volume's grid stacked along z). K6.R2: binding 7, the equirect map's sampling table (r32float; layout in
+ * `tools/reference/environment.ts`), read when `flags` has `VDB_REF_FLAG_ENV_MIS`.
  */
 
 /** Uniform layout (bytes) of `VdbRefUniforms`; the packer is `core/reference/renderer.ts` `vdbReferencePackUniforms`. */
@@ -45,6 +46,8 @@ export const VDB_REF_FLAG_ORTHOGRAPHIC = 2;
 export const VDB_REF_FLAG_EQUIRECT = 4;
 /** K6.R1: the environment has a light probe (`sh`). */
 export const VDB_REF_FLAG_SH = 8;
+/** K6.R2: next-event estimation of the equirect map with MIS (`environmentSampling: 'mis'` and a map with light). */
+export const VDB_REF_FLAG_ENV_MIS = 16;
 /** Stride of the per-dispatch batch records (dynamic uniform offsets: 256-byte aligned). */
 export const VDB_REF_BATCH_STRIDE = 256;
 
@@ -61,8 +64,11 @@ export const VDB_REFERENCE_MUTATIONS: Readonly<Record<string, readonly [string, 
   "escape-depth": ["if (depth > 0u) {", "if (depth == 1u) {"],
   // K6.R1
   "majorant-cell": ["let cellIndex = cell;", "let cellIndex = vec3u(cell.x, cell.y, 0u);"],
-  "phase-table-weight": ["return VdbRefPhaseSample(cos(theta), vdbRefTableAt(row, size, u).xyz * s);", "return VdbRefPhaseSample(cos(theta), vdbRefTableAt(row, size, u).yyy * s);"],
+  "phase-table-weight": ["return VdbRefPhaseSample(cos(theta), vdbRefTableAt(row, size, u).xyz * s, pdf);", "return VdbRefPhaseSample(cos(theta), vdbRefTableAt(row, size, u).yyy * s, pdf);"],
   falloff: ["let mode = u32(l.extra.x + 0.5);", "let mode = select(u32(l.extra.x + 0.5), 0u, l.extra.x > 1.5);"],
+  // K6.R2: the map's density without each texel's own solid angle; the escape gathering the map with weight 1
+  "env-pdf": ["let omega = vdbRefEnvTable(y, h + 4u);", "let omega = 4.0 * VDB_REF_PI / f32(w * h);"],
+  "mis-weight": ["w = vdbRefMisWeight(phasePdf, vdbRefEnvPdf(d));", "w = 1.0;"],
   // Issue #2 (stochastic kernel on a sparse source): the upper voxel with probability 1 - frac, not frac.
   "stochastic-pick": ["select(vec3i(0), vec3i(1), xi < p - b);", "select(vec3i(0), vec3i(1), xi >= p - b);"],
 });
@@ -147,6 +153,7 @@ struct VdbRefBatch {
 @group(1) @binding(4) var vdbRefEnvMap: texture_2d<f32>;
 @group(1) @binding(5) var vdbRefTables: texture_2d<f32>;
 @group(1) @binding(6) var vdbRefMajorants: texture_3d<f32>;
+@group(1) @binding(7) var vdbRefEnvCdf: texture_2d<f32>;
 
 // ---- random stream (tools/reference/rng.ts) ----
 var<private> vdbRefState: u32;
@@ -199,10 +206,12 @@ fn vdbRefPhaseEval(c: f32, i: u32) -> vec3f {
   return vec3f(a);
 }
 
-// Inverse-CDF sample of a phase table (vdbRefPhaseTableSample): cos theta and the per-channel weight.
+// Inverse-CDF sample of a phase table (vdbRefPhaseTableSample): cos theta, the per-channel weight and (K6.R2) the
+// density per steradian.
 struct VdbRefPhaseSample {
   cosTheta: f32,
   weight: vec3f,
+  pdf: f32,
 }
 
 fn vdbRefPhaseTableSample(row: u32, size: u32, xi: f32) -> VdbRefPhaseSample {
@@ -225,8 +234,31 @@ fn vdbRefPhaseTableSample(row: u32, size: u32, xi: f32) -> VdbRefPhaseSample {
   let u = (f32(lo) + f) / f32(size - 1u);
   let pdfU = (c1 - c0) * f32(size - 1u);
   let theta = VDB_REF_PI * u * u;
-  let s = VDB_REF_PI * u * sin(theta) / pdfU;
-  return VdbRefPhaseSample(cos(theta), vdbRefTableAt(row, size, u).xyz * s);
+  let sinTheta = sin(theta);
+  let s = VDB_REF_PI * u * sinTheta / pdfU;
+  let pdf = pdfU / max(4.0 * VDB_REF_PI * VDB_REF_PI * u * sinTheta, 1e-30);
+  return VdbRefPhaseSample(cos(theta), vdbRefTableAt(row, size, u).xyz * s, pdf);
+}
+
+// K6.R2: the density per steradian of the phase sampling at cos theta (vdbRefPhaseTablePdf; HG / dual-lobe: the phase)
+fn vdbRefPhasePdf(c: f32, i: u32) -> f32 {
+  let rec = vdbRefU.volumes[i];
+  if (rec.tables.x > 0u) {
+    let row = rec.tables.x - 1u;
+    let size = rec.tables.y;
+    let cc = clamp(c, -1.0, 1.0);
+    let u = sqrt(acos(cc) / VDB_REF_PI);
+    let j = min(u32(u * f32(size - 1u)), size - 2u);
+    let pdfU = (textureLoad(vdbRefTables, vec2u(j + 1u, row), 0).w - textureLoad(vdbRefTables, vec2u(j, row), 0).w) * f32(size - 1u);
+    return pdfU / max(4.0 * VDB_REF_PI * VDB_REF_PI * u * sqrt(max(0.0, 1.0 - cc * cc)), 1e-30);
+  }
+  return vdbRefPhaseEval(c, i).x;
+}
+
+// K6.R2: the power heuristic (beta 2) weight of density p against q, as a ratio of at most 1e15 (no f32 overflow)
+fn vdbRefMisWeight(p: f32, q: f32) -> f32 {
+  let r = q / max(max(p, q * 1e-15), 1e-30);
+  return 1.0 / (1.0 + r * r);
 }
 
 fn vdbRefSampleHgCos(g: f32, u: f32) -> f32 {
@@ -471,7 +503,99 @@ fn vdbRefLightAt(k: u32, x: vec3f) -> VdbRefNee {
   return VdbRefNee(s > 0.0 && vdbRefMax3(li) > 0.0, dir, dist, li);
 }
 
-fn vdbRefEnvironment(d: vec3f) -> vec3f {
+// ---- K6.R2: the equirect map's texel lookup and importance sampling (tools/reference/environment.ts) ----
+fn vdbRefEnvTexelOf(d: vec3f) -> vec2u {
+  let m = vec3f(dot(vdbRefU.envRotation0.xyz, d), dot(vdbRefU.envRotation1.xyz, d), dot(vdbRefU.envRotation2.xyz, d));
+  let u = atan2(m.z, m.x) / (2.0 * VDB_REF_PI) + 0.5;
+  let v = asin(clamp(m.y, -1.0, 1.0)) / VDB_REF_PI + 0.5;
+  let size = vec2i(vdbRefU.envSize);
+  let px = clamp(i32(floor(u * f32(size.x))), 0, size.x - 1);
+  let py = clamp(i32(floor((1.0 - v) * f32(size.y))), 0, size.y - 1);
+  return vec2u(u32(px), u32(py));
+}
+
+fn vdbRefEnvTable(x: u32, y: u32) -> f32 {
+  return textureLoad(vdbRefEnvCdf, vec2u(x, y), 0).x;
+}
+
+// the interval j with t[j] <= xi < t[j + 1] of table row 'row' (t[0 .. n])
+fn vdbRefEnvSearch(row: u32, n: u32, xi: f32) -> u32 {
+  var lo = 0u;
+  var hi = n;
+  loop {
+    if (hi - lo <= 1u) {
+      break;
+    }
+    let mid = (lo + hi) >> 1u;
+    if (vdbRefEnvTable(mid, row) <= xi) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+// density per steradian of texel (x, y): P(y) P(x | y) / omega_y (vdbRefEnvTexelPdf)
+fn vdbRefEnvTexelPdf(x: u32, y: u32) -> f32 {
+  let w = vdbRefU.envSize.x;
+  let h = vdbRefU.envSize.y;
+  let py = vdbRefEnvTable(y + 1u, h) - vdbRefEnvTable(y, h);
+  let px = vdbRefEnvTable(x + 1u, y) - vdbRefEnvTable(x, y);
+  let omega = vdbRefEnvTable(y, h + 4u);
+  return select(0.0, py * px / max(omega, 1e-30), omega > 0.0);
+}
+
+fn vdbRefEnvPdf(d: vec3f) -> f32 {
+  let t = vdbRefEnvTexelOf(d);
+  return vdbRefEnvTexelPdf(t.x, t.y);
+}
+
+// sin and cos of |a| <= 2 pi to f32 precision (WGSL sin / cos are only good to 2^-11): Taylor at a / 8, three doublings
+fn vdbRefSinCos(a: f32) -> vec2f {
+  let h = a * 0.125;
+  let h2 = h * h;
+  var s = h * (1.0 - h2 / 6.0 * (1.0 - h2 / 20.0 * (1.0 - h2 / 42.0 * (1.0 - h2 / 72.0))));
+  var c = 1.0 - h2 / 2.0 * (1.0 - h2 / 12.0 * (1.0 - h2 / 30.0 * (1.0 - h2 / 56.0 * (1.0 - h2 / 90.0))));
+  for (var k = 0u; k < 3u; k = k + 1u) {
+    let s2 = 2.0 * s * c;
+    c = c * c - s * s;
+    s = s2;
+  }
+  return vec2f(s, c);
+}
+
+struct VdbRefEnvSample {
+  dir: vec3f,
+  radiance: vec3f,
+  pdf: f32,
+}
+
+// a direction from the map (vdbRefEnvSample): row, column, azimuth and sin latitude in the texel; the SAMPLED texel's
+// radiance and density
+fn vdbRefEnvSample(xi: vec4f) -> VdbRefEnvSample {
+  let w = vdbRefU.envSize.x;
+  let h = vdbRefU.envSize.y;
+  let y = vdbRefEnvSearch(h, h, xi.x);
+  let x = vdbRefEnvSearch(y, w, xi.y);
+  let sc = vdbRefSinCos(2.0 * VDB_REF_PI / f32(w) * xi.z);
+  let c0 = vdbRefEnvTable(x, h + 1u);
+  let s0 = vdbRefEnvTable(x, h + 2u);
+  let cphi = c0 * sc.y - s0 * sc.x;
+  let sphi = s0 * sc.y + c0 * sc.x;
+  let top = vdbRefEnvTable(y, h + 3u);
+  let bottom = vdbRefEnvTable(y + 1u, h + 3u);
+  let my = bottom + (top - bottom) * xi.w;
+  let r = sqrt(max(0.0, 1.0 - my * my));
+  let m = vec3f(r * cphi, my, r * sphi);
+  // d = R^T m (the lookup applies m = R d)
+  let dir = normalize(m.x * vdbRefU.envRotation0.xyz + m.y * vdbRefU.envRotation1.xyz + m.z * vdbRefU.envRotation2.xyz);
+  let radiance = textureLoad(vdbRefEnvMap, vec2u(x, y), 0).xyz * vdbRefU.uniformEnv.w;
+  return VdbRefEnvSample(dir, radiance, vdbRefEnvTexelPdf(x, y));
+}
+
+// K6.R2: the equirect map's part weighted by mapWeight (its MIS weight on an escape)
+fn vdbRefEnvironment(d: vec3f, mapWeight: f32) -> vec3f {
   var e = vdbRefU.uniformEnv.xyz;
   if ((vdbRefU.flags & ${VDB_REF_FLAG_SH}u) != 0u) {
     let sh = vdbRefU.sh;
@@ -484,13 +608,8 @@ fn vdbRefEnvironment(d: vec3f) -> vec3f {
     e = e + select(h.ground.xyz, h.sky.xyz, dot(d, h.up.xyz) >= 0.0);
   }
   if ((vdbRefU.flags & ${VDB_REF_FLAG_EQUIRECT}u) != 0u) {
-    let m = vec3f(dot(vdbRefU.envRotation0.xyz, d), dot(vdbRefU.envRotation1.xyz, d), dot(vdbRefU.envRotation2.xyz, d));
-    let u = atan2(m.z, m.x) / (2.0 * VDB_REF_PI) + 0.5;
-    let v = asin(clamp(m.y, -1.0, 1.0)) / VDB_REF_PI + 0.5;
-    let size = vec2i(vdbRefU.envSize);
-    let px = clamp(i32(floor(u * f32(size.x))), 0, size.x - 1);
-    let py = clamp(i32(floor((1.0 - v) * f32(size.y))), 0, size.y - 1);
-    e = e + textureLoad(vdbRefEnvMap, vec2i(px, py), 0).xyz * vdbRefU.uniformEnv.w;
+    let t = vdbRefEnvTexelOf(d);
+    e = e + textureLoad(vdbRefEnvMap, t, 0).xyz * (vdbRefU.uniformEnv.w * mapWeight);
   }
   return e;
 }
@@ -526,6 +645,8 @@ fn vdbRefSample(pixel: vec2u, sampleIndex: u32) -> vec4f {
   var neeDir = vec3f(0.0, 1.0, 0.0);
   var neeDist = 0.0;
   var neeLi = vec3f(0.0);
+  // K6.R2: the density of the phase sampling that gave d (the escape's MIS weight)
+  var phasePdf = 0.0;
   loop {
     var ro = o;
     var rd = d;
@@ -547,7 +668,11 @@ fn vdbRefSample(pixel: vec2u, sampleIndex: u32) -> vec4f {
     } else {
       if (hit.escaped) {
         if (depth > 0u) {
-          rad = rad + beta * vdbRefEnvironment(d);
+          var w = 1.0;
+          if ((vdbRefU.flags & ${VDB_REF_FLAG_ENV_MIS}u) != 0u) {
+            w = vdbRefMisWeight(phasePdf, vdbRefEnvPdf(d));
+          }
+          rad = rad + beta * vdbRefEnvironment(d, w);
         }
         break;
       }
@@ -581,21 +706,44 @@ fn vdbRefSample(pixel: vec2u, sampleIndex: u32) -> vec4f {
       }
       lightIndex = 0u;
     }
-    // The next light that reaches x (dark ones draw nothing), else finish the collision.
+    // The next light that reaches x (dark ones draw nothing), then (K6.R2) the map's NEE once (lightIndex ==
+    // lightCount; its visibility pass moves lightIndex past it), else finish the collision.
     var found = false;
     loop {
-      if (lightIndex >= vdbRefU.lightCount) {
-        break;
+      if (lightIndex < vdbRefU.lightCount) {
+        let nee = vdbRefLightAt(lightIndex, x);
+        if (nee.ok) {
+          neeDir = nee.dir;
+          neeDist = nee.dist;
+          neeLi = nee.li * vdbRefPhaseEval(dot(d, nee.dir), vol);
+          found = true;
+          break;
+        }
+        lightIndex = lightIndex + 1u;
+        continue;
       }
-      let nee = vdbRefLightAt(lightIndex, x);
-      if (nee.ok) {
-        neeDir = nee.dir;
-        neeDist = nee.dist;
-        neeLi = nee.li * vdbRefPhaseEval(dot(d, nee.dir), vol);
-        found = true;
-        break;
+      if (lightIndex == vdbRefU.lightCount && (vdbRefU.flags & ${VDB_REF_FLAG_ENV_MIS}u) != 0u) {
+        let xi0 = vdbRefRand();
+        let xi1 = vdbRefRand();
+        let xi2 = vdbRefRand();
+        let xi3 = vdbRefRand();
+        let smp = vdbRefEnvSample(vec4f(xi0, xi1, xi2, xi3));
+        let c = dot(d, smp.dir);
+        var k = 0.0;
+        if (smp.pdf > 0.0) {
+          k = vdbRefMisWeight(smp.pdf, vdbRefPhasePdf(c, vol)) / smp.pdf;
+        }
+        let li = smp.radiance * vdbRefPhaseEval(c, vol) * k;
+        if (vdbRefMax3(li) > 0.0) {
+          neeDir = smp.dir;
+          neeDist = VDB_REF_FAR;
+          neeLi = li;
+          found = true;
+          break;
+        }
       }
-      lightIndex = lightIndex + 1u;
+      lightIndex = vdbRefU.lightCount + 1u;
+      break;
     }
     if (found) {
       mode = 2u;
@@ -620,9 +768,12 @@ fn vdbRefSample(pixel: vec2u, sampleIndex: u32) -> vec4f {
       let ts = vdbRefPhaseTableSample(rec.tables.x - 1u, rec.tables.y, u1);
       cosTheta = ts.cosTheta;
       beta = beta * ts.weight;
+      phasePdf = ts.pdf;
     } else {
       let g = select(ph.x, ph.y, ph.z > 0.0 && lobe < ph.z);
       cosTheta = vdbRefSampleHgCos(g, u1);
+      // the lobe mixture is sampled exactly: its density is the phase itself
+      phasePdf = vdbRefPhaseEval(cosTheta, vol).x;
     }
     d = normalize(vdbRefDirectionAround(d, cosTheta, u2));
     o = x;

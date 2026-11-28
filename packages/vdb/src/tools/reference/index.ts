@@ -9,3 +9,4 @@ export * from "./trace.js";
 export * from "./media.js";
 export * from "./analytic.js";
 export * from "./tables.js";
+export * from "./environment.js";

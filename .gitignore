@@ -38,6 +38,8 @@ fixtures/k3
 
 # D33: the exact CIE 1931 2° colour matching functions (CC BY-SA 4.0), test-only (scripts/fetch-cie-cmf.mjs), never committed
 fixtures/cie
+# K6.R2: NVIDIA FLIP's published LDR test images (BSD-3, scripts/fetch-flip-test-images.mjs), test-only, never committed
+fixtures/flip
 
 # Gallery assets pending licence review (docs/dev/assets-licensing.md); local only, never committed
 fixtures/gallery

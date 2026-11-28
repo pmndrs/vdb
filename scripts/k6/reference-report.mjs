@@ -37,6 +37,13 @@
 //
 // K6.Q1c: 'volume' rows with the distant light's dipole phase weight (`aoPhase=dipole`, ms off; `dipole-ms`, ms on) in every
 // scene group and the V128 groups; the multi-frame rows keep the fixed AO ring (D37 (5)).
+//
+// K6.R2: the reference gathers an environment map by NEE with MIS (`envSampling`, default 'mis'; `--refQuery=envSampling=phase`
+// renders the K6.R1 estimator). FLIP (LDR-FLIP, NVIDIA's reference ported in scripts/k6/flip.mjs and validated against
+// their published test) of the whole frame and of the volume rectangle, at the pixels per degree of his 1280-wide frame
+// seen at FLIP's default 67 ppd (`--ppd=`: 67.02 · w / 1280). Group `silhouette-full`: V80 at his full 1280 × 720 (frames
+// not downsampled). Per-group caps (`maxBatches`, `budget`) for the slow Mie and environment references; `--batches=`,
+// `--out=<dir>` (another artifacts folder, e.g. for an A/B of a reference setting).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -46,9 +53,12 @@ import { chromium } from "@playwright/test";
 import { decodePng, encodePng } from "../k3/png.mjs";
 import { diffHeatmap } from "../k3/metrics.mjs";
 import { silhouetteMask, ssim } from "./metrics.mjs";
+import { flipLdr } from "./flip.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const OUT = path.join(ROOT, "artifacts", "k6-reference");
+// K6.R2 `--out=<dir>` (relative to the repo root): another artifacts folder
+const OUT_ARG = process.argv.find((a) => a.startsWith("--out="));
+const OUT = OUT_ARG ? path.resolve(ROOT, OUT_ARG.slice("--out=".length)) : path.join(ROOT, "artifacts", "k6-reference");
 const CAPTURES = path.join(ROOT, "fixtures", "k3-reference", "75e7345");
 const arg = (name, fallback) => {
   const hit = process.argv.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
@@ -72,6 +82,11 @@ const REUSE = arg("reuse", false) === true;
 const ROWS = arg("rows", "") ? new RegExp(String(arg("rows", "")), "i") : null;
 // K6.Q1: --query=<a=b&c=d> appends to every frame row's query (core settings A/Bs, e.g. --query=ao=1)
 const EXTRA_QUERY = arg("query", "") ? `&${String(arg("query", ""))}` : "";
+// K6.R2: --refQuery=<a=b> appends to every reference query (e.g. envSampling=phase); --batches= the default batch cap
+// (groups may set their own `maxBatches` / `budget`); --ppd= FLIP's pixels per degree at 1280 pixels across (default 67.02)
+const REF_QUERY = arg("refQuery", "") ? `&${String(arg("refQuery", ""))}` : "";
+const BATCHES = Number(arg("batches", 65536));
+const PPD_1280 = Number(arg("ppd", 67.0206));
 
 const need = {
   bunny: path.join(ROOT, "fixtures", "k3", "bunny_cloud.wvdb"),
@@ -200,9 +215,26 @@ const GROUP_DEFS = {
       k3("core ms off (prefix)", "scene=step1-volume-dir-ms-off-isolated", { lighting: "volume", capture: "step1-volume-dir-ms-off-isolated", vsSingle: true }),
     ],
   },
+  // K6.R2: V80 at his full resolution (1280 × 720 reference, frames not downsampled)
+  "silhouette-full": {
+    kind: "his",
+    title: "V80: silhouettes, 'volume' lighting ms off, reference single scattering at his full 1280 × 720",
+    scenario: "step1-volume-dir-ms-off-isolated",
+    lighting: "volume",
+    size: [1280, 720],
+    scale: 1,
+    singleOnly: true,
+    budget: 7200,
+    rows: [
+      k3("core ms off (prefix)", "scene=step1-volume-dir-ms-off-isolated", { lighting: "volume", capture: "step1-volume-dir-ms-off-isolated", vsSingle: true }),
+    ],
+  },
   mie: {
     kind: "his",
     title: "Lorenz-Mie 'frame' phase (his table), sun only",
+    // K6.R2: to convergence (K6.R1 stopped at the 65,536-batch cap at 11 %)
+    maxBatches: 1 << 20,
+    budget: 10800,
     scenario: "step4-frame-phase-lorenz-mie-dir-isolated",
     lighting: "frame",
     mie: "mono",
@@ -216,6 +248,8 @@ const GROUP_DEFS = {
   "mie-rgb": {
     kind: "his",
     title: "Mie RGB 'frame' phase (his tables), sun only",
+    maxBatches: 1 << 20,
+    budget: 10800,
     scenario: "step4-frame-phase-lorenz-mie-rgb-dir-isolated",
     lighting: "frame",
     mie: "rgb",
@@ -232,6 +266,9 @@ const GROUP_DEFS = {
     scenario: "step3-environment-sky-midday-env-isolated",
     lighting: "frame",
     env: "/fixtures/k3/sky-midday-HDR.jpg",
+    // K6.R2: NEE of the map with MIS (the reference default) and to convergence (K6.R1: 18 % at the cap)
+    maxBatches: 1 << 20,
+    budget: 10800,
     rows: [
       k3("core outward, ms off", "scene=step3-environment-sky-midday-env-isolated&envMode=outward&ms=0", { lighting: "frame", vsSingle: true }),
       k3("core outward, ms diffusion", "scene=step3-environment-sky-midday-env-isolated&envMode=outward&ms=1", { lighting: "frame" }),
@@ -507,6 +544,11 @@ function compare(a, ref) {
     over8: over8 / n,
     ssim: ssim(A8, R8).ssim,
     ssimRect: ssim(A8, R8, rectMask(ref)).ssim,
+    // K6.R2: LDR-FLIP (the reference image is the reference), whole frame and the volume rectangle
+    ...(() => {
+      const fl = flipLdr(R8, A8, { ppd: (PPD_1280 * ref.width) / 1280, mask: rectMask(ref) });
+      return { flip: fl.mean, flipRect: fl.maskMean };
+    })(),
     volumePixels: vol.pixels,
     rmseLinear: vol.rmseLinear,
     meanRelLum: vol.meanRelLum,
@@ -607,7 +649,7 @@ try {
         if (g.lighting === "frame" && s && !["henyey-greenstein", "dual-lobe", "isotropic", "lorenz-mie", "lorenz-mie-rgb"].includes(s.phase)) console.warn(`  phase ${s.phase}: the reference uses HG g = ${phase[0]}`);
         query = `case=report&scenario=${g.scenario}&lighting=${lighting}&phase=${phase.join(",")}${g.mie ? `&mie=${g.mie}` : ""}${g.env ? `&env=${g.env}` : ""}${g.refExtra ?? ""}`;
       } else query = `case=scene&scene=${g.scene}&lighting=${lighting}`;
-      const common = `&w=${gw}&h=${gh}&spp=${SPP}&target=${TARGET}&check=${CHECK}&budget=${BUDGET}`;
+      const common = `&w=${gw}&h=${gh}&spp=${SPP}&target=${TARGET}&check=${CHECK}&budget=${g.budget ?? BUDGET}&batches=${g.maxBatches ?? BATCHES}${REF_QUERY}`;
       const entry = {};
       for (const [kind, bounces] of g.singleOnly ? [["single", 1]] : [["full", MAX_BOUNCES], ["single", 1]]) {
         process.stdout.write(`  reference ${lighting} ${kind === "full" ? `(multiple scattering, ≤ ${MAX_BOUNCES} bounces)` : "(single scattering)"} … `);
@@ -663,7 +705,7 @@ try {
         continue;
       }
       const v = r.vsFull ?? r.vsSingle;
-      console.log(`  ${r.label.padEnd(56)}${r.shadowGridResolution ? ` [grid ${r.shadowGridResolution}]` : ""} vs ${r.vsFull ? "MS" : "SS"}: bias ${pct(v.lumBias)}  median ${pct(v.medianRelLum)}  SSIM ${f(v.ssimRect, 3)}  sil. err ${pct(v.silhouette.relError)} | vs SS: bias ${pct(r.vsSingle.lumBias)}  sil. err ${pct(r.vsSingle.silhouette.relError)}${g.spectral ? ` | rgb bias ${(r.vsFull ?? r.vsSingle).rgbBias.map((x) => pct(x)).join(" / ")}` : ""}`);
+      console.log(`  ${r.label.padEnd(56)}${r.shadowGridResolution ? ` [grid ${r.shadowGridResolution}]` : ""} vs ${r.vsFull ? "MS" : "SS"}: bias ${pct(v.lumBias)}  median ${pct(v.medianRelLum)}  SSIM ${f(v.ssimRect, 3)}  FLIP ${f(v.flipRect, 3)}  sil. err ${pct(v.silhouette.relError)} | vs SS: bias ${pct(r.vsSingle.lumBias)}  sil. err ${pct(r.vsSingle.silhouette.relError)}${g.spectral ? ` | rgb bias ${(r.vsFull ?? r.vsSingle).rgbBias.map((x) => pct(x)).join(" / ")}` : ""}`);
     }
   }
 } finally {
@@ -677,30 +719,30 @@ function markdown(g) {
     .map(([l, r]) => `${l} mapping: ${r.full ? `multiple scattering ${r.full.batches} × ${SPP} spp (noise ${pct(r.noise.full, 2)}${r.full.converged ? "" : `, stopped by ${r.full.stop}`}), ` : ""}single ${r.single.batches} × ${SPP} spp (noise ${pct(r.noise.single, 2)})`)
     .join("; ");
   md.push(`## ${g.key}: ${g.title}`, "", `\`${g.scenario}\`, reference ${g.size[0]}×${g.size[1]} (frames ${g.scale}× down): ${refLine}.`, "");
-  md.push("| Image | vs MS: lum. bias | median rel. err | SSIM (rect) | PSNR dB | silhouette err | vs SS: lum. bias | median rel. err | silhouette err |" + (g.rows.some((r) => r.vsSingle?.overlap) ? " overlap bias (MS / SS) |" : ""), "|---|---|---|---|---|---|---|---|---|" + (g.rows.some((r) => r.vsSingle?.overlap) ? "---|" : ""));
+  md.push("| Image | vs MS: lum. bias | median rel. err | SSIM (rect) | FLIP (rect) | PSNR dB | silhouette err | vs SS: lum. bias | median rel. err | FLIP (rect) | silhouette err |" + (g.rows.some((r) => r.vsSingle?.overlap) ? " overlap bias (MS / SS) |" : ""), "|---|---|---|---|---|---|---|---|---|---|---|" + (g.rows.some((r) => r.vsSingle?.overlap) ? "---|" : ""));
   for (const r of g.rows) {
     if (!r.vsSingle) {
-      md.push(`| ${r.label} | — | — | — | — | — | — | — | — |`);
+      md.push(`| ${r.label} | — | — | — | — | — | — | — | — | — | — |`);
       continue;
     }
     const a = r.vsFull;
     const s = r.vsSingle;
     const ovl = s.overlap ? ` ${a?.overlap ? pct(a.overlap.lumBias) : "—"} / ${pct(s.overlap.lumBias)} |` : "";
-    md.push(`| ${r.label}${r.shadowGridResolution ? ` (grid ${r.shadowGridResolution})` : ""} | ${a ? pct(a.lumBias) : "—"} | ${a ? pct(a.medianRelLum) : "—"} | ${a ? f(a.ssimRect, 3) : "—"} | ${a ? f(a.psnr) : "—"} | ${a ? pct(a.silhouette.relError) : "—"} | ${pct(s.lumBias)} | ${pct(s.medianRelLum)} | ${pct(s.silhouette.relError)} |${ovl}`);
+    md.push(`| ${r.label}${r.shadowGridResolution ? ` (grid ${r.shadowGridResolution})` : ""} | ${a ? pct(a.lumBias) : "—"} | ${a ? pct(a.medianRelLum) : "—"} | ${a ? f(a.ssimRect, 3) : "—"} | ${a ? f(a.flipRect, 3) : "—"} | ${a ? f(a.psnr) : "—"} | ${a ? pct(a.silhouette.relError) : "—"} | ${pct(s.lumBias)} | ${pct(s.medianRelLum)} | ${f(s.flipRect, 3)} | ${pct(s.silhouette.relError)} |${ovl}`);
   }
   md.push("");
   return md;
 }
 
 const header = [
-  "# K6.R / K6.R1 reference report",
+  "# K6.R / K6.R1 / K6.R2 reference report",
   "",
   `${report.at}, Chrome ${report.browser}${SWIFT ? " (SwiftShader: script debugging only, not a result)" : ""}. Report only: nothing gates on these numbers; no timings.`,
   "Reference: brute-force volumetric path tracing (core/reference) at level 0, box-filtered pixels, per-cell majorants; stopped at",
   `a mean relative standard error of Y of ${pct(TARGET)} over the volume pixels (cap ${BUDGET} s). Frames at ${SCALE}× the size (his 1280 × 720 at`,
   "160 × 90), box-downsampled in linear light; his captures likewise. All composited with his sRGB blend over 0x598eff.",
   "Columns: luminance bias Σ Y / Σ Y_ref − 1 over the volume pixels (the energy error), median relative luminance error",
-  "per pixel (floor ≈ the reference noise), SSIM of the volume rectangle, PSNR of the whole frame, the silhouette band's",
+  `per pixel (floor ≈ the reference noise), SSIM and LDR-FLIP (K6.R2; lower is better, ${PPD_1280.toFixed(2)} ppd at 1280 px across) of the volume rectangle, PSNR of the whole frame, the silhouette band's`,
   "error Σ|A − R| / Σ|R − background| (V80), and vs single scattering the same (rows marked ms off compare there).",
   "",
 ];

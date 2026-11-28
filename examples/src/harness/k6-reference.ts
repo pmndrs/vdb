@@ -25,6 +25,9 @@
  *   channel's extinction and phase g), to convergence each, and publishes each channel's transmittance
  *   (`transmittanceRgb`) beside the green one in `mean`.
  *
+ * K6.R2: `?envSampling=phase|mis` (default 'mis': NEE of the equirect map with MIS) in every mode; the features twin's
+ * `&variant=env` lights the volumes by a rotated equirect map with a small sun only, through the two phase tables.
+ *
  * Results: `window.__VDB_K6_REFERENCE__` (e2e/k6-reference.spec.ts).
  */
 import { VDBGridPool, vdbDenseSource } from "@pmndrs/vdb";
@@ -141,6 +144,8 @@ const MODE = params.get("case") ?? "analytic";
 const MUTATE = params.get("mutate");
 /** Issue #2: `?density=stochastic` compiles the kernel with the stochastic density (one voxel per lookup); the CPU twin follows. */
 const DENSITY = params.get("density") === "stochastic" ? "stochastic" : "trilinear";
+/** K6.R2: `?envSampling=phase` gathers the equirect map by escapes only (the K6.R1 estimator); default 'mis'. */
+const ENV_SAMPLING: "phase" | "mis" = params.get("envSampling") === "phase" ? "phase" : "mis";
 const K = 4.5;
 
 const root = document.getElementById("demo-root")!;
@@ -413,6 +418,29 @@ async function analytic(device: GPUDevice): Promise<void> {
       },
     );
   }
+  {
+    // K6.R2: the white furnace under a constant equirect map (rotated): the map's NEE and the escapes share it by their
+    // MIS weights, which must sum to 1 (the 'mis-weight' mutation counts it twice). `?envSampling=` applies.
+    const le: VDBRefVec3 = [0.5, 0.4, 0.3];
+    const data = new Float32Array(16 * 8 * 4);
+    for (let i = 0; i < 16 * 8; i++) data.set([...le, 1], i * 4);
+    const t = 0.7;
+    const hm = { localToWorld: BALL, sphere: true, sigma: 1.6 };
+    await run(
+      "white furnace (map)",
+      {
+        camera: orthoCamera(),
+        volumes: [{ localToWorld: BALL, sigma: 1.6, majorant: 1.25, albedo: [1, 1, 1], phase: { g: 0.5 }, shape: "sphere" }],
+        environment: { equirect: { width: 16, height: 8, data, rotation: [Math.cos(t), 0, Math.sin(t), 0, 1, 0, -Math.sin(t), 0, Math.cos(t)] } },
+      },
+      { ...base, maxBounces: 4096, environmentSampling: ENV_SAMPLING },
+      (px, py) => {
+        const r = orthoRay(px, py);
+        const tr = vdbRefBeerLambert(hm, r.o, r.d);
+        return [le[0] * (1 - tr), le[1] * (1 - tr), le[2] * (1 - tr), tr];
+      },
+    );
+  }
   ref.dispose();
   source.dispose();
 }
@@ -548,7 +576,7 @@ async function twinSparse(device: GPUDevice): Promise<void> {
     ],
     environment: { equirect: { ...environment, rotation: [0, 0, 1, 0, 1, 0, -1, 0, 0] } },
   };
-  const settings: Settings = { spp: Number(params.get("spp") ?? 2), maxBounces: Number(params.get("maxBounces") ?? 24), seed: 23, rrStart: 2, pixelFilter: "box" };
+  const settings: Settings = { spp: Number(params.get("spp") ?? 2), maxBounces: Number(params.get("maxBounces") ?? 24), seed: 23, rrStart: 2, pixelFilter: "box", environmentSampling: ENV_SAMPLING };
   const batches = Number(params.get("batches") ?? 8);
   const job: GpuJob = { source, sparse: source, width: W, height: H };
   const ref = await makeRenderer(device, job, patchOf(MUTATE));
@@ -646,7 +674,25 @@ async function twinFeatures(device: GPUDevice): Promise<void> {
     scene.environment = { hemispheres: [{ sky: [0.3, 0.6, 2.4], ground: [2.4, 0.5, 0.1], up: toCamera as VDBRefVec3 }] };
     scene.volumes[0]!.phase = { g: 0, table: mixed };
   }
-  const settings: Settings = { spp: Number(params.get("spp") ?? 2), maxBounces: Number(params.get("maxBounces") ?? 24), seed: 31, rrStart: 2, pixelFilter: "box" };
+  // K6.R2 `&variant=env`: no lights, a rotated 32 × 16 equirect sky with a 1-texel sun high in the sky (~2000× the sky, ~60 % of the light) only; the two
+  // volumes keep their tables (Mie RGB's forward peak, the 3-lobe table's per-channel lobes): the map's NEE, its MIS
+  // weights against the table densities and the escape's complementary weight decide the image.
+  const envVariant = params.get("variant") === "env";
+  if (envVariant) {
+    const EW = 32;
+    const EH = 16;
+    const data = new Float32Array(EW * EH * 4);
+    for (let y = 0; y < EH; y++) for (let x = 0; x < EW; x++) {
+      const k = (y * EW + x) * 4;
+      const sky = Math.max(0, 1 - y / EH);
+      data.set([0.05 + 0.2 * sky, 0.08 + 0.3 * sky, 0.12 + 0.6 * sky, 1], k);
+      if (x === 21 && y === 1) data.set([600, 540, 420, 1], k);
+    }
+    scene.lights = [];
+    const t = 0.7;
+    scene.environment = { equirect: { width: EW, height: EH, data, intensity: 0.9, rotation: [Math.cos(t), 0, Math.sin(t), 0, 1, 0, -Math.sin(t), 0, Math.cos(t)] } };
+  }
+  const settings: Settings = { spp: Number(params.get("spp") ?? 2), maxBounces: Number(params.get("maxBounces") ?? 24), seed: 31, rrStart: 2, pixelFilter: "box", environmentSampling: ENV_SAMPLING };
   const batches = Number(params.get("batches") ?? 8);
   const job: GpuJob = { source, sparse: source, width: W, height: H };
   const ref = await makeRenderer(device, job, patchOf(MUTATE));
@@ -655,7 +701,7 @@ async function twinFeatures(device: GPUDevice): Promise<void> {
   const media: VDBReferenceMediumCpu[] = [vdbReferenceSparseMediumCpu(cpuOf(false)), vdbReferenceSparseMediumCpu(cpuOf(true))];
   const cpu = vdbReferenceRenderCpu(scene, media, { ...settings, width: W, height: H }, { batches, densityFilter: DENSITY });
   const stats = vdbReferenceMajorantGridStats(majorants);
-  const r = checkTwin(`features${phaseVariant ? " (phase variant)" : ""} (majorant grid ${majorants.dims.join("x")}, ${(stats.empty * 100).toFixed(0)} % empty; Mie RGB + 3-lobe table; blackbody; point falloff + spot; SH probe)`, gpu, cpu, settings.spp!);
+  const r = checkTwin(`features${phaseVariant ? " (phase variant)" : envVariant ? ` (env variant, ${ENV_SAMPLING})` : ""} (majorant grid ${majorants.dims.join("x")}, ${(stats.empty * 100).toFixed(0)} % empty; Mie RGB + 3-lobe table; blackbody; point falloff + spot; SH probe)`, gpu, cpu, settings.spp!);
   result.twins.push(r);
   log(`${r.name}: ${JSON.stringify(r)}`, r.passes ? "ok" : "fail");
   ref.dispose();
@@ -774,7 +820,7 @@ function overlapMask(scene: VDBReferenceScene, media: VDBReferenceMediumCpu[], W
  */
 async function publishReference(device: GPUDevice, job: GpuJob, scene: VDBReferenceScene, extra: Record<string, unknown>, mask?: Uint8Array, channels?: VDBReferenceScene[]): Promise<void> {
   // Box filter: the report compares with the frame box-downsampled to this size (pixel areas, not centres).
-  const settings: Settings = { spp: Number(params.get("spp") ?? 1), maxBounces: Number(params.get("maxBounces") ?? 512), seed: Number(params.get("seed") ?? 1), rrStart: 4, pixelFilter: params.get("filter") === "center" ? "center" : "box" };
+  const settings: Settings = { spp: Number(params.get("spp") ?? 1), maxBounces: Number(params.get("maxBounces") ?? 512), seed: Number(params.get("seed") ?? 1), rrStart: 4, pixelFilter: params.get("filter") === "center" ? "center" : "box", environmentSampling: ENV_SAMPLING };
   const runs: Awaited<ReturnType<typeof accumulate>>[] = [];
   for (const s of channels ?? [scene]) {
     const ref = await makeRenderer(device, job);

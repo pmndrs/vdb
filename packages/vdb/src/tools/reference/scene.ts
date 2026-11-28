@@ -214,6 +214,13 @@ export interface VDBReferenceSettings {
   spp?: number;
   /** `'center'` (default): every sample through the pixel centre (as the froxel renderer's lookups); `'box'`: uniform in the pixel. */
   pixelFilter?: "center" | "box";
+  /**
+   * K6.R2: how the equirect map is gathered. 'mis' (default): next-event estimation of the map at every collision
+   * (importance-sampled by luminance × solid angle, `vdbReferenceEnvironmentSampler`) combined with the phase-sampled
+   * escape by the power heuristic; 'phase': escapes only (K6.R / K6.R1; a small sun is found by chance). Uniform,
+   * hemisphere and probe light are gathered by escapes in both.
+   */
+  environmentSampling?: "phase" | "mis";
 }
 
 /** The whole reference scene. */
@@ -252,6 +259,7 @@ export function vdbReferenceSettings(s: VDBReferenceSettings): Required<VDBRefer
     seed: (s.seed ?? 1) >>> 0,
     spp: Math.max(1, Math.floor(s.spp ?? 1)),
     pixelFilter: s.pixelFilter ?? "center",
+    environmentSampling: s.environmentSampling ?? "mis",
   };
 }
 

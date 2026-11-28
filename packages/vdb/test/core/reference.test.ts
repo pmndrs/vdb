@@ -242,7 +242,7 @@ describe("K6.10b reference renderer setScene", () => {
   function fakeDevice() {
     const textures: { label: string; destroyed: boolean }[] = [];
     const device = {
-      limits: { maxTextureDimension3D: 2048 },
+      limits: { maxTextureDimension3D: 2048, maxTextureDimension2D: 8192 },
       queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
       createBuffer: () => ({ destroy() {} }),
       createTexture(d: GPUTextureDescriptor) {
@@ -272,22 +272,22 @@ describe("K6.10b reference renderer setScene", () => {
     camera: { cameraToWorld: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 9, 1], projectionInverse: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
     volumes: [],
     lights: [],
-    environment: { uniform: [0.1, 0.2, 0.3], equirect: { width: 2, height: 1, data: new Float32Array(8) } },
+    environment: { uniform: [0.1, 0.2, 0.3], equirect: { width: 2, height: 1, data: new Float32Array([1, 1, 1, 0, 0, 0, 0, 0]) } },
   } as never;
 
   it("retires the textures it replaces to a later task (fail-before: destroyed at once); dispose destroys the rest once", async () => {
     const { device, textures } = fakeDevice();
     const ref = await vdbCreateReferenceRenderer(device, { source: stubSource, width: 4, height: 3 });
     const first = textures.filter((t) => /environment|majorants/.test(t.label));
-    // the environment, the tables (same label) and the majorants
-    expect(first).toHaveLength(3);
+    // the environment, the tables (same label), the majorants and (K6.R2) the environment's sampling table
+    expect(first).toHaveLength(4);
     ref.setScene(scene, { spp: 1 });
     // a render recorded before setScene in the host's encoder may still name them until the host submits
-    expect(first.map((t) => t.destroyed)).toEqual([false, false, false]);
+    expect(first.map((t) => t.destroyed)).toEqual([false, false, false, false]);
     await new Promise((r) => setTimeout(r, 0));
-    expect(first.map((t) => t.destroyed)).toEqual([true, true, true]);
+    expect(first.map((t) => t.destroyed)).toEqual([true, true, true, true]);
     const second = textures.filter((t) => /environment|majorants/.test(t.label) && !first.includes(t));
-    expect(second).toHaveLength(3);
+    expect(second).toHaveLength(4);
     ref.setScene(scene, { spp: 1 });
     // pending retired textures and the live ones: all destroyed by dispose, none twice (the fake throws)
     ref.dispose();

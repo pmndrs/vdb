@@ -76,7 +76,7 @@ export function vdbRefPhaseTableEval(t: VDBReferencePhaseTable, cosTheta: number
  * u uniform in it. `weight` per channel = phase / sampling density (1 for a table whose channels are equal, up to the
  * piecewise-constant density's error): the estimate stays unbiased per channel.
  */
-export function vdbRefPhaseTableSample(t: VDBReferencePhaseTable, xi: number): { cosTheta: number; weight: VDBRefVec3; pdfU: number } {
+export function vdbRefPhaseTableSample(t: VDBReferencePhaseTable, xi: number): { cosTheta: number; weight: VDBRefVec3; pdfU: number; pdf: number } {
   let lo = 0;
   let hi = t.size - 1;
   while (hi - lo > 1) {
@@ -92,7 +92,24 @@ export function vdbRefPhaseTableSample(t: VDBReferencePhaseTable, xi: number): {
   const theta = Math.PI * u * u;
   const s = (Math.PI * u * Math.sin(theta)) / pdfU;
   const v = tableAt(t, u);
-  return { cosTheta: Math.cos(theta), weight: [v[0] * s, v[1] * s, v[2] * s], pdfU };
+  return { cosTheta: Math.cos(theta), weight: [v[0] * s, v[1] * s, v[2] * s], pdfU, pdf: tablePdf(pdfU, u, Math.sin(theta)) };
+}
+
+/** Density per steradian of a table sample: pdfU / (4π² u sin θ) (dω = 4π² u sin θ du), finite at u → 0 (K6.R2). */
+function tablePdf(pdfU: number, u: number, sinTheta: number): number {
+  return pdfU / Math.max(4 * Math.PI * Math.PI * u * sinTheta, 1e-30);
+}
+
+/**
+ * K6.R2: the density per steradian with which {@link vdbRefPhaseTableSample} picks cos θ (the channel mean's
+ * piecewise-constant marginal in u; the MIS weight of a phase-sampled direction).
+ */
+export function vdbRefPhaseTablePdf(t: VDBReferencePhaseTable, cosTheta: number): number {
+  const c = Math.min(Math.max(cosTheta, -1), 1);
+  const u = Math.sqrt(Math.acos(c) / Math.PI);
+  const j = Math.min(Math.trunc(u * (t.size - 1)), t.size - 2);
+  const pdfU = (t.cdf[j + 1]! - t.cdf[j]!) * (t.size - 1);
+  return tablePdf(pdfU, u, Math.sqrt(Math.max(0, 1 - c * c)));
 }
 
 // ── blackbody emission colour ────────────────────────────────────────────────────────────────────────
