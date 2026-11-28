@@ -189,6 +189,10 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   unchanged), binding the probe `grid` buffer through a storage stand-in; `VDBFrameEmissionProbes.grid` gains `STORAGE`
   usage. The light's `castShadow` is always `true` (it casts no shadow): three r187 rebuilds the receivers of a
   `castShadow` light when its node changes, which the light needs when the core makes a new probe stack.
+- Internal, no API change (K6.R2): the K6.R reference renderer (`core/internal`) samples an equirect environment map by
+  next-event estimation combined with the phase-sampled escape (multiple importance sampling; setting
+  `environmentSampling`, default `'mis'`): his sky-midday reference converges ~600–2000× faster per sample. The
+  reference report (repo script) adds LDR-FLIP, ported from NVIDIA's reference and checked against their published test.
 
 ### Fixed
 
