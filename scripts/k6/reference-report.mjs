@@ -709,6 +709,15 @@ function compare(a, ref) {
 async function startServer() {
   if (BASE) return null;
   BASE = `http://127.0.0.1:${PORT}`;
+  // K7.4c: a server already on the port (another worktree's Vite) would answer the readiness fetch while ours fails on
+  // --strictPort, and every page would come from that tree: refuse instead
+  let taken = false;
+  try {
+    taken = (await fetch(BASE)).ok;
+  } catch {
+    // free
+  }
+  if (taken) throw new Error(`port ${PORT} already serves a page (another Vite?): pick a free --port, or --base=${BASE} if it is this tree's server`);
   const child = spawn("pnpm", ["--filter", "@webvdb/examples", "dev", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {

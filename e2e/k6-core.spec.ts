@@ -266,6 +266,7 @@ const K63_PROBES: { name: string; query: string; keys: K63Key[]; mutations: Reco
   { name: "frame, exit 'hg', henyey-greenstein (K7.4c)", query: "?probe=frame&msExit=hg&phase=henyey-greenstein", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
   { name: "frame, exit 'hg', 'neural' (K7.4c)", query: "?probe=frame&msExit=hg&ms=neural", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats" } },
   { name: "frame spectral, exit 'hg', 'two-sided', henyey-greenstein (K7.4c)", query: "?probe=frame&spectral=1&msExit=hg&phase=henyey-greenstein&ms=two-sided", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
+  { name: "frame spectral, exit 'hg', 'neural' per channel (K7.4a kernels), henyey-greenstein (K7.4c)", query: "?probe=frame&spectral=1&ms=neural&msExit=hg&phase=henyey-greenstein", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
   { name: "gather, exit 'dipole' (K7.4c)", query: "?probe=gather&msExit=dipole", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
   { name: "gather, exit 'hg' (K7.4c)", query: "?probe=gather&msExit=hg", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
   { name: "gather spectral, exit 'hg' (K7.4c)", query: "?probe=gather&spectral=1&msExit=hg", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },

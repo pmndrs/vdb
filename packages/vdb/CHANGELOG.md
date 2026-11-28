@@ -70,6 +70,11 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Added
 
+- Core (K7.4c, internal A/B setting, default off): `msExit: 'isotropic' | 'dipole' | 'hg'` (`VDBFrameInternalSettings`,
+  `core/internal`) weights the scattered part of a scene light (total − direct, every multiple-scattering mode but octaves,
+  both lightings, grey and spectral) by its exit toward the camera: a small-angle estimate of the scattered light's mean
+  cosine along the light, then the K6.Q1c dipole form or the HG convolution. Default `'isotropic'` is his isotropic exit;
+  frames do not move. The reference A/B (K7-4bc handoff) keeps it off by default.
 - `@pmndrs/vdb/tools` (K7.12): `writeNvdb(images, { segments: 'per-grid' })` and `vdbBakeCoarseFirst(source, { segments:
   'per-grid' })` write one `.nvdb` segment per grid, as `io::writeGrids` and `nanovdb_convert` with several inputs do, so
   native NanoVDB v14 `io::readGrid(file, n)` reads every grid (it misreads grid n >= 1 inside a multi-grid segment,

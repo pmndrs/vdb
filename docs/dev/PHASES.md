@@ -217,7 +217,9 @@ byte-identical to native) and K7.H1 (Welford stats, Half sources, native root or
 **Status 2026-11-29 (K7.4):** his v0.30 defaults measured as setting changes against our reference (owner decides K7.4,
 [handoff](../archive/handoffs/K7-4.md)); his releases to v0.32.0 reviewed and the four mjurczyk pins bumped to v0.32.0 / 0.32.0
 (follow-ups K7.15–K7.17); K7.8 (his PR #112) closed as research. He added an MIT LICENSE file (v0.32.0). Open: K7.4 (owner),
-K7.4a–c, K7.12a, K7.13a, K7.14a, K7.14b, K7.15–K7.17. **2026-11-29 (misc-1129):** K7.17 (`.vdb` strings as UTF-8) and
+K7.4a–c, K7.12a, K7.13a, K7.14a, K7.14b, K7.15–K7.17. **2026-11-29 (K7.4b, K7.4c):** K7.4b closed (his 1D diffusion rule: no scattered light at albedo ≤ ~0.5, V228); K7.4c
+built as the internal `msExit` A/B (V229), default unchanged (owner question K7.4c-b); follow-ups K7.4b-a, K7.4c-a
+([handoff](../archive/handoffs/K7-4bc.md)). **2026-11-29 (misc-1129):** K7.17 (`.vdb` strings as UTF-8) and
 K7.14b (the native-parity workflow fetches openvdb.org's explosion / waterfall, own cache) done.
 **Status 2026-11-29 (K7.4a):** spectral 'neural' / 'mlp' run the network per channel (V232): a grey medium renders the
 same with `spectral` on or off (the K7.4 report's 26–66-point spectral cost is gone), his coloured 'dark-smoke' bunny
