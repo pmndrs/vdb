@@ -5,6 +5,8 @@
  * docs/archive/handoffs/PHASE-3.md).
  * Driven by `scripts/k3/time-hardware.mjs` on installed Chrome; SwiftShader works too (slowly).
  *
+ * `?preset=k3.9-his|k3.9-fast` (`k3-presets.ts`, K3.9) fills every parameter below that the query does not set.
+ *
  * Query: `?asset=cloud04|bunny|smoke|wdas` (as k3-sparse: cloud04 and bunny are identical voxels on both
  * sources; smoke and wdas sparse at full resolution, dense a `?denseRes=` (128) bake), `?source=dense|sparse`,
  * `?lod=none|node|pyramid` (sparse), `?hdda=1|0`, `?lighting=volume|frame`, `?w=&h=` (1920x1080),
@@ -29,6 +31,7 @@ import { VDBFrameRenderer, VDBFrameVolume, VDBGridNode, vdbDenseTextures, vdbSpa
 import { NvdbFile, buildFromVdb, nvdbToWvdb, parseVdb, readWvdb, vdbToWvdb, wvdbDenseToNvdb, wvdbDenseVolume, type WvdbDenseVolume } from "@pmndrs/vdb/tools";
 import cloudWvdbUrl from "../../../packages/vdb/test/tools/fixtures/wvdb/cloud_04_variant_0000.wvdb?url";
 import { installPassTimer } from "./k3-pass-timer.js";
+import { withPreset } from "./k3-presets.js";
 
 type Vec3 = [number, number, number];
 
@@ -91,7 +94,7 @@ declare global {
   }
 }
 
-const params = new URLSearchParams(location.search);
+const params = withPreset(new URLSearchParams(location.search));
 const ASSET = params.get("asset") ?? "cloud04";
 const SOURCE = (params.get("source") ?? "sparse") as "dense" | "sparse";
 const LOD_OF: Record<string, VDBSparseLod> = { none: "none", node: "node-average", pyramid: "coarse-pyramid" };
@@ -269,7 +272,7 @@ async function main(): Promise<void> {
   }
   result.gpuBytes = gpuBytes;
   result.lodLevels = source.lodLevels;
-  result.config = { asset: ASSET, source: SOURCE, lod: SOURCE === "sparse" ? LOD : "dense mips", hdda: HDDA, ...(SOURCE === "sparse" ? { fastTrilinear: (source as { fastTrilinear?: boolean }).fastTrilinear, cacheAccessor: (source as { cacheAccessor?: boolean }).cacheAccessor } : {}), lighting: LIGHTING, width: W, height: H, froxels: FROXELS, subSteps: SUBSTEPS, shadowSteps: SHADOW_STEPS, frames: FRAMES, warmup: WARMUP, dist: DIST, settings: { ...frameRenderer.settings } };
+  result.config = { preset: params.get("preset"), asset: ASSET, source: SOURCE, lod: SOURCE === "sparse" ? LOD : "dense mips", hdda: HDDA, ...(SOURCE === "sparse" ? { fastTrilinear: (source as { fastTrilinear?: boolean }).fastTrilinear, cacheAccessor: (source as { cacheAccessor?: boolean }).cacheAccessor } : {}), lighting: LIGHTING, width: W, height: H, froxels: FROXELS, subSteps: SUBSTEPS, shadowSteps: SHADOW_STEPS, frames: FRAMES, warmup: WARMUP, dist: DIST, settings: { ...frameRenderer.settings } };
 
   const b = asset.bbox ?? (source as { bbox?: [Vec3, Vec3] }).bbox;
   if (!b) throw new Error("no volume box");

@@ -11,6 +11,12 @@ Research notes for `@pmndrs/vdb`. Track items R1–R10 are defined in [PHASES.md
 | [docs/archive/spikes/PICOVDB.md](../../archive/spikes/PICOVDB.md) | PicoVDB: not adopted now (D16). Its fog f32 is 2.2× our Fp8, and it has two read bugs on fog grids |
 | mjurczyk/openvdb comparison (doc: https://claude.ai/artifact/FV7TNDJVmhuLxynaPf8X9o) | `.wvdb` is small because of resampling. At equal resolution our FpN is smaller (474 vs 790 KiB on smoke); at full resolution ours is 643 KiB at ~1% error against his ~17%. Basis for D14, D17 and D18. Read against his v0.25.0; he shipped 0.26.0 on 2026-11-18 |
 
+## Records
+
+| Record | What it holds |
+|---|---|
+| [k3-9-ab.json](./k3-9-ab.json) | K3.9 (non-timing): the WDAS quarter cloud on the sparse source at the named presets `k3.9-his` and `k3.9-fast` (`examples/src/harness/k3-presets.ts`), 1080p, both lighting modes. Image metrics only (PSNR, max diff, share of pixels > 4/255, inside the volume rect and full frame) of each preset against a reference-quality render, fast against his, and sparse against his dense bake. SwiftShader on macOS arm64. Reproduce, and add timing on a quiet machine: `node scripts/k3/k3-9-ab.mjs` (`--channel=chrome --time --quiet`) |
+
 ## Open
 
 | ID | Question | Note |
