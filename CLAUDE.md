@@ -867,3 +867,18 @@ From v1; details in docs/archive/handoffs/.
   the spec skips without the WDAS fixture (CI). Frame `subSteps` is only a cap (two steps per voxel, at most `subSteps`:
   16 vs 8 changed nothing on WDAS); 'frame' lighting ignores a volume's `shadowSteps`. A WDAS 1080p reference render
   takes ~35 min on SwiftShader.
+- K6.R2: the reference's equirect NEE (`environmentSampling: 'mis'`, the default) must use the SAMPLED texel's radiance
+  and density, not a re-lookup of the sampled direction: WGSL `sin`/`cos` (2^-11) move a sampled direction up to a third of
+  a 4096-wide texel, and a re-lookup then loses a sun's edge (energy biased low). The kernel turns the column edge with a
+  Taylor polynomial for the same reason; any new direction sampling in the reference needs the same care.
+- K6.R2: an MIS weight mutation ('mis-weight': the escape gathers the map with weight 1) is invisible in a sun-lit twin
+  (escapes rarely reach a small sun, where NEE carries the weight); the furnace under a constant map catches it
+  (`k6-reference ?case=analytic`, "white furnace (map)"). A density mutation ('env-pdf') cancels in luminance-weighted
+  sums over a symmetric map: check per-texel sampling frequency × Ω against the density, or put the light near a pole.
+- K6.R2: LDR-FLIP (`scripts/k6/flip.mjs`) returns NaN below ~2 ppd (the derivative filters' tap weights are all 0, as in
+  FLIP.h): the report's 32 × 18 SwiftShader runs print FLIP NaN. The report evaluates it at 67.02 · w / 1280 ppd.
+- K6.R2: `reference-report.mjs` groups carry their own reference caps (`maxBatches`, `budget`: Mie, env, silhouette-full);
+  an explicit `--batches` / `--budget` overrides them (an equal-batch A/B: `--target=0 --batches=4096`). A Mie MS
+  reference at 3 % takes ~2 h even at 8 spp per dispatch: keep it with `--reuse`, and run the other groups in parallel
+  with `--out=<another dir>` (merge by copying the `reference-*.json` and a `--reuse` pass). The page wait follows the cap
+  (3 × budget + 1 h); before K6.R2 a fixed 1 h wait killed long references.

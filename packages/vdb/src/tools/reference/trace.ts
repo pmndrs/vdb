@@ -11,6 +11,12 @@
  *    lobe, cos θ, φ; a tabulated phase (K6.R1) samples cos θ by inverse CDF and weights β per channel). A path that
  *    leaves the media after ≥ 1 collision gathers the environment; a collision past `maxBounces` ends the path
  *    (K6.R1: so `maxBounces` 1 is single scattering of the lights AND the environment).
+ *    K6.R2 (`environmentSampling: 'mis'`, the default, with an equirect map that has light): after the lights, NEE of
+ *    the map: 4 draws (row, column, azimuth and sin latitude in the texel; `vdbRefEnvSample`), the sampled texel's
+ *    radiance × phase × the power-heuristic weight against the phase density / the map density, then (if that is
+ *    > 0) the ratio-tracked transmittance to infinity. The escape gathers the map × the complementary weight (the
+ *    phase density of the direction it was sampled with vs the map's density there), the rest of the environment
+ *    (uniform, hemispheres, probe) with weight 1.
  *
  * Tracking runs piecewise over the ray's intervals in each volume's box (or inscribed ball): the majorant on a
  * piece is Σ σᵢ · majorantᵢ of the volumes covering it, so empty gaps cost no steps. A volume with a majorant grid
@@ -44,7 +50,8 @@ import {
   type VDBReferenceSettings,
   type VDBReferenceVolume,
 } from "./scene.js";
-import { vdbRefColorTableAt, vdbRefMajorantCell, vdbRefPhaseTableEval, vdbRefPhaseTableSample } from "./tables.js";
+import { vdbRefColorTableAt, vdbRefMajorantCell, vdbRefPhaseTableEval, vdbRefPhaseTablePdf, vdbRefPhaseTableSample } from "./tables.js";
+import { vdbRefEnvPdf, vdbRefEnvSample, vdbRefMisWeight, vdbReferenceEnvironmentSampler } from "./environment.js";
 
 /** What the CPU twin reads from a volume's source at uvw (level 0; the source's own clamping). */
 export interface VDBReferenceMediumCpu {
@@ -66,7 +73,7 @@ export interface VDBReferenceMediumCpu {
  * Deliberate breaks for the fail-before checks (each must fail an analytic test); the GPU kernel has the same
  * names as WGSL patches (`core/reference/wgsl.ts` `VDB_REFERENCE_MUTATIONS`).
  */
-export type VDBReferenceMutation = "ratio-weight" | "delta-accept" | "phase-norm" | "nee-transmittance" | "emission-albedo" | "escape-depth" | "majorant-cell" | "phase-table-weight" | "falloff";
+export type VDBReferenceMutation = "ratio-weight" | "delta-accept" | "phase-norm" | "nee-transmittance" | "emission-albedo" | "escape-depth" | "majorant-cell" | "phase-table-weight" | "falloff" | "env-pdf" | "mis-weight";
 
 /** Options of {@link vdbReferenceRenderCpu}. */
 export interface VDBReferenceCpuOptions {
@@ -216,8 +223,8 @@ export function vdbRefVolumeInterval(worldToLocal: ArrayLike<number>, sphere: bo
   return t0 < t1 ? [t0, t1] : [1, 0];
 }
 
-/** Environment radiance in direction `d` (unit). */
-export function vdbRefEnvironmentRadiance(env: VDBReferenceEnvironment | undefined, d: readonly number[]): VDBRefVec3 {
+/** Environment radiance in direction `d` (unit). K6.R2: the equirect map's part × `mapWeight` (its MIS weight). */
+export function vdbRefEnvironmentRadiance(env: VDBReferenceEnvironment | undefined, d: readonly number[], mapWeight = 1): VDBRefVec3 {
   const out: VDBRefVec3 = [0, 0, 0];
   if (!env) return out;
   if (env.uniform) for (let c = 0; c < 3; c++) out[c] = out[c]! + env.uniform[c]!;
@@ -239,7 +246,7 @@ export function vdbRefEnvironmentRadiance(env: VDBReferenceEnvironment | undefin
     const x = Math.min(Math.max(Math.floor(u * e.width), 0), e.width - 1);
     const y = Math.min(Math.max(Math.floor((1 - v) * e.height), 0), e.height - 1);
     const k = (y * e.width + x) * 4;
-    const s = e.intensity ?? 1;
+    const s = (e.intensity ?? 1) * mapWeight;
     for (let c = 0; c < 3; c++) out[c] = out[c]! + e.data[k + c]! * s;
   }
   return out;
@@ -450,12 +457,19 @@ export function vdbReferenceSampleCpu(
   let d: VDBRefVec3 = ray.d;
   let depth = 0;
   const lights = scene.lights ?? [];
+  // K6.R2: the map's sampler when it is sampled (MIS), and the phase density of the current direction
+  const map = scene.environment?.equirect;
+  const sampler = map && settings.environmentSampling === "mis" ? vdbReferenceEnvironmentSampler(map) : null;
+  const envNee = sampler && sampler.total > 0 ? sampler : null;
+  let phasePdf = 0;
   stats.samples++;
   for (;;) {
     const hit = track(tr, rng, o, d, 1e30, false);
     if (hit.escaped) {
       if (depth > 0 && !(mutate === "escape-depth" && depth > 1)) {
-        const e = vdbRefEnvironmentRadiance(scene.environment, d);
+        // the mutation gathers the map with weight 1 on top of its NEE (counted twice)
+        const w = envNee && mutate !== "mis-weight" ? vdbRefMisWeight(phasePdf, vdbRefEnvPdf(map!, envNee, d, mutate)) : 1;
+        const e = vdbRefEnvironmentRadiance(scene.environment, d, w);
         for (let c = 0; c < 3; c++) L[c] = L[c]! + beta[c]! * e[c]!;
       }
       break;
@@ -488,6 +502,19 @@ export function vdbReferenceSampleCpu(
       const t = mutate === "nee-transmittance" ? 1 : tl;
       for (let c = 0; c < 3; c++) L[c] = L[c]! + beta[c]! * nee.li[c]! * p[c]! * norm * t;
     }
+    if (envNee) {
+      const xi = [rng.next(), rng.next(), rng.next(), rng.next()];
+      const smp = vdbRefEnvSample(map!, envNee, xi, mutate);
+      const cos = dot(d, smp.dir);
+      const p: VDBRefVec3 = v.table ? vdbRefPhaseTableEval(v.table, cos) : ([0, 0, 0].map(() => vdbRefPhase(cos, v.g, v.backG, v.backWeight)) as VDBRefVec3);
+      const pPhase = v.table ? vdbRefPhaseTablePdf(v.table, cos) : p[0];
+      const k = smp.pdf > 0 ? vdbRefMisWeight(smp.pdf, pPhase) / smp.pdf : 0;
+      const li = [smp.radiance[0] * p[0] * k, smp.radiance[1] * p[1] * k, smp.radiance[2] * p[2] * k];
+      if (Math.max(li[0]!, li[1]!, li[2]!) > 0) {
+        const t = track(tr, rng, x, smp.dir, 1e30, true).T;
+        for (let c = 0; c < 3; c++) L[c] = L[c]! + beta[c]! * li[c]! * t;
+      }
+    }
     if (depth >= settings.rrStart) {
       const q = Math.min(Math.max(beta[0], beta[1], beta[2]), 1);
       if (q < 1) {
@@ -502,11 +529,14 @@ export function vdbReferenceSampleCpu(
     if (v.table) {
       const s = vdbRefPhaseTableSample(v.table, u1);
       cosTheta = s.cosTheta;
+      phasePdf = s.pdf;
       // The mutation weights every channel with the green one (the mono-table path on an RGB table).
       for (let c = 0; c < 3; c++) beta[c] = beta[c]! * s.weight[mutate === "phase-table-weight" ? 1 : c]!;
     } else {
       const g = v.backWeight > 0 && lobe < v.backWeight ? v.backG : v.g;
       cosTheta = vdbRefSampleHgCos(g, u1);
+      // the lobe mixture is sampled exactly: its density is the phase itself
+      phasePdf = vdbRefPhase(cosTheta, v.g, v.backG, v.backWeight);
     }
     d = normalize(vdbRefDirectionAround(d, cosTheta, u2));
     o = x;

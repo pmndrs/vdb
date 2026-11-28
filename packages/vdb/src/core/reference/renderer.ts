@@ -27,6 +27,7 @@ import {
   VDB_REFERENCE_MAX_VOLUMES,
   VDB_REFERENCE_RATIO_RR,
   vdbRefInvert4,
+  vdbReferenceEnvironmentSampler,
   vdbReferenceSettings,
   type VDBReferenceAccum,
   type VDBReferenceColorTable,
@@ -38,6 +39,7 @@ import {
 import {
   VDB_REF_BATCH_STRIDE,
   VDB_REF_FLAG_BOX_FILTER,
+  VDB_REF_FLAG_ENV_MIS,
   VDB_REF_FLAG_EQUIRECT,
   VDB_REF_FLAG_ORTHOGRAPHIC,
   VDB_REF_FLAG_SH,
@@ -173,6 +175,12 @@ export function vdbReferenceTableLayout(scene: VDBReferenceScene): VDBReferenceT
   return { phaseRows, colorRows, gridOffsets, tables: { width, height, data: tables }, majorants: { width: gw, height: gh, depth: d, data: majorants } };
 }
 
+/** K6.R2: whether the kernel samples the scene's equirect map (MIS): the setting, a map, and light in it. */
+export function vdbReferenceEnvironmentMis(scene: VDBReferenceScene, settings: Pick<Required<VDBReferenceSettings>, "environmentSampling">): boolean {
+  const eq = scene.environment?.equirect;
+  return !!eq && settings.environmentSampling === "mis" && vdbReferenceEnvironmentSampler(eq).total > 0;
+}
+
 /** Pack `VdbRefUniforms` (layout in `wgsl.ts`). Exported for tests. */
 export function vdbReferencePackUniforms(scene: VDBReferenceScene, settingsIn: VDBReferenceSettings, layout: VDBReferenceTableLayout = vdbReferenceTableLayout(scene)): ArrayBuffer {
   const s = vdbReferenceSettings(settingsIn);
@@ -202,7 +210,8 @@ export function vdbReferencePackUniforms(scene: VDBReferenceScene, settingsIn: V
   const eq = env.equirect;
   const sh = env.sh;
   if (sh && sh.length !== 27) throw new VDBError("VDB_BAD_OPTION", `reference renderer: the environment's sh needs 27 numbers, got ${sh.length}`);
-  U(OFF.flags, (s.pixelFilter === "box" ? VDB_REF_FLAG_BOX_FILTER : 0) | (scene.camera.orthographic ? VDB_REF_FLAG_ORTHOGRAPHIC : 0) | (eq ? VDB_REF_FLAG_EQUIRECT : 0) | (sh ? VDB_REF_FLAG_SH : 0));
+  const mis = vdbReferenceEnvironmentMis(scene, s);
+  U(OFF.flags, (s.pixelFilter === "box" ? VDB_REF_FLAG_BOX_FILTER : 0) | (scene.camera.orthographic ? VDB_REF_FLAG_ORTHOGRAPHIC : 0) | (eq ? VDB_REF_FLAG_EQUIRECT : 0) | (sh ? VDB_REF_FLAG_SH : 0) | (mis ? VDB_REF_FLAG_ENV_MIS : 0));
   if (sh) for (let i = 0; i < 9; i++) F(OFF.sh + i * 16, [sh[i * 3]!, sh[i * 3 + 1]!, sh[i * 3 + 2]!, 0]);
   U(OFF.envSize, eq?.width ?? 1);
   U(OFF.envSize + 4, eq?.height ?? 1);
@@ -308,6 +317,8 @@ class ReferenceRenderer implements VDBReferenceRenderer {
   #env: GPUTexture;
   #tables: GPUTexture;
   #majorants: GPUTexture;
+  /** K6.R2: the equirect map's sampling table (r32float). */
+  #envCdf: GPUTexture;
   #group0: GPUBindGroup;
   #group1: GPUBindGroup[] = [];
   #group2: GPUBindGroup | null = null;
@@ -337,6 +348,7 @@ class ReferenceRenderer implements VDBReferenceRenderer {
     this.#env = this.#makeEnv(1, 1, new Float32Array(4));
     this.#tables = this.#makeEnv(2, 1, new Float32Array(8));
     this.#majorants = this.#makeMajorants(1, 1, 1, new Float32Array(1));
+    this.#envCdf = this.#makeR32(2, 6, new Float32Array(12));
     this.#group0 = device.createBindGroup({
       label: `${this.#label} group 0`,
       layout: layouts[0]!,
@@ -351,6 +363,12 @@ class ReferenceRenderer implements VDBReferenceRenderer {
   #makeEnv(w: number, h: number, data: Float32Array): GPUTexture {
     const t = this.device.createTexture({ label: `${this.#label} environment`, size: [w, h], format: "rgba32float", usage: TEX_BINDING | TEX_COPY_DST });
     this.device.queue.writeTexture({ texture: t }, data as Float32Array<ArrayBuffer>, { bytesPerRow: w * 16, rowsPerImage: h }, [w, h]);
+    return t;
+  }
+
+  #makeR32(w: number, h: number, data: Float32Array): GPUTexture {
+    const t = this.device.createTexture({ label: `${this.#label} environment sampling`, size: [w, h], format: "r32float", usage: TEX_BINDING | TEX_COPY_DST });
+    this.device.queue.writeTexture({ texture: t }, data as Float32Array<ArrayBuffer>, { bytesPerRow: w * 4, rowsPerImage: h }, [w, h]);
     return t;
   }
 
@@ -376,6 +394,7 @@ class ReferenceRenderer implements VDBReferenceRenderer {
           { binding: 4, resource: view(this.#env) },
           { binding: 5, resource: view(this.#tables) },
           { binding: 6, resource: view(this.#majorants) },
+          { binding: 7, resource: view(this.#envCdf) },
         ],
       }),
     );
@@ -396,6 +415,13 @@ class ReferenceRenderer implements VDBReferenceRenderer {
       if (eq.data.length !== eq.width * eq.height * 4) throw new VDBError("VDB_BAD_OPTION", `reference renderer: the equirect map has ${eq.data.length} floats, expected ${eq.width}x${eq.height}x4`);
       this.#retire.retireAfterTask(this.#env);
       this.#env = this.#makeEnv(eq.width, eq.height, eq.data);
+      if (vdbReferenceEnvironmentMis(scene, this.#settings)) {
+        const smp = vdbReferenceEnvironmentSampler(eq);
+        const max2d = this.device.limits.maxTextureDimension2D;
+        if (smp.tableWidth > max2d || smp.tableHeight > max2d) throw new VDBError("VDB_BAD_OPTION", `reference renderer: the environment sampling table ${smp.tableWidth}x${smp.tableHeight} exceeds maxTextureDimension2D ${max2d} (use environmentSampling 'phase' or a smaller map)`);
+        this.#retire.retireAfterTask(this.#envCdf);
+        this.#envCdf = this.#makeR32(smp.tableWidth, smp.tableHeight, smp.data);
+      }
     }
     const max3d = this.device.limits.maxTextureDimension3D;
     const m = layout.majorants;
@@ -472,6 +498,7 @@ class ReferenceRenderer implements VDBReferenceRenderer {
     this.#env.destroy();
     this.#tables.destroy();
     this.#majorants.destroy();
+    this.#envCdf.destroy();
     this.#uniforms.destroy();
     this.#batch.destroy();
     this.#retire.drain();
@@ -515,6 +542,7 @@ export async function vdbCreateReferenceRenderer(device: GPUDevice, o: VDBRefere
         { binding: 4, visibility: STAGE_COMPUTE, texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
         { binding: 5, visibility: STAGE_COMPUTE, texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
         { binding: 6, visibility: STAGE_COMPUTE, texture: { sampleType: "unfilterable-float", viewDimension: "3d" } },
+        { binding: 7, visibility: STAGE_COMPUTE, texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
       ],
     }),
     device.createBindGroupLayout({ label: `${label} layout 2 (source)`, entries: o.source.layoutEntries(VDB_REFERENCE_SOURCE_SLOT, STAGE_COMPUTE) }),

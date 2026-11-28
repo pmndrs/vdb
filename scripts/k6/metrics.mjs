@@ -6,8 +6,8 @@
 //   silhouetteMask      pixels within one pixel of the alpha = 0.02 contour of a coverage image (both sides).
 //   dilateMask          a mask grown by r pixels (Chebyshev).
 //
-// FLIP (Andersson et al. 2020) is not here: without NVIDIA's reference implementation to check against, SSIM is the
-// structural metric of the report (K6.R1 brief: "FLIP, or SSIM if FLIP is too costly to implement correctly").
+// FLIP (Andersson et al. 2020) is in ./flip.mjs (K6.R2: NVIDIA's LDR-FLIP ported and validated against their published
+// test); K6.R1 had SSIM only, which the report keeps beside it.
 
 const K1 = 0.01;
 const K2 = 0.03;
