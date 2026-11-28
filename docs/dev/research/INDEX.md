@@ -15,7 +15,7 @@ Research notes for `@pmndrs/vdb`. Track items R1–R10 are defined in [PHASES.md
 
 | Record | What it holds |
 |---|---|
-| [k3-9-ab.json](./k3-9-ab.json) | K3.9 (non-timing): the WDAS quarter cloud on the sparse source at the named presets `k3.9-his` and `k3.9-fast` (`examples/src/harness/k3-presets.ts`), 1080p, both lighting modes. Image metrics only (PSNR, max diff, share of pixels > 4/255, inside the volume rect and full frame) of each preset against a reference-quality render, fast against his, and sparse against his dense bake. SwiftShader on macOS arm64. Reproduce, and add timing on a quiet machine: `node scripts/k3/k3-9-ab.mjs` (`--channel=chrome --time --quiet`) |
+| [k3-9-ab.json](./k3-9-ab.json) | K3.9 (non-timing): the WDAS quarter cloud on the sparse source at the named presets `k3.9-his` and `k3.9-fast` (`examples/src/harness/k3-presets.ts`), 1080p, both lighting modes. Image metrics only (PSNR, max diff, share of pixels > 4/255, inside the volume rect and full frame) of each preset against a reference-quality render, fast against his, and sparse against his dense bake. SwiftShader on macOS arm64. Reproduce, and add timing on a quiet machine: `node scripts/k3/k3-9-ab.mjs` (`--channel=chrome --time --quiet`). `k3_9a` (K3.9-a): 'frame' his / ref / `refRes64` (ref with his 64³ grid): froxel/step quality 38.24 dB vs grid resolution 30.84 dB (`--lightings=frame --renders=his,ref,refRes64`) |
 
 ## Open
 
