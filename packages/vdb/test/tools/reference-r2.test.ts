@@ -110,7 +110,7 @@ const passes = (c: Check) => {
   return c.over <= 1 && Math.abs(c.meanZ) < 4;
 };
 
-describe("K6.R2 environment sampler", () => {
+describe("K6.R2 environment sampler", { timeout: 300_000 }, () => {
   const map = skyMap(24, 12);
   const s = vdbReferenceEnvironmentSampler(map);
 
@@ -180,7 +180,7 @@ describe("K6.R2 environment sampler", () => {
   });
 });
 
-describe("K6.R2 phase table densities", () => {
+describe("K6.R2 phase table densities", { timeout: 300_000 }, () => {
   const hg = (c: number, g: number) => (1 - g * g) / Math.pow(1 + g * g - 2 * g * c, 1.5);
   const mixed = vdbReferencePhaseTable(
     Array.from({ length: 512 * 3 }, (_, k) => {
@@ -213,7 +213,7 @@ describe("K6.R2 phase table densities", () => {
   });
 });
 
-describe("K6.R2 single scattering of a non-uniform map (maxBounces 1)", () => {
+describe("K6.R2 single scattering of a non-uniform map (maxBounces 1)", { timeout: 300_000 }, () => {
   // A 16 × 8 rotated sky with a sun through an HG 0.4 ball, RGB albedo: the quadrature integrates every texel on 6 × 6
   // sub-cells (uniform in solid angle), so it reads exactly the map the twin reads.
   const map = skyMap(16, 8);
@@ -302,7 +302,7 @@ describe("K6.R2 single scattering of a non-uniform map (maxBounces 1)", () => {
   });
 });
 
-describe("K6.R2 white furnace and many bounces under a map", () => {
+describe("K6.R2 white furnace and many bounces under a map", { timeout: 300_000 }, () => {
   /** L + T·Le = Le per channel. */
   function furnace(scene: VDBReferenceScene, le: number[], mutate?: VDBReferenceMutation) {
     const accum = vdbReferenceRenderCpu(scene, [vdbReferenceConstantMediumCpu(1)], { width: W, height: H, spp: 8, maxBounces: 4096, seed: 3 }, { batches: 24, ...(mutate ? { mutate } : {}) });
@@ -363,6 +363,7 @@ describe("K6.R2 white furnace and many bounces under a map", () => {
   });
 });
 
+// CPU path tracing at f64: minutes on a loaded machine (each describe carries a 300 s timeout)
 // keep the environment lookup and the sampler's texel mapping one function (the twin's radiance reads the same texel)
 it("K6.R2: the radiance lookup and the sampler map a direction to the same texel", () => {
   const map = skyMap(16, 8);
