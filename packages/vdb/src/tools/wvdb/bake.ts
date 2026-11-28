@@ -4,8 +4,9 @@
  *
  * Portions derived from mjurczyk/openvdb (MIT), commit 75e7345:
  * `src/wvdb/bake.js` (getWVDBBox, getFinestDimensions, forEachTexel,
- * sampleScalarGrid, the level-set band limit) and `src/wvdb/cli.js` (the
- * `source` member). His sampling is reproduced, including its arithmetic order:
+ * sampleScalarGrid, the level-set band limit, getBakedGrids and
+ * encodePointGrid: point data grids become points grids in file order, G14b)
+ * and `src/wvdb/cli.js` (the `source` member). His sampling is reproduced, including its arithmetic order:
  *  - one shared world box for all grids: the union of the grids' active-voxel
  *    index boxes (voxel centres, so `max` is the last voxel, not one past it)
  *    mapped to world space, unless `bbox` is given;
@@ -55,11 +56,19 @@ import {
   TREE_OFF_NODE_OFFSET_ROOT,
 } from "../nanovdb/bytes.js";
 import { parseVdb } from "../vdb/parse.js";
-import type { VdbFile, VdbGrid } from "../vdb/types.js";
+import { vdbPointRenderData } from "../vdb/point-render-data.js";
+import type { VdbFile, VdbGrid, VdbPointDataGrid } from "../vdb/types.js";
 import type { WvdbBits, WvdbBox, WvdbSource, WvdbVec3 } from "./format.js";
 import { sampleWvdbLevelSetSurfaceMean, type WvdbIndexAccess } from "./level-set.js";
 import { sha256Hex } from "./sha256.js";
-import { writeWvdb, type WriteWvdbOptions, type WriteWvdbResult, type WvdbVolumeGridInput } from "./write.js";
+import {
+  writeWvdb,
+  type WriteWvdbOptions,
+  type WriteWvdbResult,
+  type WvdbGridInput,
+  type WvdbPointsGridInput,
+  type WvdbVolumeGridInput,
+} from "./write.js";
 
 /** A grid the baker can point-sample in world space. */
 export interface WvdbSampleSource {
@@ -201,6 +210,15 @@ export function sampleWvdbDenseBox(
  * @param options Resolution, box, grid names, sampling and the writer's options ({@link BakeWvdbOptions}).
  */
 export function bakeWvdb(sources: readonly WvdbSampleSource[], options: BakeWvdbOptions = {}): WriteWvdbResult {
+  const { grids, write } = bakeWvdbVolumes(sources, options);
+  return writeWvdb(grids, write);
+}
+
+/** The volume grids {@link bakeWvdb} writes, and the writer's options (shared with `vdbToWvdb`'s points path). */
+function bakeWvdbVolumes(
+  sources: readonly WvdbSampleSource[],
+  options: BakeWvdbOptions,
+): { grids: WvdbVolumeGridInput[]; write: WriteWvdbOptions } {
   const {
     resolution = 128,
     bbox: bakeBBox = null,
@@ -234,7 +252,7 @@ export function bakeWvdb(sources: readonly WvdbSampleSource[], options: BakeWvdb
             : sampleWvdbDense(s, box, dims, bits),
     },
   }));
-  return writeWvdb(grids, { ...write, resolution, gridNames, bakeBBox });
+  return { grids, write: { ...write, resolution, gridNames, bakeBBox } };
 }
 
 // ---------------------------------------------------------------------------
@@ -371,13 +389,37 @@ export interface VdbToWvdbOptions extends BakeWvdbOptions {
 }
 
 /**
+ * A parsed point data grid as a `.wvdb` points grid (G14b, his `encodePointGrid`): world positions and `Cd` in
+ * the grid's point order, every n-th point above `maxPoints` (`vdbPointRenderData`'s stride rule, his
+ * `createPointData`), the source count and his spacing. `writeWvdb` then splits it into LODs (§3.5).
+ *
+ * @param grid A point data grid from `parseVdb`.
+ * @param maxPoints Keep every `ceil(total / maxPoints)`-th point above this many (default 4,000,000).
+ */
+export function wvdbPointsFromVdbGrid(grid: VdbPointDataGrid, maxPoints?: number): WvdbPointsGridInput {
+  const data = vdbPointRenderData(grid, maxPoints === undefined ? {} : { maxPoints });
+  const cls = grid.metadata["class"];
+  return {
+    type: "points",
+    name: grid.name,
+    class: typeof cls === "string" ? cls : "unknown",
+    positions: data.positions,
+    colors: data.colors,
+    sourceCount: data.totalCount,
+    spacing: data.spacing,
+  };
+}
+
+/**
  * `.vdb` → `.wvdb`, like his `wvdb` CLI with the same options. Given the file
- * bytes, `source.sha256` is their digest. Only float grids are baked: vector
- * and point data grids are skipped (his CLI bakes vectors as 3 channels and
- * point data grids as points grids; not ported yet).
+ * bytes, `source.sha256` is their digest. Float grids are baked as volumes and
+ * point data grids as points grids (G14b: positions and `Cd`, every n-th point
+ * above `maxPoints`, the §3.5 LOD order), in file order; the volume box ignores
+ * the points (his `getWVDBBox`). Vector grids are skipped (his CLI bakes them as
+ * 3 channels; not ported).
  * @param input The `.vdb` file's bytes, or an already parsed {@link VdbFile}.
  * @param options Baker options and the `source.file` name.
- * @throws VDBToolsError `VDB_UNSUPPORTED_GRID_TYPE` when the file has no float grids.
+ * @throws VDBToolsError `VDB_UNSUPPORTED_GRID_TYPE` when the file has no float or point data grids.
  */
 export function vdbToWvdb(input: ArrayBuffer | Uint8Array | VdbFile, options: VdbToWvdbOptions = {}): WriteWvdbResult {
   const { fileName = "", ...bake } = options;
@@ -393,9 +435,20 @@ export function vdbToWvdb(input: ArrayBuffer | Uint8Array | VdbFile, options: Vd
   } else {
     file = input;
   }
-  const floatGrids = file.grids.filter((g) => g.valueType === "float");
-  if (floatGrids.length === 0) throw new VDBToolsError("VDB_UNSUPPORTED_GRID_TYPE", "vdbToWvdb: the file has no float grids to bake");
-  return bakeWvdb(floatGrids.map(wvdbSourceFromVdbGrid), { ...bake, ...(source ? { source } : {}) });
+  // His getBakedGrids: the selected scalar and point data grids, in file order.
+  const names = bake.gridNames ?? null;
+  const baked = file.grids.filter((g) => (g.valueType === "float" || g.valueType === "ptdataidx32") && (!names || names.includes(g.name)));
+  if (!file.grids.some((g) => g.valueType === "float" || g.valueType === "ptdataidx32")) {
+    throw new VDBToolsError("VDB_UNSUPPORTED_GRID_TYPE", "vdbToWvdb: the file has no float or point data grids to bake");
+  }
+  const options2 = { ...bake, ...(source ? { source } : {}) };
+  if (!baked.some((g) => g.valueType === "ptdataidx32")) return bakeWvdb(file.grids.filter((g) => g.valueType === "float").map(wvdbSourceFromVdbGrid), options2);
+  const floats = baked.filter((g) => g.valueType === "float");
+  const { grids: volumes, write } = bakeWvdbVolumes(floats.map(wvdbSourceFromVdbGrid), options2);
+  const grids: WvdbGridInput[] = baked.map((g) =>
+    g.valueType === "float" ? volumes[floats.indexOf(g)]! : wvdbPointsFromVdbGrid(g as VdbPointDataGrid, bake.maxPoints),
+  );
+  return writeWvdb(grids, write);
 }
 
 /**

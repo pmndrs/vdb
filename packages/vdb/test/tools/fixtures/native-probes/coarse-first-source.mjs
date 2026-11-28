@@ -17,10 +17,26 @@ export function coarseFirstSourceImage(tools) {
   return tools.vdbBuildFromDense(values, [n, n, n], { origin: [-8, 4, -20], voxelSize: 0.5, gridName: "density", gridClass: "FogVolume" });
 }
 
-/** The coarse-first file: previews at resolutions 8 and 16 (FpN), then the full Float grid. */
-export function coarseFirstFile(tools, codec) {
-  return tools.vdbBakeCoarseFirst(coarseFirstSourceImage(tools), { previewResolution: [8, 16], codec });
+/**
+ * The coarse-first file: previews at resolutions 8 and 16 (FpN), then the full Float grid, in one segment
+ * (default) or one segment per grid (`"per-grid"`, K7.12).
+ */
+export function coarseFirstFile(tools, codec, segments = "one") {
+  return tools.vdbBakeCoarseFirst(coarseFirstSourceImage(tools), {
+    previewResolution: [8, 16],
+    codec,
+    ...(segments === "one" ? {} : { segments }),
+  });
 }
+
+/** The files `coarse-first.json` records: key -> [codec, segments]. */
+export const COARSE_FIRST_FILES = {
+  none: ["none", "one"],
+  zip: ["zip", "one"],
+  "per-grid-none": ["none", "per-grid"],
+  "per-grid-zip": ["zip", "per-grid"],
+  "per-grid-blosc": ["blosc", "per-grid"],
+};
 
 /** Index coordinates nvdb_probe reads in every grid (inside, edges, outside). */
 export const COARSE_FIRST_PROBES = [

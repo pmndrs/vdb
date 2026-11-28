@@ -39,9 +39,15 @@ import { VEC3F_LAYOUT } from "../../src/tools/nanovdb/bytes.js";
 type Coord = [number, number, number];
 
 // Plain .mjs shared with scripts/run-native-parity.mjs, so both build the same bytes.
-const { COARSE_FIRST_PROBES, coarseFirstFile } = (await import(
+type CoarseCodec = "none" | "zip" | "blosc";
+type CoarseSegments = "one" | "per-grid";
+const { COARSE_FIRST_PROBES, COARSE_FIRST_FILES, coarseFirstFile } = (await import(
   /* @vite-ignore */ new URL("./fixtures/native-probes/coarse-first-source.mjs", import.meta.url).href
-)) as { COARSE_FIRST_PROBES: Coord[]; coarseFirstFile: (t: typeof tools, codec: "none" | "zip") => Uint8Array };
+)) as {
+  COARSE_FIRST_PROBES: Coord[];
+  COARSE_FIRST_FILES: Record<string, [CoarseCodec, CoarseSegments]>;
+  coarseFirstFile: (t: typeof tools, codec: CoarseCodec, segments?: CoarseSegments) => Uint8Array;
+};
 type Value = number | Coord;
 
 const PROBES = new URL("./fixtures/native-probes/", import.meta.url);
@@ -390,7 +396,7 @@ interface NativeRead {
 interface CoarseFirstSidecar {
   nanovdb: string;
   files: Record<
-    "none" | "zip",
+    string,
     {
       bytes: number;
       sha256: string;
@@ -410,10 +416,10 @@ interface CoarseFirstSidecar {
 describe("coarse-first .nvdb read by native NanoVDB v14 (K4.17)", () => {
   const native = sidecar<CoarseFirstSidecar>("coarse-first.json");
 
-  for (const codec of ["none", "zip"] as const) {
-    describe(`codec ${codec}`, () => {
-      const want = native.files[codec];
-      const bytes = coarseFirstFile(tools, codec) as Uint8Array;
+  for (const [key, [codec, segments]] of Object.entries(COARSE_FIRST_FILES)) {
+    describe(`${key} (codec ${codec}, segments ${segments})`, () => {
+      const want = native.files[key]!;
+      const bytes = coarseFirstFile(tools, codec, segments) as Uint8Array;
       const file = NvdbFile.fromArrayBuffer(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
 
       it("is the file native read (else rerun `pnpm parity:native --only=coarse-first --update`)", () => {
@@ -430,7 +436,8 @@ describe("coarse-first .nvdb read by native NanoVDB v14 (K4.17)", () => {
           expect(m.hasGrid).toBe(true);
           expect(m.codec).toBe(codec.toUpperCase());
           expect(m.voxelCount).toBe(Number(dv.getBigUint64(off + 24, true)));
-          off += 176 + dv.getUint32(off + 136, true);
+          // Per-grid segments: the next FileMetaData follows this grid's data and the next FileHeader.
+          off += 176 + dv.getUint32(off + 136, true) + (segments === "per-grid" ? m.fileSize + 16 : 0);
         });
       });
 
@@ -461,13 +468,19 @@ describe("coarse-first .nvdb read by native NanoVDB v14 (K4.17)", () => {
         expect(want.nanovdbConvertVdbGridOrder).toEqual(file.grids.map((g) => g.name));
       });
 
-      it("records v14's io::readGrid(file, n >= 1) defect inside a multi-grid segment", () => {
-        // It never seeks past the grids before n: NONE reads grid 0 again, ZIP fails to inflate.
-        expect(want.probe.byIndex[0]).toBe(file.grids[0]!.name);
-        for (const r of want.probe.byIndex.slice(1)) {
-          expect(r).toBe(codec === "none" ? file.grids[0]!.name : "error: UNZIP failed on byte size");
-        }
-      });
+      if (segments === "one") {
+        it("records v14's io::readGrid(file, n >= 1) defect inside a multi-grid segment", () => {
+          // It never seeks past the grids before n: NONE reads grid 0 again, ZIP fails to inflate.
+          expect(want.probe.byIndex[0]).toBe(file.grids[0]!.name);
+          for (const r of want.probe.byIndex.slice(1)) {
+            expect(r).toBe(codec === "none" ? file.grids[0]!.name : "error: UNZIP failed on byte size");
+          }
+        });
+      } else {
+        it("K7.12: with one segment per grid, io::readGrid(file, n) reads every grid by index", () => {
+          expect(want.probe.byIndex).toEqual(file.grids.map((g) => g.name));
+        });
+      }
     });
   }
 });

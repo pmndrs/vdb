@@ -41,6 +41,12 @@ native tools built with Blosc and NVIDIA Warp read it. ZIP (level 9) is smaller 
 times the ZIP size); BLOSC decodes faster in native readers. All three codecs stream (`readNvdbStream`).
 `build-dense` on [building grids](/tools/build-and-quantize) shows it in use.
 
+By default every grid goes in one segment (NanoVDB's `io::Segment`: every grid's metadata first, then the grids), so a
+reader knows every grid's size and type from the first bytes. `segments: 'per-grid'` writes one segment per grid instead,
+as `io::writeGrids` and `nanovdb_convert` with several inputs do. Use it for files that native code reads by index:
+NanoVDB v14's `io::readGrid(file, n)` returns the wrong grid (codec NONE) or fails to decode (ZIP, BLOSC) for n ≥ 1
+inside a multi-grid segment; reads by name and of every grid work in both layouts. Each extra segment costs 16 bytes.
+
 ## Stream
 
 `readNvdbStream(source)` takes a `Response`, a `ReadableStream` or any async iterable of byte chunks, and yields each
@@ -66,7 +72,10 @@ bounded: `maxGridBytes` and `maxNameBytes` cap what a header may claim.
 `vdbBakeCoarseFirst(source, options)` writes one `.nvdb` holding `[<name>.lod48, <name>]`: a coarse preview first, the
 full grid after it. A reader that streams (`readNvdbStream`, or `vdbStreamCoarseFirst` in [three.js](/three/compute-and-streaming))
 shows the preview as soon as its bytes arrive, then swaps in the full grid. The preview filter defaults to
-`'trilinear'` (D26); keep `'box'` for thin or high-frequency data.
+`'trilinear'` (D26); keep `'box'` for thin or high-frequency data. It takes `segments` too: with the default one segment
+the stream knows the full grid's size and type before the preview's data, so `vdbStreamCoarseFirst` reserves room for it
+and the swap happens in place; with `'per-grid'` native index reads work, the preview arrives a few hundred bytes sooner,
+and the swap moves the grid to a larger range.
 
 {/* snippet: coarse-first-bake */}
 ```ts

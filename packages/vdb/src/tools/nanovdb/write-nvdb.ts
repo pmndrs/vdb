@@ -1,11 +1,16 @@
 /**
- * write-nvdb.ts — `writeNvdb`: pack one or more finished grid images into one
- * segment of a `.nvdb` file, in NanoVDB's own `io::Segment` layout (IO.h
- * `writeGrid`: the header and every grid's metadata first, then the grids):
+ * write-nvdb.ts — `writeNvdb`: pack one or more finished grid images into a
+ * `.nvdb` file, in NanoVDB's own `io::Segment` layout (IO.h `writeGrid`: the
+ * header and every grid's metadata first, then the grids):
  *
  *   FileHeader(16) + [FileMetaData(176) + gridName(nameSize)] x N + [grid data] x N
  *
- * With one grid this is FileHeader, FileMetaData, name, image. Grid data is
+ * With one grid this is FileHeader, FileMetaData, name, image. By default every
+ * grid goes in one segment (what `io::writeGrid` writes for a merged handle);
+ * `segments: 'per-grid'` (K7.12) writes one segment per grid, back to back, as
+ * `io::writeGrids` and `nanovdb_convert` with several inputs do. v14's
+ * `io::readGrid(file, n)` reads grid n >= 1 of a multi-grid segment from the
+ * wrong offset (K7.13); per-grid segments avoid it. Grid data is
  * the image (codec NONE) or, for codec ZIP (K4.18), `io::Internal::write`'s
  * framing: a u64 LE compressed byte count, then the zlib (RFC 1950) stream
  * of the image, as zlib's `compress()` writes it. For codec BLOSC (K7.C1) it
@@ -23,8 +28,8 @@
  * package built — and the metadata it writes always agrees with the image
  * (which is exactly what the loader's `mGridSize` cross-check verifies).
  *
- * The 8-byte name key (`io::stringHash`) is written as 0: NanoVDB's
- * name-based `readGrid` accepts 0 as "no key" and compares the names.
+ * The 8-byte name key is `io::stringHash(name)`, as native writers set it:
+ * `io::hasGrid` matches on it (K7.7).
  */
 
 import { VDBToolsError } from "../errors.js";
@@ -99,6 +104,14 @@ export interface WriteNvdbOptions {
   codec?: "none" | "zip" | "blosc";
   /** zlib level for `codec: 'zip'`, 0–9. Default 9 (zlib's own default, used by `compress()`, is 6). */
   zipLevel?: number;
+  /**
+   * Segment layout (K7.12). `'one'` (default): one segment holds every grid, so a reader knows every grid's
+   * size, type and voxel size from the first bytes (`vdbStreamCoarseFirst` reserves the full grid's size at the
+   * preview). `'per-grid'`: one segment per grid, as `io::writeGrids` and `nanovdb_convert` with several inputs
+   * write; native `io::readGrid(file, n)` then reads every grid (v14 misreads grid n >= 1 of a multi-grid
+   * segment, K7.13). Costs 16 bytes per extra grid; with one grid both layouts are the same bytes.
+   */
+  segments?: "one" | "per-grid";
 }
 
 interface ImageMeta {
@@ -252,12 +265,12 @@ function gridPayload(m: ImageMeta, codec: number, level: number): Uint8Array {
 
 /**
  * Serializes `images` (each a complete NanoVDB grid image) into a `.nvdb`
- * file (`NanoVDB2` header, one segment, codec NONE, ZIP or BLOSC) as an
- * `ArrayBuffer`. Grids keep their order, so a coarse preview written first
+ * file (`NanoVDB2` header; one segment, or one per grid with `segments:
+ * 'per-grid'`; codec NONE, ZIP or BLOSC) as an `ArrayBuffer`. Grids keep their order, so a coarse preview written first
  * arrives first in a stream.
  *
  * @param images Complete NanoVDB grid images; at least one.
- * @param opts Codec and zlib level.
+ * @param opts Codec, zlib level and segment layout.
  */
 export function writeNvdb(images: Uint32Array[], opts: WriteNvdbOptions = {}): ArrayBuffer {
   if (images.length === 0) {
@@ -276,25 +289,47 @@ export function writeNvdb(images: Uint32Array[], opts: WriteNvdbOptions = {}): A
     throw new VDBToolsError("VDB_BAD_OPTION", `writeNvdb: zipLevel must be an integer 0-9, got ${level}`);
   }
 
+  const segments = opts.segments ?? "one";
+  if (segments !== "one" && segments !== "per-grid") {
+    throw new VDBToolsError("VDB_BAD_OPTION", `writeNvdb: unknown segments "${String(segments)}" (expected "one" or "per-grid")`);
+  }
+
   const metas = images.map((img, i) => extractMeta(img, i));
   const payloads = metas.map((m) => gridPayload(m, codec, level));
+  const groups = segments === "one" ? [metas.map((_, i) => i)] : metas.map((_, i) => [i]);
 
-  let total = FILE_HEADER_SIZE;
-  for (const m of metas) total += FILE_METADATA_SIZE + m.nameBytes.length;
-  for (const p of payloads) total += p.byteLength;
+  let total = 0;
+  for (const group of groups) {
+    total += FILE_HEADER_SIZE;
+    for (const g of group) total += FILE_METADATA_SIZE + metas[g]!.nameBytes.length + payloads[g]!.byteLength;
+  }
 
   const buffer = new ArrayBuffer(total);
   const dv = new DataView(buffer);
   const u8 = new Uint8Array(buffer);
+  let off = 0;
+  for (const group of groups) off = writeSegment(dv, u8, off, group, metas, payloads, codec);
+  return buffer;
+}
 
+/** One `io::Segment` at `start`: FileHeader, the group's FileMetaData + names, then their data. Returns its end. */
+function writeSegment(
+  dv: DataView,
+  u8: Uint8Array,
+  start: number,
+  group: number[],
+  metas: ImageMeta[],
+  payloads: Uint8Array[],
+  codec: number,
+): number {
   // FileHeader.
-  dv.setBigUint64(0, MAGIC_FILE, true);
-  dv.setUint32(FH_OFF_VERSION, VERSION_PACKED, true);
-  dv.setUint16(FH_OFF_GRID_COUNT, metas.length, true);
-  dv.setUint16(FH_OFF_CODEC, codec, true);
+  dv.setBigUint64(start, MAGIC_FILE, true);
+  dv.setUint32(start + FH_OFF_VERSION, VERSION_PACKED, true);
+  dv.setUint16(start + FH_OFF_GRID_COUNT, group.length, true);
+  dv.setUint16(start + FH_OFF_CODEC, codec, true);
 
-  let off = FILE_HEADER_SIZE;
-  for (let g = 0; g < metas.length; g++) {
+  let off = start + FILE_HEADER_SIZE;
+  for (const g of group) {
     const m = metas[g]!;
     // FileMetaData.
     dv.setBigUint64(off + MD_OFF_GRID_SIZE, BigInt(m.gridSize), true);
@@ -332,10 +367,10 @@ export function writeNvdb(images: Uint32Array[], opts: WriteNvdbOptions = {}): A
   }
 
   // Grid data, in the same order as the metadata.
-  for (const p of payloads) {
+  for (const g of group) {
+    const p = payloads[g]!;
     u8.set(p, off);
     off += p.byteLength;
   }
-
-  return buffer;
+  return off;
 }

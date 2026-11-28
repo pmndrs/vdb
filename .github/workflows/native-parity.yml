@@ -1,0 +1,123 @@
+name: Native parity
+
+# K7.14 + K7.C4: our TypeScript tools against native OpenVDB / NanoVDB v14.0.0 (manual until the owner turns the weekly schedule on).
+# `pnpm parity:native` (scripts/run-native-parity.mjs) on the fetched openvdb.org samples: samples,
+# generators, half, coarse-first, blosc (the K7.C1 frame oracle and whole-file checks), stats and the
+# native test suites (native-order.test.ts reads the fixtures/parity files the samples section writes).
+# bunny / points / vec3 skip: their samples are never fetched (ATTRIBUTION.md, 149 MB).
+#
+# Native tools: by default the v14 build of scripts/native/build-native-v14.sh, cached across runs (a
+# miss builds oneTBB and OpenVDB, ~30-60 min on a hosted runner; the cache is saved right after the
+# build, so a failing parity run keeps it). `workflow_dispatch` with `native: docker` builds and uses
+# the K7.7 docker/fixture-bake image instead.
+#
+# Locally: sh scripts/native/build-native-v14.sh && pnpm build && pnpm parity:native
+
+on:
+  # The weekly schedule (Tuesdays 04:41 UTC: `schedule: - cron: "41 4 * * 2"`) waits for the owner (K7.14a).
+  workflow_dispatch:
+    inputs:
+      native:
+        description: "Native tools: the cached local build or the K7.7 Docker image"
+        type: choice
+        options: [local, docker]
+        default: local
+
+concurrency:
+  group: native-parity
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: pnpm parity:native (${{ inputs.native || 'local' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      NATIVE: ${{ inputs.native || 'local' }}
+      # As ci.yml: compile the header-only primitive bake with g++ instead of building the image.
+      BAKE_MODE: local
+      BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6 # version from package.json "packageManager"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # The parity script imports packages/vdb/dist.
+      - name: Build packages
+        run: pnpm build
+
+      # Same key as ci.yml, so a weekly run usually restores what the push builds cached.
+      - name: Cache fixtures
+        id: fixtures-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            fixtures/primitives/*.nvdb
+            fixtures/vdb-samples
+            fixtures/downloads/openvdb-sparse
+          key: fixtures-${{ runner.os }}-${{ hashFiles('docker/fixture-bake/bake_primitives.cpp', 'scripts/bake-fixtures.mjs', 'scripts/fetch-vdb-samples.mjs') }}
+
+      - name: Bake primitive fixtures + fetch .vdb samples
+        if: steps.fixtures-cache.outputs.cache-hit != 'true'
+        run: |
+          pnpm fixtures:bake
+          pnpm fixtures:vdb-samples
+
+      # The build script rebuilds our programs (seconds) whenever their sources are newer than the cached
+      # binaries, so only the OpenVDB / oneTBB versions in the script key the cache.
+      - name: Restore native v14 build
+        id: native-cache
+        if: env.NATIVE == 'local'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/pmndrs-vdb-native/v14.0.0/prefix
+            ~/.cache/pmndrs-vdb-native/downloads
+          key: native-v14-${{ runner.os }}-${{ hashFiles('scripts/native/build-native-v14.sh') }}
+
+      - name: Install native build tools
+        if: env.NATIVE == 'local' && steps.native-cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build zlib1g-dev
+
+      - name: Build native v14 tools
+        if: env.NATIVE == 'local'
+        run: sh scripts/native/build-native-v14.sh
+
+      - name: Save native v14 build
+        if: env.NATIVE == 'local' && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/pmndrs-vdb-native/v14.0.0/prefix
+            ~/.cache/pmndrs-vdb-native/downloads
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+
+      - name: Build the K7.7 image
+        if: env.NATIVE == 'docker'
+        run: >-
+          docker build -t webvdb-fixture-bake --build-arg BUILD_JOBS=4
+          --build-context generators=packages/vdb/test/tools/fixtures/native-v14/generators docker/fixture-bake
+
+      - name: Native parity
+        run: pnpm parity:native --native="$NATIVE"
+
+      - name: Upload the parity report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-parity-${{ env.NATIVE }}
+          path: |
+            fixtures/parity/report.json
+            fixtures/parity/coarse-first/*.probe.json
+          retention-days: 30
+          if-no-files-found: ignore

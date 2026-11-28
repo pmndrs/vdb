@@ -777,3 +777,17 @@ From v1; details in docs/archive/handoffs/.
   `git -C` and compound git commands). Tests that import its code pick the first candidate that has the function.
 - `test/core/compute.test.ts` "stages the transformed image with replace" carries its own 30 s timeout, which
   `--testTimeout` does not override: at load ~70+ it times out (62 s) with no code change.
+- K7.12: `writeNvdb` / `vdbBakeCoarseFirst` `segments: 'per-grid'` puts each grid in its own segment, so a stream reader
+  learns of the full grid only when its segment starts: `vdbStreamCoarseFirst` then adds the preview with its own
+  capacity (the swap moves it), `voxelRatio` is 1 and `event.types` lacks the full grid's type until then. A G16a node
+  made from the first event's `types` needs the full grid's type passed in by hand for such files.
+- `pnpm parity:native` writes into `fixtures/parity`: in a worktree whose `fixtures/*` are symlinks to the main
+  checkout, it overwrites the main checkout's report and outputs. Copy `fixtures/parity` (and `fixtures/generated`
+  before `pnpm fixtures:points-wvdb`) into the worktree instead of linking them.
+- `parity:native --native=docker` sections that spawn the tools themselves (`blosc`) go through `tools.binDir()`: one
+  `sh` wrapper per tool that mounts the repo at its host path, so every file they touch must live under the repo (the
+  section points `TMPDIR` at `fixtures/parity/blosc/tmp`). Port 5355 (LLMNR) was held by another session's Vite.
+- His `createPointData` decodes `P` in f64; ours (native, f32) can land one 16-bit `.wvdb` code away on a code
+  boundary (V202): compare point bakes with his by header and per-chunk hashes, allowing the recorded points.
+- Demo 14 `?source=wvdb&stream=<KiB>` paces one piece per PRESENTED frame (`state.frames`), not per rAF: a readback
+  frame on loaded SwiftShader takes longer than many rAFs, so rAF pacing finishes the stream before any frame shows.

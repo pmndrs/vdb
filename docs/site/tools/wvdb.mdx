@@ -126,6 +126,10 @@ is much finer than the texel grid, or when you read mass quantitatively; box fil
 ## Level sets and points
 
 Level-set sources use `levelSetSampler: 'spec'` (the format spec) or `'surface-mean'` (his CLI's sampler). A `.wvdb` points
-grid is read and written (`writeWvdb` with a `type: 'points'` grid, `maxPoints`, per-LOD subsets from `wvdbPointLods`),
-but the bakers do not turn a point-data `.vdb` grid into one yet: decode the points with `grid.points()` and pass them
-to `writeWvdb`.
+grid is read and written (`writeWvdb` with a `type: 'points'` grid, `maxPoints`, per-LOD subsets from `wvdbPointLods`).
+`vdbToWvdb` bakes a `.vdb`'s point data grids into points grids as his CLI does: world positions and `Cd`, every n-th
+point above `maxPoints` (default 4,000,000), in file order beside the float grids (the volume box ignores the points).
+LOD 0 holds every 64th point, LOD 1 every 8th of the rest, LOD 2 the others, so a streamed file draws an even subsample
+first: `WvdbStreamReader` with `partialLods` and `VDBPoints.fromWvdbGrid` / `addWvdbLevel` in
+[three.js](/three/level-sets-and-points) (demo 14's `?source=wvdb`). Positions are stored as 16-bit codes over the
+points' box.

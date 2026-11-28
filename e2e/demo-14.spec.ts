@@ -79,6 +79,53 @@ test.describe("demo 14 — point grids", () => {
   }
 });
 
+test.describe("demo 14 — .wvdb points streamed LOD by LOD (G14b)", () => {
+  test.skip(({ browserName }) => browserName !== "chromium", "WebGPU/SwiftShader path is chromium-only");
+
+  test("sphere_points.wvdb: the coarse LOD draws before the download ends, then every point", async ({ page }) => {
+    const errors = collectErrors(page);
+    const probe = await page.request.head("/fixtures/generated/sphere_points.wvdb");
+    test.skip(!probe.ok(), "fixtures/generated/sphere_points.wvdb missing (pnpm build && pnpm fixtures:points-wvdb)");
+    // One KiB per frame: the ~100 KiB file arrives over ~100 frames, so the LODs show one after another.
+    await page.goto(`${DEMO}?${BASE}&gallery=0&source=wvdb&stream=1`);
+    await page.waitForFunction(() => window.__DEMO14__?.error !== undefined || window.__DEMO14__?.ready === true, undefined, { timeout: 180_000 });
+    const state = (await page.evaluate(() => window.__DEMO14__))!;
+    const detail = () => JSON.stringify({ state, errors }, null, 2);
+    expect(state.error, detail()).toBeUndefined();
+    expect(state.info.source, detail()).toBe("wvdb");
+    expect(state.info.count, detail()).toBe(9_802);
+    expect(state.info.drawn, detail()).toBe(9_802);
+    const stream = state.info.stream as {
+      total: number;
+      received: number;
+      events: number;
+      firstDraw: { bytes: number; points: number };
+      framesBeforeEnd: number;
+      lods: number[];
+      done: boolean;
+    };
+    console.log(`demo 14 wvdb: ${JSON.stringify(stream)}`);
+    expect(stream.done).toBe(true);
+    expect(stream.received).toBe(stream.total);
+    // His §3.5 order: LOD 0 every 64th point (154), LOD 1 every 8th but those (1,072), LOD 2 the rest (8,576).
+    expect(stream.lods).toEqual([154, 1_072, 8_576]);
+    // The coarse LOD was drawn early and stayed on screen while the rest downloaded.
+    expect(stream.firstDraw.points, detail()).toBeGreaterThan(0);
+    expect(stream.firstDraw.bytes, detail()).toBeLessThan(stream.total / 4);
+    expect(stream.framesBeforeEnd, detail()).toBeGreaterThan(10);
+    expect(stream.events, detail()).toBeGreaterThanOrEqual(3);
+
+    const snap = await settle(page, 1);
+    expect(snap.width * snap.height).toBe(480 * 320);
+    const covered = await page.evaluate(() => window.__DEMO14_API__!.coverage());
+    expect(covered, detail()).toBeGreaterThan(480 * 320 * 0.1);
+    expect(covered, detail()).toBeLessThan(480 * 320 * 0.9);
+    const after = (await page.evaluate(() => window.__DEMO14__))!;
+    expect(after.uncaptured, detail()).toEqual([]);
+    expect(errors, detail()).toEqual([]);
+  });
+});
+
 declare global {
   interface Window {
     __DEMO14__?: { ready: boolean; error?: string; frames: number; presentation: string; uncaptured: string[]; info: Record<string, unknown> };

@@ -2,7 +2,10 @@
 // K7.H1 A/B: node ave/stddev from our two stats accumulations ('sums' = f64 sum / sum of squares, the
 // K1–K7.H path; 'welford' = NanoVDB GridStats' f64 update) against native NanoVDB. Needs `pnpm build`.
 //
-//   node scripts/ab-stats-accumulation.mjs
+//   node scripts/ab-stats-accumulation.mjs [--check]
+//
+// --check (K7.C4, `pnpm parity:native --only=stats`): exit 1 unless 'welford' (the default) equals native
+// in every value of every row, and at least one row ran.
 //
 // Native references (git-ignored, all optional; each row says what it read):
 //   - fixtures/half/half_edge.sidecar.json (committed): native createNanoGrid<build::Grid<float>, Half> stats,
@@ -136,14 +139,28 @@ for (const sample of ["cube", "sphere", "smoke", "utahteapot"]) {
   }]);
 }
 
+const CHECK = process.argv.includes("--check");
+let welfordOff = 0;
 console.log("ave/stddev f32 values vs native: exact / total, max ulp (finite), non-finite mismatches");
 for (const [label, run] of cases) {
   const row = [];
   for (const mode of ["sums", "welford"]) {
     vdbSetStatsAccumulation(mode);
     const r = run();
+    if (mode === "welford" && (r.exact !== r.values || r.nonFinite !== 0)) welfordOff++;
     row.push(`${mode}: ${r.exact}/${r.values} exact, max ${r.maxUlp} ulp, ${r.nonFinite} non-finite`);
   }
   vdbSetStatsAccumulation("welford");
   console.log(`${label.padEnd(44)} ${row.join(" | ")}`);
+}
+if (CHECK) {
+  if (cases.length === 0) {
+    console.error("✗ --check: no native reference present (see the header for the fixtures)");
+    process.exitCode = 1;
+  } else if (welfordOff > 0) {
+    console.error(`✗ --check: welford differs from native in ${welfordOff} row(s)`);
+    process.exitCode = 1;
+  } else {
+    console.error(`✓ --check: welford equals native in all ${cases.length} rows`);
+  }
 }

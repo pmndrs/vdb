@@ -207,7 +207,10 @@ byte-identical to native) and K7.H1 (Welford stats, Half sources, native root or
 **Status 2026-11-29 (K7.4):** his v0.30 defaults measured as setting changes against our reference (owner decides K7.4,
 [handoff](../archive/handoffs/K7-4.md)); his releases to v0.32.0 reviewed and the four mjurczyk pins bumped to v0.32.0 / 0.32.0
 (follow-ups K7.15–K7.17); K7.8 (his PR #112) closed as research. He added an MIT LICENSE file (v0.32.0). Open: K7.4 (owner),
-K7.4a–c, K7.C4, K7.12–K7.17.
+K7.4a–c, K7.12a, K7.13a, K7.14a, K7.14b, K7.15–K7.17.
+**Status 2026-11-29 (K7-12-14 branch):** K7.12 (`segments: 'per-grid'`; native index reads verified, default unchanged:
+owner question), K7.14 + K7.C4 (`Native parity` workflow, `blosc` and `stats` sections; merged manual-only, the weekly
+schedule waits for the owner, K7.14a) and K7.13 (two upstream reports drafted with native repros, not filed) done.
 
 Since 0.1 OpenVDB shipped 13.1, 13.2 and 14.0, and mjurczyk/openvdb 0.27–0.29 (research 2026-11-24, TASKS K7). The
 NanoVDB file format and PNanoVDB layout are unchanged, but NanoVDB 13.2 added Half grids, Blosc is on by default in
