@@ -1621,6 +1621,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const b = renderer.addVolume(scene.slots[1]!, pB);
   const c = renderer.addVolume(scene.slots[2]!, pC);
   c.visible = false;
+  // K6.Nb2 `?mlpExtra=g|phase`: the spectral evaluator's extra inputs (the same network with extra columns)
+  if (MLP_EXTRA && renderer.mlp) renderer.mlp = withExtra(renderer.mlp, MLP_EXTRA);
   if (frameEmissionColorKind === "hook") await renderer.prepare(); // a hook draws white until it validated
   const eyeWorld = lookAt([3.2, 1.6, 4.4], [0.2, 0, 0]);
   const view = vdbMat4Invert(eyeWorld);
