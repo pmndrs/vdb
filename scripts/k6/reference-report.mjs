@@ -40,6 +40,9 @@
 //
 // K7.4 (issue #1): `--groups=k74-…` (not in the default list) measure his v0.30 defaults (dual-lobe phase, spectral on) as
 // setting changes: each phase against its own reference, spectral against the grey reference.
+// K6.Q1d: 'dipole' is the 'volume' default (D38 (1)): the scene groups' explicit row is now the isotropic one
+// (`aoPhase=isotropic`); 'frame' rows with the per-voxel dipole (`aoPhase=dipole` sets `ambientPhaseFrame`): ms off, octaves,
+// neural (unweighted diffusion-class totals: should not move) and the size-adaptive grid (`shadowResMax=200`).
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -115,11 +118,18 @@ const k6 = (label, query, extra = {}) => ({ label, page: "k6-scene", query, ...e
 const sceneRows = (scene) => [
   k6("volume core ms off", `scene=${scene}&lighting=volume&ms=0`, { lighting: "volume", vsSingle: true }),
   k6("volume core ms on", `scene=${scene}&lighting=volume&ms=1`, { lighting: "volume" }),
-  // K6.Q1c (V128): the distant light's dipole phase weight ('volume' lighting; internal `ambientPhase`)
-  k6("volume core ms off, phase dipole", `scene=${scene}&lighting=volume&ms=0&aoPhase=dipole`, { lighting: "volume", vsSingle: true }),
+  // K6.Q1c (V128): the distant light's phase weight ('volume' lighting; internal `ambientPhase`, 'dipole' by default since
+  // D38 (1): the isotropic row is the A/B now)
+  k6("volume core ms off, phase isotropic", `scene=${scene}&lighting=volume&ms=0&aoPhase=isotropic`, { lighting: "volume", vsSingle: true }),
   k6("volume core ms on, phase dipole-ms", `scene=${scene}&lighting=volume&ms=1&aoPhase=dipole-ms`, { lighting: "volume" }),
   k6("frame core ms off", `scene=${scene}&lighting=frame&ms=0`, { lighting: "frame", vsSingle: true }),
+  // K6.Q1d: 'frame' lighting's per-voxel dipole (internal `ambientPhaseFrame`)
+  k6("frame core ms off, phase dipole", `scene=${scene}&lighting=frame&ms=0&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
+  k6("frame core ms off, adaptive grid", `scene=${scene}&lighting=frame&ms=0&shadowResMax=200`, { lighting: "frame", vsSingle: true }),
+  k6("frame core ms off, adaptive grid, phase dipole", `scene=${scene}&lighting=frame&ms=0&shadowResMax=200&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
   k6("frame core ms diffusion", `scene=${scene}&lighting=frame&ms=1`, { lighting: "frame" }),
+  k6("frame core ms octaves, phase dipole", `scene=${scene}&lighting=frame&ms=octaves&aoPhase=dipole`, { lighting: "frame" }),
+  k6("frame core ms neural, phase dipole", `scene=${scene}&lighting=frame&ms=neural&aoPhase=dipole`, { lighting: "frame" }),
   ...coreMsRows((label, query, extra) => k6(`frame ${label}`, query, extra), `scene=${scene}&lighting=frame`),
 ];
 const GROUP_DEFS = {
@@ -299,12 +309,16 @@ const GROUP_DEFS = {
             asset: base.startsWith("wdas") ? "wdas" : base.startsWith("smoke") ? "smoke" : "bunny",
             singleOnly: true,
             rows: [
-              k6("volume core ms off, AO on", `scene=${scene}&lighting=volume&ms=0&ao=1`, { lighting: "volume", vsSingle: true }),
-              // K6.Q1c: the dipole phase weight (the g 0.8 rows should fall to the -iso rows' level)
+              // K6.Q1c / D38 (1): 'dipole' is the 'volume' default; the isotropic row is explicit (the g 0.8 rows should fall
+              // to the -iso rows' level)
+              k6("volume core ms off, AO on, phase isotropic", `scene=${scene}&lighting=volume&ms=0&ao=1&aoPhase=isotropic`, { lighting: "volume", vsSingle: true }),
               k6("volume core ms off, AO on, phase dipole", `scene=${scene}&lighting=volume&ms=0&ao=1&aoPhase=dipole`, { lighting: "volume", vsSingle: true }),
               k6("volume core ms off, AO off", `scene=${scene}&lighting=volume&ms=0&ao=0`, { lighting: "volume", vsSingle: true }),
               k6("frame core ms off, AO on", `scene=${scene}&lighting=frame&ms=0&ao=1`, { lighting: "frame", vsSingle: true }),
               k6("frame core ms off, AO on, shadowRes 128", `scene=${scene}&lighting=frame&ms=0&ao=1&shadowRes=128`, { lighting: "frame", vsSingle: true }),
+              // K6.Q1d: 'frame' lighting's per-voxel dipole
+              k6("frame core ms off, AO on, phase dipole", `scene=${scene}&lighting=frame&ms=0&ao=1&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
+              k6("frame core ms off, AO on, shadowRes 128, phase dipole", `scene=${scene}&lighting=frame&ms=0&ao=1&shadowRes=128&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
             ],
           },
         ];

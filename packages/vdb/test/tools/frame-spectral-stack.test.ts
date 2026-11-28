@@ -21,6 +21,7 @@ import {
   vdbFrameUnpackSpectralGroup,
   vdbFrameGridDensityVoxel,
   vdbFrameAmbientDirections,
+  vdbFrameAmbientDipoleMatrix,
   vdbFrameAmbientIrradiance,
   vdbFrameAmbientPairTotals,
   vdbFrameSpectralAmbientPairTotals,
@@ -251,5 +252,44 @@ describe("K6.Q1a spectral ambient visibilities (a grey medium = grey)", () => {
     const grey = vdbFrameAmbientIrradiance(light, [0.6, 0.3]);
     const spectral = vdbFrameAmbientIrradiance(light, [[0.6, 0.6, 0.6], [0.3, 0.3, 0.3]]);
     for (let c = 0; c < 3; c++) expect(spectral[c]).toBeCloseTo(grey[c]!, 12);
+  });
+});
+
+// K6.Q1d: the transmittance twins' dipole targets (grey: the fifth target; spectral: group 0's three)
+describe("K6.Q1d dipole targets of the transmittance twins", () => {
+  const directions = vdbFrameAmbientDirections([0, 1, 0], 4);
+  const matrix = vdbFrameAmbientDipoleMatrix(directions);
+  const greyAt = (_c: number, uvw: V3): [number, number] => blob(uvw);
+  it("grey: b of the voxel's own pair totals; 0 where nothing is near; absent without the matrix", () => {
+    let nonZero = 0;
+    for (let i = 0; i < 30; i++) {
+      const cell: V3 = [Math.floor(rand() * 8), Math.floor(rand() * 8), Math.floor(rand() * 8)];
+      const t = vdbFrameTransmittanceVoxel3d(greyAt, grid, 0, cell, lights, [0, 1, 0], 0, -1, null, { ambientDirections: directions, ambientDipole: matrix });
+      expect(t.dipole).toBeDefined();
+      expect(t.dipole![3]).toBe(0);
+      // the visibilities are the pairs' means: b is fitted to the same totals (a sky-only step: b along −y where the
+      // blob is above)
+      if (Math.hypot(t.dipole![0], t.dipole![1], t.dipole![2]) > 1e-3) nonZero++;
+      expect(vdbFrameTransmittanceVoxel3d(greyAt, grid, 0, cell, lights, [0, 1, 0], 0, -1, null, { ambientDirections: directions }).dipole).toBeUndefined();
+    }
+    expect(nonZero).toBeGreaterThan(5);
+    // a corner voxel far from the blob: no extinction within half a voxel
+    expect(vdbFrameTransmittanceVoxel3d(() => [0, 0], grid, 0, [0, 0, 0], lights, [0, 1, 0], 0, -1, null, { ambientDirections: directions, ambientDipole: matrix }).dipole).toEqual([0, 0, 0, 0]);
+  });
+
+  it("spectral group 0 of a grey medium holds the grey b in each channel target; other groups hold none", () => {
+    const spectralAt = (_c: number, uvw: V3) => {
+      const [e, a] = blob(uvw);
+      return { extinction: [e, e, e] as V3, absorption: [a, a, a] as V3 };
+    };
+    for (let i = 0; i < 20; i++) {
+      const cell: V3 = [Math.floor(rand() * 8), Math.floor(rand() * 8), Math.floor(rand() * 8)];
+      for (const ms of [0, 0.6]) {
+        const grey = vdbFrameTransmittanceVoxel3d(greyAt, grid, 0, cell, lights, [0, 1, 0], ms, -1, null, { ambientDirections: directions, ambientDipole: matrix });
+        const t = vdbFrameSpectralTransmittanceVoxel3d(spectralAt, grid, 0, cell, lights, [0, 1, 0], ms, -1, 0, { ambientDirections: directions, ambientDipole: matrix });
+        for (let k = 0; k < 3; k++) for (let a = 0; a < 4; a++) expect(t.dipole![k]![a]).toBeCloseTo(grey.dipole![a]!, 12);
+        expect(vdbFrameSpectralTransmittanceVoxel3d(spectralAt, grid, 0, cell, lights, [0, 1, 0], ms, -1, 1, { ambientDirections: directions, ambientDipole: matrix }).dipole).toBeUndefined();
+      }
+    }
   });
 });

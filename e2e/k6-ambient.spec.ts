@@ -9,7 +9,9 @@ import { collectErrors } from "./console-errors";
 // setting off the frames are the K6.1–K6.5 frames (k6-core.spec.ts covers those unchanged). K6.Q1a: the spectral kernels
 // (per-channel visibilities) and the ring turned by the frame's jitter. K6.Q1b: the `ambientProbe` A/B is deleted; the
 // light probe's sky up / down terms keep their own rows (`?mutate=probe-term` drops them from the twins). K6.Q1c: the ring is
-// fixed under jitter + temporal (D37 (5)); the 'volume' gathers' dipole phase weight (`?aoPhase=`, V128).
+// fixed under jitter + temporal (D37 (5)); the 'volume' gathers' dipole phase weight (`?aoPhase=`, V128). K6.Q1d: 'frame'
+// lighting's per-voxel dipole (the transmittance's dipole targets and the gather's weight; `?aoPhase=dipole` sets
+// `ambientPhaseFrame` too).
 const PAGE_URL = "/src/harness/k6-core.html";
 
 interface Stats {
@@ -39,7 +41,7 @@ async function run(page: Page, query: string, timeout = 300_000): Promise<Result
 const detail = (r: Result) => JSON.stringify(r, null, 2);
 
 type Key = "stats" | "transmittanceStats" | "gridStats" | "mipStats";
-const PROBES: { name: string; query: string; keys: Key[]; mutations: Record<string, Key> }[] = [
+const PROBES: { name: string; query: string; keys: Key[]; mutations: Record<string, Key | Key[]> }[] = [
   { name: "frame, single scattering, 4 pairs", query: "?probe=frame&ms=0&ao=4", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-pairs": "transmittanceStats", ao: "stats" } },
   { name: "frame, diffusion, 7 pairs, sparse, two groups", query: "?probe=frame&ao=7&source=sparse&groups=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-pairs": "transmittanceStats", ao: "stats" } },
   { name: "frame, 'octaves', 3 pairs", query: "?probe=frame&ms=octaves&ao=3", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-pairs": "transmittanceStats", octaves: "transmittanceStats" } },
@@ -71,6 +73,16 @@ const PROBES: { name: string; query: string; keys: Key[]; mutations: Record<stri
   { name: "gather, phase-weighted dipole-ms, diffusion, 2 pairs, sparse", query: "?probe=gather&ao=2&aoPhase=dipole-ms&source=sparse&lod=none", keys: ["stats"], mutations: { "ao-phase": "stats" } },
   { name: "spectral gather, phase-weighted dipole, single scattering, 4 pairs", query: "?probe=gather&spectral=1&ms=0&ao=4&aoPhase=dipole", keys: ["stats"], mutations: { "ao-phase": "stats", "ao-grey": "stats" } },
   { name: "spectral gather, phase-weighted dipole-ms, diffusion, 4 pairs", query: "?probe=gather&spectral=1&ao=4&aoPhase=dipole-ms", keys: ["stats"], mutations: { "ao-phase": "stats" } },
+  // K6.Q1d (V128): 'frame' lighting's per-voxel dipole (internal `ambientPhaseFrame`): the transmittance's dipole targets
+  // (grey: a fifth per cascade; spectral: group 0's three) and the gather's weight from them with its own ray; ?mutate=ao-phase
+  // drops b from the twins (both fail). Diffusion totals stay unweighted (the targets are still written).
+  { name: "frame, phase-weighted dipole, single scattering, 4 pairs", query: "?probe=frame&ms=0&ao=4&aoPhase=dipole", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"], "ao-pairs": "transmittanceStats" } },
+  { name: "frame, phase-weighted dipole, single scattering, 4 pairs, two cascades", query: "?probe=frame&ms=0&ao=4&aoPhase=dipole&cascades=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
+  { name: "frame, phase-weighted dipole, 'octaves', 3 pairs, Lorenz-Mie", query: "?probe=frame&ms=octaves&ao=3&aoPhase=dipole&phase=lorenz-mie", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
+  { name: "frame, phase-weighted dipole, 'outward' environment, 4 pairs", query: "?probe=frame&ms=0&ao=4&aoPhase=dipole&env=outward", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
+  { name: "frame, phase-weighted dipole, diffusion (unweighted), 4 pairs, sparse, two groups", query: "?probe=frame&ao=4&aoPhase=dipole&source=sparse&groups=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": "transmittanceStats", ao: "stats" } },
+  { name: "spectral frame, phase-weighted dipole, single scattering, 4 pairs", query: "?probe=frame&spectral=1&ms=0&ao=4&aoPhase=dipole", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"], "ao-grey": "transmittanceStats" } },
+  { name: "spectral frame, phase-weighted dipole, 'outward' environment, 3 pairs, two cascades", query: "?probe=frame&spectral=1&ms=0&ao=3&aoPhase=dipole&env=outward&cascades=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
 ];
 
 for (const p of PROBES) {
@@ -88,11 +100,13 @@ for (const p of PROBES) {
       expect(s.over, `${key}: ${detail(r)}`).toBeLessThanOrEqual(Math.floor(s.compared * 0.001));
       console.log(`[k6-ambient] ${p.name} ${key} on ${r.adapter}: ${s.compared} values, ${s.covered} non-zero, max ${s.maxUlp.toFixed(2)} f16 ulp, ${s.over} over`);
     }
-    for (const [m, key] of Object.entries(p.mutations)) {
+    for (const [m, keys] of Object.entries(p.mutations)) {
       const bad = await run(page, `${p.query}&mutate=${m}`);
       expect(bad.error, detail(bad)).toBeUndefined();
-      expect(bad[key]!.over, `mutation ${m} must fail ${key}: ${detail(bad)}`).toBeGreaterThan(Math.floor(bad[key]!.compared * 0.001));
-      console.log(`[k6-ambient] ${p.name} mutation ${m}: ${bad[key]!.over} of ${bad[key]!.compared} over (${key})`);
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        expect(bad[key]!.over, `mutation ${m} must fail ${key}: ${detail(bad)}`).toBeGreaterThan(Math.floor(bad[key]!.compared * 0.001));
+        console.log(`[k6-ambient] ${p.name} mutation ${m}: ${bad[key]!.over} of ${bad[key]!.compared} over (${key})`);
+      }
     }
     expect(errors).toEqual([]);
   });

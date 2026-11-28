@@ -195,6 +195,13 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   instead of walking the tree. `'f32'` is bit-identical to the tree sampler; `'f16'` is one hardware-filtered fetch
   within `vdbBrickHalfBound` of it. Off by default (it waits for the K6.T timing A/B); off, the WGSL and the frames are
   unchanged.
+- Core (K6.Q1d, D38 (1)): in `'volume'` lighting the shadowed ambient, hemisphere and light-probe light is weighted by the
+  medium's phase function (a dipole fit of the ambient-occlusion pairs: a position scatters toward the camera mostly the
+  light that crossed the medium behind it). Against a path-traced reference this removes most of the ambient-class error of
+  forward-scattering media (WDAS cloud + ambient +18.9 → +3.7 %, + light probe +27.8 → +5.0 %); small media move to their
+  sun-only error. `'volume'` frames with ambient-class light and multiple scattering off or `'octaves'` change; with
+  multiple scattering on (the `'volume'` default, diffusion) nothing changes. `'frame'` lighting is unchanged (its
+  phase-weighted form is an internal A/B).
 - Core (K6.Q1c, D37 (5)): with `ambientOcclusion`, `jitter` and `temporal` all on, the shadowed ambient's direction ring no
   longer turns per frame (K6.Q1a did; it averaged to the same picture within 0.1 points against the reference and left a
   small frame-to-frame shimmer). Jittered + temporal frames with ambient, hemisphere or light-probe light change a little;

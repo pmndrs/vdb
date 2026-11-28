@@ -140,8 +140,13 @@ async function main(): Promise<void> {
   // K6.Q1b: the size-adaptive shadow grid and its internal rule (internal field)
   if (params.has("shadowResMax")) cs.shadowResolutionMax = Number(params.get("shadowResMax"));
   if (params.has("shadowRule")) Object.assign(cs, { shadowResolutionRule: params.get("shadowRule") === "voxels" ? "voxels" : params.get("shadowRule") === "optical" ? "optical" : "both" });
-  // K6.Q1c `?aoPhase=isotropic|dipole|dipole-ms`: the distant light's phase weight ('volume' lighting; internal A/B)
-  if (params.has("aoPhase")) Object.assign(cs, { ambientPhase: params.get("aoPhase") === "dipole" ? "dipole" : params.get("aoPhase") === "dipole-ms" ? "dipole-ms" : "isotropic" });
+  // K6.Q1c `?aoPhase=isotropic|dipole|dipole-ms`: the distant light's phase weight (internal A/B; 'volume' lighting's
+  // `ambientPhase`, default 'dipole' since D38 (1)); K6.Q1d: also 'frame' lighting's `ambientPhaseFrame` ('dipole', else
+  // 'isotropic'; its default)
+  if (params.has("aoPhase")) {
+    const phase = params.get("aoPhase");
+    Object.assign(cs, { ambientPhase: phase === "dipole" ? "dipole" : phase === "dipole-ms" ? "dipole-ms" : "isotropic", ambientPhaseFrame: phase === "dipole" ? "dipole" : "isotropic" });
+  }
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

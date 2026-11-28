@@ -34,7 +34,7 @@ import {
   type VDBFrameSpectralShadow,
 } from "./spectral.js";
 import { vdbFrameOccludedTotal } from "./occluders.js";
-import { vdbFrameSpectralAmbientPairTotals, vdbFrameSpectralAmbientVisibility } from "./ambient.js";
+import { vdbFrameSpectralAmbientDipole, vdbFrameSpectralAmbientPairTotals, vdbFrameSpectralAmbientVisibility } from "./ambient.js";
 import { vdbFrameEnvironmentIrradiance, type VDBFrameEnvironmentFlags, type VDBFrameEnvironmentGpuResult } from "./environment-gpu.js";
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -85,6 +85,9 @@ export function vdbFrameSpectralGridDensityVoxel(world: Vec3, voxelSize: number,
 /** The spectral grid at a cascade's uvw: (extinction, absorption) of each channel (the two stacks). */
 export type VDBFrameSpectralGridAt = (cascade: number, uvw: Vec3) => { extinction: Vec3; absorption: Vec3 };
 
+/** The spectral transmittance targets of one voxel and slot group; K6.Q1d: group 0's `dipole` targets with `ambientDipole`. */
+export type VDBFrameSpectralTransmittanceTargets3d = [Vec4, Vec4, Vec4] & { dipole?: [Vec4, Vec4, Vec4] };
+
 /**
  * The spectral transmittance kernel at voxel `cell` of `cascade` for slot group `group` (his buildSpectralNodes on the
  * core's stacks): the 3 packed targets. Group 0: (sky up, sky down) and slot 0; group g: slots 2g − 1 and 2g; a slot
@@ -111,13 +114,20 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
      * 0's sky entry becomes the hemispherical visibilities of each channel (V up, V down). Default none (the sky totals).
      */
     ambientDirections?: readonly Vec3[] | null;
+    /**
+     * K6.Q1d (`ambientPhaseFrame: 'dipole'`): M⁺ / 2 of the directions (`vdbFrameAmbientDipoleMatrix`): group 0's result
+     * carries `dipole`, its 3 dipole targets (b of each channel, xyz; 0 where no extinction is near). Default none.
+     */
+    ambientDipole?: readonly number[] | null;
   } = {},
-): [Vec4, Vec4, Vec4] {
-  const ones: [Vec4, Vec4, Vec4] = [
+): VDBFrameSpectralTransmittanceTargets3d {
+  const ones: VDBFrameSpectralTransmittanceTargets3d = [
     [1, 1, 1, 1],
     [1, 1, 1, 1],
     [1, 1, 1, 1],
   ];
+  const dipoleOn = group === 0 && !!o.ambientDipole && !!o.ambientDirections && o.ambientDirections.length > 0;
+  if (dipoleOn) ones.dipole = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
   const octaves = o.octaves ?? vdbFrameOctavesOff;
   const world = vdbFrameGridVoxelWorld(grid, cascade, cell);
   const voxel = grid.gridVoxel[cascade]!;
@@ -170,7 +180,10 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
         return vdbFrameSpectralAmbientPairTotals(front, back, multipleScattering > 0, octaves, albedo);
       });
       const v = vdbFrameSpectralAmbientVisibility(totals);
-      return vdbFramePackSpectralGroup({ x: v[0], y: v[1] }, entry(slot(0)));
+      const packed: VDBFrameSpectralTransmittanceTargets3d = vdbFramePackSpectralGroup({ x: v[0], y: v[1] }, entry(slot(0)));
+      // K6.Q1d: the pairs' dipole of each channel
+      if (dipoleOn) packed.dipole = vdbFrameSpectralAmbientDipole(totals, dirs, o.ambientDipole!).map((b) => [...b, 0] as Vec4) as [Vec4, Vec4, Vec4];
+      return packed;
     }
     return vdbFramePackSpectralGroup({ x: total(up, down), y: total(down, up) }, entry(slot(0)));
   }
@@ -279,8 +292,11 @@ export interface VDBFrameSpectralSums {
 /** The inputs of {@link vdbFrameSpectralDensitySums}: the grey density inputs (hooks), the extinction spectrum, the environment term. */
 export interface VDBFrameSpectralDensityInputs3d extends Pick<VDBFrameDensityInputs, "froxelGrid" | "columns" | "range" | "projectionInverse" | "cameraWorld" | "viewToLocal" | "maxTexels" | "mipLevels" | "worldScale" | "subSteps" | "jitter" | "fadeRadius" | "opacity" | "baseColor" | "scatterColor" | "extinctionAt" | "stochastic" | "albedoAt" | "emissionAt"> {
   extinctionSpectrum: Vec3;
-  /** The environment irradiance added as albedo · E / π at the visible world and local position, given the albedo. */
-  environmentAt?: ((world: Vec3, local: Vec3, albedo: Vec3) => Vec3) | null;
+  /**
+   * The environment irradiance added as albedo · E / π at the visible world and local position, given the albedo (and,
+   * K6.Q1d, the froxel's unit view ray: the 'outward' term's visibilities take the dipole's phase weight).
+   */
+  environmentAt?: ((world: Vec3, local: Vec3, albedo: Vec3, ray: Vec3) => Vec3) | null;
 }
 
 /**
@@ -318,7 +334,10 @@ export function vdbFrameSpectralDensitySums(fragCoord: Vec2, p: VDBFrameSpectral
   const own = p.emissionAt ? p.emissionAt(local, lod) : ([0, 0, 0] as Vec3);
   const emission: Vec3 = map3((c) => own[c]! + p.scatterColor[c]!);
   if (p.environmentAt) {
-    const env = p.environmentAt(world, local, albedo);
+    const m = p.cameraWorld;
+    const seg: Vec3 = [viewFar[0] - viewNear[0], viewFar[1] - viewNear[1], viewFar[2] - viewNear[2]];
+    const ray = normalize3(map3((r) => m[r]! * seg[0] + m[4 + r]! * seg[1] + m[8 + r]! * seg[2]));
+    const env = p.environmentAt(world, local, albedo, ray);
     for (let c = 0; c < 3; c++) emission[c] = emission[c]! + (albedo[c]! * env[c]!) / Math.PI;
   }
   return {

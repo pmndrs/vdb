@@ -29,7 +29,7 @@ import {
   type Vec4,
 } from "./index.js";
 import { vdbFrameOccludedTotal } from "./occluders.js";
-import { vdbFrameAmbientPairTotals, vdbFrameAmbientVisibility } from "./ambient.js";
+import { vdbFrameAmbientDipole, vdbFrameAmbientPairTotals, vdbFrameAmbientVisibility } from "./ambient.js";
 
 /** Where the sub-volumes of a stack sit. */
 export interface VDBFrameStackLayout {
@@ -160,7 +160,16 @@ export interface VDBFrameTransmittanceModes3d {
    * fourth target's z, w become the hemispherical visibilities (V up, V down). Default none (1, 1).
    */
   ambientDirections?: readonly Vec3[] | null;
+  /**
+   * K6.Q1d (`ambientPhaseFrame: 'dipole'`): M⁺ / 2 of the directions (`vdbFrameAmbientDipoleMatrix`, row-major): the
+   * result's `dipole` is the fifth target, the pairs' dipole b (xyz, w 0; 0 where no extinction is near). Needs
+   * `ambientDirections`. Default none.
+   */
+  ambientDipole?: readonly number[] | null;
 }
+
+/** The grey transmittance targets of one voxel; K6.Q1d: `dipole`, the fifth target, with `modes.ambientDipole`. */
+export type VDBFrameTransmittanceTargets3d = [Vec4, Vec4, Vec4, Vec4] & { dipole?: Vec4 };
 
 /**
  * The transmittance pass (grey) at voxel `cell` of `cascade`, through a grid sampled by `gridAt(cascade, uvw)`
@@ -179,13 +188,15 @@ export function vdbFrameTransmittanceVoxel3d(
   jitter: number,
   visibility: ((slot: number, world: Vec3) => number) | null = null,
   modes: VDBFrameTransmittanceModes3d = {},
-): [Vec4, Vec4, Vec4, Vec4] {
-  const out: [Vec4, Vec4, Vec4, Vec4] = [
+): VDBFrameTransmittanceTargets3d {
+  const out: VDBFrameTransmittanceTargets3d = [
     [1, 1, 1, 1],
     [1, 1, 1, 1],
     [1, 1, 1, 1],
     [1, 1, 1, 1],
   ];
+  const dipoleOn = !!modes.ambientDipole && !!modes.ambientDirections && modes.ambientDirections.length > 0;
+  if (dipoleOn) out.dipole = [0, 0, 0, 0];
   const world = vdbFrameGridVoxelWorld(grid, cascade, cell);
   const voxel = grid.gridVoxel[cascade]!;
   const extinctionAt = (p: Vec3): Vec2 => {
@@ -247,15 +258,39 @@ export function vdbFrameTransmittanceVoxel3d(
     const v = vdbFrameAmbientVisibility(totals);
     out[3][2] = v[0];
     out[3][3] = v[1];
+    // K6.Q1d: the pairs' dipole b
+    if (dipoleOn) out.dipole = [...vdbFrameAmbientDipole(totals, dirs, modes.ambientDipole!), 0];
   }
   return out;
 }
+
+
 
 const smoothstep = (e0: number, e1: number, x: number) => {
   const t = Math.min(Math.max((x - e0) / (e1 - e0), 0), 1);
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * K6.Q1d: one stacked target at a world position (`targetAt(cascade, uvw)`; the dipole: `vdbFrameStackDipole`), blended
+ * toward the next cascade as {@link vdbFrameStackShadows}; `outside` outside the grid.
+ */
+export function vdbFrameStackTarget(targetAt: (cascade: number, uvw: Vec3) => number[], grid: VDBFrameGridLayout, world: Vec3, outside: readonly number[]): number[] {
+  const cascade = vdbFrameFindCascade(grid, world, 0);
+  if (cascade < 0) return [...outside];
+  const uvw = vdbFrameGridUvw(grid, cascade, world);
+  let out = targetAt(cascade, uvw);
+  const side = Math.min(uvw[0], uvw[1], uvw[2], 1 - uvw[0], 1 - uvw[1], 1 - uvw[2]);
+  const blend = 1 - smoothstep(0, 0.1, side);
+  if (blend > 0) {
+    const next = vdbFrameFindCascade(grid, world, cascade + 1);
+    if (next >= 0) {
+      const v = targetAt(next, vdbFrameGridUvw(grid, next, world));
+      out = out.map((x, c) => x + (v[c]! - x) * blend);
+    }
+  }
+  return out;
+}
 /**
  * sampleShadows on a stacked transmittance texture: the 4 targets at a world position (`targetAt(cascade, k, uvw)`),
  * 1 outside the grid, blended toward the next cascade within 10% of a cascade's sides.

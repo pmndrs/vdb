@@ -111,6 +111,10 @@ import {
   vdbFrameLightingFroxel,
   vdbFrameStackSample,
   vdbFrameStackShadows,
+  vdbFrameStackTarget,
+  vdbFrameAmbientDipoleMatrix as ambientDipoleMatrix,
+  vdbFrameAmbientPhaseWeight,
+  vdbFramePhaseLobes as phaseLobes,
   vdbFrameTransmittanceVoxel3d,
   vdbFrameAmbientDirections,
   vdbFrameMieLutWords,
@@ -299,10 +303,15 @@ const SPECTRAL_B: Partial<VDBFrameVolumeParams> = SPECTRAL ? { extinctionScale: 
 /** K6.Q1 `?ao=<pairs>` (`&aoSteps=`): the shadowed ambient in the frame and gather probes (0: off). */
 const AO_PAIRS = Number(params.get("ao") ?? 0);
 const AO_STEPS = Number(params.get("aoSteps") ?? 0);
-/** K6.Q1c `&aoPhase=dipole|dipole-ms` (gather probe, 'volume' lighting): the distant light's dipole phase weight (internal). */
+/**
+ * K6.Q1c `&aoPhase=dipole|dipole-ms` (gather probe, 'volume' lighting): the distant light's dipole phase weight (internal).
+ * K6.Q1d: `dipole` also sets 'frame' lighting's `ambientPhaseFrame` (frame probe: the dipole targets and the gather weight).
+ */
 const AO_PHASE = params.get("aoPhase") === "dipole" ? "dipole" : params.get("aoPhase") === "dipole-ms" ? "dipole-ms" : "isotropic";
 const AO_PHASE_MODE = AO_PHASE === "dipole" ? 1 : AO_PHASE === "dipole-ms" ? 2 : 0;
-const AO_SETTINGS = { ambientOcclusion: AO_PAIRS > 0, ambientOcclusionPairs: Math.max(1, AO_PAIRS), ambientOcclusionSteps: AO_STEPS, ambientPhase: AO_PHASE };
+const AO_SETTINGS = { ambientOcclusion: AO_PAIRS > 0, ambientOcclusionPairs: Math.max(1, AO_PAIRS), ambientOcclusionSteps: AO_STEPS, ambientPhase: AO_PHASE, ambientPhaseFrame: (AO_PHASE === "dipole" ? "dipole" : "isotropic") as "dipole" | "isotropic" };
+/** K6.Q1d: 'frame' lighting stores the pairs' dipole (`ambientPhaseFrame: 'dipole'` with AO pairs). */
+const FRAME_DIPOLE = AO_PAIRS > 0 && AO_PHASE === "dipole";
 /**
  * K6.Q1a `&aoJitter=<frameId>` (gather probe): jitter and temporal on, the first update at that frame id (the twins read
  * the same jitter). K6.Q1c (D37 (5)): the ambient ring stays fixed under jitter + temporal; ?mutate=ao-ring gives the
@@ -1339,10 +1348,16 @@ async function probeFrame(device: GPUDevice): Promise<void> {
             twoSided: MS_MODE === "two-sided" && MUTATE !== "two-sided",
             slotTotal,
             ambientDirections: MUTATE === "ao-pairs" ? AO_DIRECTIONS.slice(0, -1) : AO_DIRECTIONS,
+            // K6.Q1d: the fifth target (?mutate=ao-phase: the twin drops b)
+            ambientDipole: FRAME_DIPOLE ? (MUTATE === "ao-phase" ? [0, 0, 0, 0, 0, 0, 0, 0, 0] : ambientDipoleMatrix(AO_DIRECTIONS)) : null,
           });
           for (let k = 0; k < 4; k++) {
             const o = gt.transmittanceLayout.origins[4 * cc + k]!;
             compare(tstats, [cc, k, x, y, z], at(transStack, [o[0] + x, o[1] + y, o[2] + z]), t[k]!, 2, 2 ** -20);
+          }
+          if (FRAME_DIPOLE) {
+            const o = gt.transmittanceLayout.origins[4 * gt.cascades + cc]!;
+            compare(tstats, [cc, 4, x, y, z], at(transStack, [o[0] + x, o[1] + y, o[2] + z]), t.dipole!, 2, 2 ** -20);
           }
         }
   result.transmittanceStats = tstats;
@@ -1370,6 +1385,15 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const phase = vdbFramePhaseVector(phaseFields) as VDBFrameVec4;
   if (MUTATE === "mie") phase[3] = 0;
   const phaseSpectrum = vdbFramePhaseSpectrum(phaseFields) as VDBFrameVec3;
+  // K6.Q1d: the phase weight of the visibilities from the read-back dipole target (not on diffusion totals; ?mutate=ao-phase:
+  // the twin drops it)
+  const frameAmbientWeight =
+    FRAME_DIPOLE && !ms && layout.count > 0 && MUTATE !== "ao-phase"
+      ? (world: VDBFrameVec3, ray: VDBFrameVec3, up: number, down: number) => {
+          const b = vdbFrameStackTarget((cc, uvw) => vdbFrameStackSample(transStack, gt.transmittanceLayout.origins[4 * gt.cascades + cc]!, R, uvw), layout, world, [0, 0, 0, 0]);
+          return vdbFrameAmbientPhaseWeight(up, down, b[0]! * ray[0] + b[1]! * ray[1] + b[2]! * ray[2], phaseLobes(phase, phaseSpectrum));
+        }
+      : null;
   const octaves: VDBFrameVec4 = MUTATE === "octaves" ? [0, 0, 0, 0] : MS_OCTAVES;
   const sorted = lightRecords(lights);
   const sceneSlots = Math.min(sorted.length, 6);
@@ -1418,6 +1442,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
             octaves,
             occluderAt: densityOccluder,
             ambientOcclusion: AO_PAIRS > 0,
+            ambientWeight: frameAmbientWeight,
             environmentAt: environment
               ? (world, local, skyTotals) => {
                   const outward = MUTATE !== "env-outward" && local && Math.hypot(...local) > 1e-4 ? normalizeV(mat3Of(eyeWorld, mat3Of(r.localToView, local))) : ([0, 1, 0] as VDBFrameVec3);
@@ -1653,6 +1678,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     return { extinction: vdbFrameStackSample(shadowStack, o, R, uvw).slice(0, 3) as VDBFrameVec3, absorption: vdbFrameStackSample(absorptionStack, o, R, uvw).slice(0, 3) as VDBFrameVec3 };
   };
   const targetOrigin = (cc: number, group: number, k: number) => gt.transmittanceLayout.origins[3 * (group * layout.count + cc) + k]!;
+  // K6.Q1d: the dipole targets after every kept group's (channel k of cascade cc)
+  const dipoleOrigin = (cc: number, k: number) => gt.transmittanceLayout.origins[3 * gt.groups * gt.cascades + 3 * cc + k]!;
   const tstats = newStats(`2 f16 ulp (rgba16float spectral transmittance, ${slotGroups} slot group(s), vs vdbFrameSpectralTransmittanceVoxel3d on the read-back stacks)`);
   for (let group = 0; group < slotGroups; group++)
     for (let cc = 0; cc < layout.count; cc++)
@@ -1668,6 +1695,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
               sceneSlots,
               // K6.Q1a: group 0's sky entry holds the visibilities (?mutate=ao-pairs: one pair fewer)
               ambientDirections: MUTATE === "ao-pairs" ? AO_DIRECTIONS.slice(0, -1) : AO_DIRECTIONS,
+              // K6.Q1d: group 0's dipole targets (?mutate=ao-phase: the twin drops b)
+              ambientDipole: FRAME_DIPOLE ? (MUTATE === "ao-phase" ? [0, 0, 0, 0, 0, 0, 0, 0, 0] : ambientDipoleMatrix(AO_DIRECTIONS)) : null,
             });
             // ?mutate=ao-grey: group 0's visibilities grey (the green channel in every channel)
             if (MUTATE === "ao-grey" && twinGroup === 0 && AO_PAIRS > 0) {
@@ -1679,6 +1708,12 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
             for (let k = 0; k < 3; k++) {
               const o = targetOrigin(cc, group, k);
               compare(tstats, [group, cc, k, x, y, z], at(transStack, [o[0] + x, o[1] + y, o[2] + z]), t[k]!, 2, 2 ** -20);
+            }
+            if (FRAME_DIPOLE && group === 0) {
+              for (let k = 0; k < 3; k++) {
+                const o = dipoleOrigin(cc, k);
+                compare(tstats, [group, cc, 3 + k, x, y, z], at(transStack, [o[0] + x, o[1] + y, o[2] + z]), t.dipole![k]!, 2, 2 ** -20);
+              }
             }
           }
   result.transmittanceStats = tstats;
@@ -1702,6 +1737,15 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const phase = vdbFramePhaseVector(phaseFields) as VDBFrameVec4;
   if (MUTATE === "mie") phase[3] = 0;
   const phaseSpectrum = vdbFramePhaseSpectrum(phaseFields) as VDBFrameVec3;
+  // K6.Q1d: each channel's phase weight from the read-back dipole targets (not on diffusion totals; ?mutate=ao-phase drops it)
+  const frameAmbientWeight =
+    FRAME_DIPOLE && !ms && layout.count > 0 && MUTATE !== "ao-phase"
+      ? (world: VDBFrameVec3, ray: VDBFrameVec3, up: VDBFrameVec3, down: VDBFrameVec3): VDBFrameVec3 => {
+          const b = [0, 1, 2].map((k) => vdbFrameStackTarget((cc, uvw) => vdbFrameStackSample(transStack, dipoleOrigin(cc, k), R, uvw), layout, world, [0, 0, 0, 0]));
+          const dot = b.map((v) => v[0]! * ray[0] + v[1]! * ray[1] + v[2]! * ray[2]) as VDBFrameVec3;
+          return vdbFrameAmbientPhaseWeight(up, down, dot, phaseLobes(phase, phaseSpectrum));
+        }
+      : null;
   const octaves: VDBFrameVec4 = MUTATE === "octaves" ? [0, 0, 0, 0] : MS_OCTAVES;
   const sorted = lightRecords(lights);
   const projectionInverse = vdbMat4Invert(projection);
@@ -1741,7 +1785,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
             albedoAt: (local, lod) => albedoAt(r, local, readLod(r, lod)),
             emissionAt: (local, lod) => emissionAt(r, local, readLod(r, lod), r.emissionColor ?? null),
             environmentAt: environment
-              ? (world, local, albedo) => {
+              ? (world, local, albedo, ray) => {
                   const outward = MUTATE !== "env-outward" && Math.hypot(...local) > 1e-4 ? normalizeV(mat3Of(eyeWorld, mat3Of(r.localToView, local))) : ([0, 1, 0] as VDBFrameVec3);
                   const last = layout.count - 1;
                   const envGridAt = () => {
@@ -1750,7 +1794,10 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
                     return vdbFrameInsideGrid(R, uvw) ? (vdbFrameStackSample(envGridTex, [0, 0, 0], R, uvw).slice(0, 3) as VDBFrameVec3) : null;
                   };
                   const g0 = groupsAt(world)[0]!;
-                  const sky = vdbFrameUnpackSpectralGroup(g0[0]!, g0[1]!, g0[2]!).a;
+                  const entry = vdbFrameUnpackSpectralGroup(g0[0]!, g0[1]!, g0[2]!).a;
+                  // K6.Q1d: the 'outward' visibilities × the phase weight
+                  const w = AO_PAIRS > 0 && frameAmbientWeight ? frameAmbientWeight(world, ray, entry.x, entry.y) : ([1, 1, 1] as VDBFrameVec3);
+                  const sky = { x: entry.x.map((v, c) => v * w[c]!) as VDBFrameVec3, y: entry.y.map((v, c) => v * w[c]!) as VDBFrameVec3 };
                   return vdbFrameSpectralEnvironmentDensityTerm(env, envFlags, outward, [0, 1, 0], sky, albedo, envGridAt, octaves, AO_PAIRS > 0);
                 }
               : null,
@@ -1770,6 +1817,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
           skyDirection: [0, 1, 0],
           ...(MUTATE === "sky" || !TWIN_PROBE ? {} : { lightProbe: TWIN_PROBE }),
           ambientOcclusion: AO_PAIRS > 0 && MUTATE !== "ao",
+          ambientWeight: frameAmbientWeight,
           lights: sorted.map((l) => ({ position: l.position, color: [l.color[0], l.color[1], l.color[2]] as VDBFrameVec3, spot: l.spot, penumbra: l.color[3], falloff: l.falloff })),
           shadowLightCount: MUTATE === "slots" ? 0 : sceneSlots,
           phase,

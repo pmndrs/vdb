@@ -803,3 +803,13 @@ From v1; details in docs/archive/handoffs/.
   boundary (V202): compare point bakes with his by header and per-chunk hashes, allowing the recorded points.
 - Demo 14 `?source=wvdb&stream=<KiB>` paces one piece per PRESENTED frame (`state.frames`), not per rAF: a readback
   frame on loaded SwiftShader takes longer than many rAFs, so rAF pacing finishes the stream before any frame shows.
+- K6.Q1d (D38 (1)): `ambientPhase` (internal) defaults to `'dipole'`, but it weights only non-diffusion totals, so 'volume'
+  frames move only with ambient-class light AND multiple scattering off or `'octaves'` ('neural' runs as diffusion in
+  'volume'). A 'volume' A/B row for the old isotropic estimate needs `?aoPhase=isotropic` (k3-frame, k6-scene); the k6-core
+  probes set the phase explicitly. In those harnesses `?aoPhase=dipole` also sets 'frame' lighting's `ambientPhaseFrame`.
+- K6.Q1d: with `ambientPhaseFrame: 'dipole'` the transmittance stack holds the pairs' dipole AFTER every slot-group
+  target: grey layout index 4C + c, spectral 3·G·C + 3c + k (C the ALLOCATED cascades, G the kept groups), and the
+  uniform `transmittanceOrigin[VDB_FRAME_DIPOLE_ORIGIN (48) + c]` (spectral `+ 3c + k`). A probe or twin that reads the
+  stack must index it so; the targets exist only while the setting is on (a toggle reallocates the grid).
+- K6.Q1d: the grey 'frame' gather scales the visibilities by the GREEN channel of the phase weight (the slots hold the
+  green phase too); per-channel g (`phaseGExponent`) is per channel only in spectral media.

@@ -701,6 +701,12 @@ export interface VDBFrameDensityInputs {
   occluderAt?: ((index: number, world: Vec3) => number) | null;
   /** K6.Q1 shadowed ambient: the sky up / down totals are the fourth target's hemispherical visibilities (z, w). */
   ambientOcclusion?: boolean;
+  /**
+   * K6.Q1d (`ambientPhaseFrame: 'dipole'`, no diffusion totals): the phase weight of the visibilities at the visible
+   * world position along the froxel's unit view ray, given them (up, down): both × its green channel. The core reads
+   * the dipole target there (`vdbFrameStackTarget`) and `vdbFrameAmbientPhaseWeight`. Default none (1).
+   */
+  ambientWeight?: ((world: Vec3, ray: Vec3, up: number, down: number) => Vec3) | null;
 }
 
 /**
@@ -833,8 +839,10 @@ function densityFroxelTail(
   shadow0[1] = vdbFrameShadowTotal(shadow0[1]!, octaves);
   // K6.Q1: the hemispherical visibilities replace the sky totals
   if (p.ambientOcclusion) {
-    shadow0[0] = sh[3]![2]!;
-    shadow0[1] = sh[3]![3]!;
+    // K6.Q1d: × the phase weight of the pairs' dipole (green)
+    const w = p.ambientWeight ? p.ambientWeight(visibleWorld, ray, sh[3]![2]!, sh[3]![3]!)[1] : 1;
+    shadow0[0] = sh[3]![2]! * w;
+    shadow0[1] = sh[3]![3]! * w;
   }
   const ext = (v: number[]) => v.map((x) => Math.min(x * extinction, 6.0e4)) as Vec4;
   const own = p.emissionAt && visibleLocal ? p.emissionAt(visibleLocal, at!.lod) : ([0, 0, 0] as Vec3);

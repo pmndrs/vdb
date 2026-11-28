@@ -187,13 +187,22 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
   shadowResolutionRule: "both" | "optical" | "voxels";
   /**
    * K6.Q1c (V128): the phase weight of the shadowed distant light (ambient, hemisphere, probe) in 'volume' lighting with
-   * `ambientOcclusion`. `'isotropic'` (default, K6.Q1: the solid-angle mean of the pair totals); `'dipole'`: a dipole fit
-   * to the pair totals, T(ω) ≈ a + b·ω, weighted by the phase's mean cosine g (∫ p T dω = a − g b·ω_cam), every distant
-   * term × clamp(a − g b·ω_cam, 0, 1) / a, except on diffusion totals (multiple scattering on: isotropic, the white
-   * furnace holds); `'dipole-ms'`: on diffusion totals too. 'frame' lighting ignores it (no per-voxel dipole yet). An
-   * A/B setting (K6-Q1c handoff).
+   * `ambientOcclusion`. `'dipole'` (default since D38 (1)): a dipole fit to the pair totals, T(ω) ≈ a + b·ω, weighted by
+   * the phase's mean cosine g (∫ p T dω = a − g b·ω_cam), every distant term × clamp(a − g b·ω_cam, 0, 1) / a, except on
+   * diffusion totals (multiple scattering on: isotropic, the white furnace holds); `'isotropic'` (K6.Q1: the solid-angle
+   * mean of the pair totals); `'dipole-ms'`: on diffusion totals too (rejected in the A/B). 'frame' lighting reads
+   * `ambientPhaseFrame`. Internal (K6-Q1c handoff).
    */
   ambientPhase: "isotropic" | "dipole" | "dipole-ms";
+  /**
+   * K6.Q1d (V128): the same phase weight in 'frame' lighting with `ambientOcclusion`. `'isotropic'` (default): the
+   * hemispherical visibilities as K6.Q1. `'dipole'`: the transmittance pass also stores the pairs' dipole b per grid
+   * voxel (one more rgba16float target per cascade, +8 B per voxel; spectral: 3 targets, +24 B), and the gather scales
+   * the visibilities by Σ_lobes w_i clamp(a + g_i b·r, 0, 1) / a with its own view ray r (a = (V up + V down) / 2), except
+   * on diffusion totals (multiple scattering on). b is view-independent: no redraw on camera moves. An A/B setting
+   * (K6-Q1d handoff).
+   */
+  ambientPhaseFrame: "isotropic" | "dipole";
   /**
    * K6.Na: the evaluator of `'neural'` / `'mlp'` (EXPERIMENTAL). `'generic'` (default, K6.3): scalar loops over a flat
    * weight array. `'packed'`: the layer layout of the pmndrs neural tooling (pmndrs/denoiser `denoiser-wgsl`: mat4x4 per
@@ -261,7 +270,8 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     multiScaleEdge: "zero",
     multiScaleSigma: "his",
     shadowResolutionRule: "both",
-    ambientPhase: "isotropic",
+    ambientPhase: "dipole",
+    ambientPhaseFrame: "isotropic",
     mlpRuntime: "generic",
     densityFilter: "trilinear",
     occlusion: true,

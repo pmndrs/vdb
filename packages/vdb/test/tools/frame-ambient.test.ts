@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   VDB_FRAME_AMBIENT_MAX_PAIRS,
   vdbFrameAmbientDipoleMatrix,
+  vdbFrameAmbientDipole,
+  vdbFrameSpectralAmbientDipole,
+  vdbFrameAmbientPhaseWeight,
   vdbFrameAmbientDirections,
   vdbFrameAmbientPhaseFactor,
   vdbFramePhaseLobes,
@@ -260,5 +263,61 @@ describe("K6.Q1c the distant light's phase weight (V128)", () => {
     expect(Math.abs(perLobe / exact - 1)).toBeLessThan(0.35);
     // forward: both near the exact (most light comes from the open side)
     expect(Math.abs((0.5 * vdbFrameAmbientPhaseFactor(totals, dirs, m, [0, 1, 0], lobes)[0]!) / exactDual([0, 1, 0]) - 1)).toBeLessThan(0.1);
+  });
+});
+
+// K6.Q1d: 'frame' lighting stores the pairs' dipole b per grid voxel (view-independent) and the gather weights the
+// visibilities with b · r and its own ray: the two must give the 'volume' lighting factor (V185) for every ray.
+describe("K6.Q1d the per-voxel dipole ('frame' lighting)", () => {
+  let seed = 11;
+  const rand = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+  const unit = (v: readonly number[]): V3 => {
+    const l = Math.hypot(v[0]!, v[1]!, v[2]!);
+    return [v[0]! / l, v[1]! / l, v[2]! / l];
+  };
+
+  it("b recovers a linear T exactly (4–8 pairs) and is in the pairs' span with 1–3", () => {
+    const b: V3 = [0.2, -0.15, 0.1];
+    for (let n = 1; n <= VDB_FRAME_AMBIENT_MAX_PAIRS; n++) {
+      const dirs = vdbFrameAmbientDirections([0.1, 1, -0.2], n);
+      const totals = dirs.map((w) => [0.45 + dot(b, w), 0.45 - dot(b, w)] as [number, number]);
+      const fit = vdbFrameAmbientDipole(totals, dirs, vdbFrameAmbientDipoleMatrix(dirs));
+      if (n >= 4) for (let i = 0; i < 3; i++) expect(fit[i]).toBeCloseTo(b[i]!, 12);
+      // 1 pair: along the sky only (b's projection on it)
+      if (n === 1) {
+        const s = dirs[0]!;
+        for (let i = 0; i < 3; i++) expect(fit[i]).toBeCloseTo(dot(b, s) * s[i]!, 12);
+      }
+    }
+  });
+
+  it("the stored b and the gather's weight equal the 'volume' factor for any ray, phase and spectrum (random totals)", () => {
+    for (let trial = 0; trial < 40; trial++) {
+      const n = 1 + Math.floor(rand() * VDB_FRAME_AMBIENT_MAX_PAIRS);
+      const dirs = vdbFrameAmbientDirections(unit([rand() - 0.5, 1, rand() - 0.5]), n);
+      const m = vdbFrameAmbientDipoleMatrix(dirs);
+      const totals = dirs.map(() => [[rand(), rand(), rand()] as V3, [rand(), rand(), rand()] as V3] as [V3, V3]);
+      const r = unit([rand() - 0.5, rand() - 0.5, rand() - 0.5]);
+      const lobes = vdbFramePhaseLobes([0.2 + rand() * 0.7, -0.4 * rand(), rand() * 0.4, trial % 5 === 0 ? 1 : 0], [0.7 + rand() * 0.6, 0.7 + rand() * 0.6, trial % 2]);
+      const volume = vdbFrameAmbientPhaseFactor(totals, dirs, m, r, lobes);
+      // 'frame': b per channel (the transmittance pass) and the visibilities (V up, V down) per channel
+      const b = vdbFrameSpectralAmbientDipole(totals, dirs, m);
+      const up = [0, 1, 2].map((c) => totals.reduce((s, t) => s + t[0][c]!, 0) / n) as V3;
+      const down = [0, 1, 2].map((c) => totals.reduce((s, t) => s + t[1][c]!, 0) / n) as V3;
+      const frame = vdbFrameAmbientPhaseWeight(up, down, b.map((v) => dot(v, r)) as V3, lobes);
+      for (let c = 0; c < 3; c++) expect(frame[c]).toBeCloseTo(volume[c]!, 12);
+      // grey: the green channel's b alone
+      const grey = vdbFrameAmbientDipole(totals.map((t) => [t[0][1], t[1][1]] as [number, number]), dirs, m);
+      for (let i = 0; i < 3; i++) expect(grey[i]).toBeCloseTo(b[1][i]!, 12);
+    }
+  });
+
+  it("an unoccluded voxel (T = 1 everywhere) stores b = 0 and weighs 1; a = 0 weighs 1", () => {
+    const dirs = vdbFrameAmbientDirections([0, 1, 0], 4);
+    const m = vdbFrameAmbientDipoleMatrix(dirs);
+    expect(vdbFrameAmbientDipole(dirs.map(() => [1, 1] as [number, number]), dirs, m).map((v) => Math.abs(v) < 1e-15)).toEqual([true, true, true]);
+    const lobes = vdbFramePhaseLobes([0.8, -0.3, 0.2, 0], [1, 1, 0]);
+    expect(vdbFrameAmbientPhaseWeight(1, 1, 0, lobes)).toEqual([1, 1, 1]);
+    expect(vdbFrameAmbientPhaseWeight(0, 0, 0.3, lobes)).toEqual([1, 1, 1]);
   });
 });

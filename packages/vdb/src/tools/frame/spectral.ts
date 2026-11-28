@@ -461,6 +461,11 @@ export interface VDBFrameSpectralLightingInputs {
   occluderAt?: ((index: number, world: Vec3) => number) | null;
   /** K6.Q1a shadowed ambient: group 0's sky entry holds the hemispherical visibilities (no totals); ambient × their mean. */
   ambientOcclusion?: boolean;
+  /**
+   * K6.Q1d (`ambientPhaseFrame: 'dipole'`, no diffusion totals): the phase weight of each channel's visibilities at the
+   * lit world position along the unit view ray, given them (up, down): both × it. Default none (1).
+   */
+  ambientWeight?: ((world: Vec3, ray: Vec3, up: Vec3, down: Vec3) => Vec3) | null;
 }
 
 /** three's `getShIrradianceAt` (L2 SH irradiance of a light probe at a unit normal). */
@@ -517,8 +522,10 @@ export function vdbFrameSpectralLightingFroxel(
   const slotEntry = (slot: number) => (slot === 0 ? groups[0]!.b : slot % 2 === 1 ? groups[(slot + 1) / 2]!.a : groups[slot / 2]!.b);
   // K6.Q1a: with the shadowed ambient the sky entry holds the visibilities (totals already)
   const ao = !!inputs.ambientOcclusion;
-  const skyUp = (ao ? groups[0]!.a.x : vdbFrameSpectralShadowTotal(groups[0]!.a.x, octaves, albedo)).map((v) => v * 0.5) as Vec3;
-  const skyDown = (ao ? groups[0]!.a.y : vdbFrameSpectralShadowTotal(groups[0]!.a.y, octaves, albedo)).map((v) => v * 0.5) as Vec3;
+  // K6.Q1d: × the phase weight of the pairs' dipole
+  const aoWeight: Vec3 = ao && inputs.ambientWeight ? inputs.ambientWeight(world, ray, groups[0]!.a.x, groups[0]!.a.y) : [1, 1, 1];
+  const skyUp = (ao ? groups[0]!.a.x.map((v, c) => v * aoWeight[c]!) : vdbFrameSpectralShadowTotal(groups[0]!.a.x, octaves, albedo)).map((v) => v * 0.5) as Vec3;
+  const skyDown = (ao ? groups[0]!.a.y.map((v, c) => v * aoWeight[c]!) : vdbFrameSpectralShadowTotal(groups[0]!.a.y, octaves, albedo)).map((v) => v * 0.5) as Vec3;
   const sky = normalize3(inputs.skyDirection ?? [0, 1, 0]);
   const probe = (n: Vec3): Vec3 => (!inputs.lightProbe ? [0, 0, 0] : vdbShIrradianceAt(n, inputs.lightProbe));
   const probeUp = probe(sky);
