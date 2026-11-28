@@ -85,6 +85,9 @@ const EXTRA_QUERY = arg("query", "") ? `&${String(arg("query", ""))}` : "";
 // K6.R2: --refQuery=<a=b> appends to every reference query (e.g. envSampling=phase); --batches= the default batch cap
 // (groups may set their own `maxBatches` / `budget`); --ppd= FLIP's pixels per degree at 1280 pixels across (default 67.02)
 const REF_QUERY = arg("refQuery", "") ? `&${String(arg("refQuery", ""))}` : "";
+// an explicit --batches / --budget overrides a group's own cap
+const BATCHES_SET = arg("batches", null) !== null;
+const BUDGET_SET = arg("budget", null) !== null;
 const BATCHES = Number(arg("batches", 65536));
 const PPD_1280 = Number(arg("ppd", 67.0206));
 
@@ -649,7 +652,7 @@ try {
         if (g.lighting === "frame" && s && !["henyey-greenstein", "dual-lobe", "isotropic", "lorenz-mie", "lorenz-mie-rgb"].includes(s.phase)) console.warn(`  phase ${s.phase}: the reference uses HG g = ${phase[0]}`);
         query = `case=report&scenario=${g.scenario}&lighting=${lighting}&phase=${phase.join(",")}${g.mie ? `&mie=${g.mie}` : ""}${g.env ? `&env=${g.env}` : ""}${g.refExtra ?? ""}`;
       } else query = `case=scene&scene=${g.scene}&lighting=${lighting}`;
-      const common = `&w=${gw}&h=${gh}&spp=${SPP}&target=${TARGET}&check=${CHECK}&budget=${g.budget ?? BUDGET}&batches=${g.maxBatches ?? BATCHES}${REF_QUERY}`;
+      const common = `&w=${gw}&h=${gh}&spp=${SPP}&target=${TARGET}&check=${CHECK}&budget=${BUDGET_SET ? BUDGET : (g.budget ?? BUDGET)}&batches=${BATCHES_SET ? BATCHES : (g.maxBatches ?? BATCHES)}${REF_QUERY}`;
       const entry = {};
       for (const [kind, bounces] of g.singleOnly ? [["single", 1]] : [["full", MAX_BOUNCES], ["single", 1]]) {
         process.stdout.write(`  reference ${lighting} ${kind === "full" ? `(multiple scattering, ≤ ${MAX_BOUNCES} bounces)` : "(single scattering)"} … `);

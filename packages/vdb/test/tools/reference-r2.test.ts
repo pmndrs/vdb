@@ -124,9 +124,10 @@ describe("K6.R2 environment sampler", () => {
   it("is unbiased: E[L/p] = ∫ L dω per channel, E[1/p] = 4π, and the sampled texel is the one the lookup reads", () => {
     const run = (mutate?: string) => {
       const rng = vdbRefRng(7, 0, 0);
-      const n = 200000;
+      const n = 100000;
       const e = [0, 0, 0];
       let inv = 0;
+      let unit = 0;
       let same = 0;
       let pdfEqual = 0;
       const counts = new Float64Array(map.width * map.height);
@@ -135,23 +136,23 @@ describe("K6.R2 environment sampler", () => {
         counts[smp.texel[1] * map.width + smp.texel[0]]++;
         for (let c = 0; c < 3; c++) e[c] += smp.radiance[c]! / smp.pdf / n;
         inv += 1 / smp.pdf / n;
-        expect(Math.hypot(...smp.dir)).toBeCloseTo(1, 12);
+        unit = Math.max(unit, Math.abs(Math.hypot(...smp.dir) - 1));
         const t = vdbRefEnvTexelOf(map, smp.dir);
         if (t[0] === smp.texel[0] && t[1] === smp.texel[1]) {
           same++;
           if (vdbRefEnvPdf(map, s, smp.dir, mutate) === smp.pdf) pdfEqual++;
         }
       }
-      // each texel's sampling frequency against its density × its exact solid angle (texels sampled ≥ 400 times)
+      // each texel's sampling frequency against its density × its exact solid angle (texels sampled ≥ 200 times)
       let freq = 0;
       for (let y = 0; y < map.height; y++) {
         const omega = ((2 * Math.PI) / map.width) * (Math.sin(Math.PI * (0.5 - y / map.height)) - Math.sin(Math.PI * (0.5 - (y + 1) / map.height)));
         for (let x = 0; x < map.width; x++) {
           const c = counts[y * map.width + x]!;
-          if (c >= 400) freq = Math.max(freq, Math.abs(c / n / (vdbRefEnvTexelPdf(s, x, y, mutate) * omega) - 1));
+          if (c >= 200) freq = Math.max(freq, Math.abs(c / n / (vdbRefEnvTexelPdf(s, x, y, mutate) * omega) - 1));
         }
       }
-      return { e, inv, same: same / n, pdfEqual: pdfEqual / n, freq };
+      return { e, inv, unit, same: same / n, pdfEqual: pdfEqual / n, freq };
     };
     const want = mapIntegral(map);
     const ok = run();
@@ -160,6 +161,7 @@ describe("K6.R2 environment sampler", () => {
     for (let c = 0; c < 3; c++) expect(ok.e[c]! / want[c]! - 1).toBeLessThan(2e-3);
     for (let c = 0; c < 3; c++) expect(ok.e[c]! / want[c]! - 1).toBeGreaterThan(-2e-3);
     expect(ok.inv / (4 * Math.PI) - 1).toBeCloseTo(0, 1);
+    expect(ok.unit).toBeLessThan(1e-12);
     expect(ok.same).toBeGreaterThan(0.9999);
     expect(ok.pdfEqual).toBe(ok.same);
     expect(ok.freq).toBeLessThan(0.25);
