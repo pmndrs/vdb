@@ -749,3 +749,32 @@ From v1; details in docs/archive/handoffs/.
   −28.9 % with one clamp, −15.3 % per lobe; the isotropic reference row is −12.7 %).
 - K6.Q1c: `vdbFrameAmbientPhaseFactor` needs M⁺ of the PACKED directions (`vdbFrameAmbientDipoleMatrix`): with 1–3 pairs M
   is singular (pseudo-inverse), and a twin that drops a pair (`?mutate=ao-pairs`) must still use the renderer's matrix.
+- K6.Nb `mlpReach`: 'world' and 'grid' are the same numbers only when the last cascade's voxel equals the side-64 voxel.
+  The shift is per grid, not per axis: an anisotropic box (WDAS at 64: voxels 8, 8, 16) feeds the network anisotropic
+  mip boxes, which training never saw (the procedural boxes give cubic voxels at 64); the adaptive side 80 gives WDAS cubic
+  8³ voxels, and 'world' then reads isotropic 16³ boxes (WDAS 'neural' −31.5 → −23.4 %).
+- K6.Nb datasets have 50 floats a sample (the K6.N 27, then g, side, the 'world' shift and the 'world' inputs);
+  `train.mjs` / `eval.mjs` read `sampleFloats` from the `.json` beside the `.bin` (27 when it is missing). At side 64 and
+  g 0.8 the first 27 floats equal a K6.N dataset's bit for bit (`--first=` parts concatenate).
+- `scripts/k6/neural/*.mjs` are read at every `node` launch: a dataset chain (one `node` per set) picks up an edit made
+  between two sets. Don't edit the trainer sources while a chain runs; `--bootstrap=<weights .ts>` also reads the weights
+  module at each launch.
+- Low-noise eval targets are expensive in thick albedo-1 scenes (paths run up to 4096 bounces): `--paths=64,2048,0.04` took
+  ~45 min for 300 scenes at load 60–180. Bias needs no low-noise target (noise is unbiased); `--paths=32,512,0.08` is enough
+  for A/Bs.
+- zsh does not split an unquoted `$VAR` into words: `npx vitest run $TESTS` with two paths ran no tests ("No test files
+  found") and a mutation script reported nothing. Use `${=TESTS}` (or bash).
+- A reference-report row can sit for 25+ min on its first frame while another agent's reference render holds the GPU
+  (Chrome at 0 % CPU, nothing in the log): kill your run (by cwd) and rerun it; `rm artifacts/k6-reference/report.json`
+  first, or the next report merges the killed run's stale groups ("kept" groups of `report.json`).
+- K6.Nb `scene-finetune.mjs` (D38 (3) research): its CPU features of WDAS are an approximation of the GPU's (a box pyramid at
+  the grid density pass's lod); its per-voxel CPU bias did not predict the frame's (sun voxels −7 → −16 % on CPU while the
+  frame moved −31.5 → −21.8 %). Judge a fine-tune in the reference report, not on CPU voxels. Its weights are WDAS-derived:
+  `artifacts/` and a copy's `fixtures/k6-neural/` only, never committed or shipped (D35 (2)).
+- K6.Nb: the renderer's default is `mlpReach: 'world'`, but k6-core's probes set `'grid'` unless the query has
+  `?mlpReach=world` (the K6.3 rows stay as they were). An `extra: 'g'` network needs the option on load
+  (`vdbFrameMlpFromTza(bytes, { extra: 'g' })`, `?mlpUrl=…&mlpExtra=g`): a `.tza` has no attributes, and without it the
+  levels come out as (21 − 2) / 3.
+- The phase's mean cosine is not a usable anisotropy input for dual-lobe scenes: a network trained on single-lobe g with it
+  wins on the CPU and loses the reference report (12.0 vs 10.0 %, K6.Nb). Judge a trainer variant in the report, not on the
+  CPU fresh seed alone.

@@ -229,6 +229,17 @@ const K63_PROBES: { name: string; query: string; keys: K63Key[]; mutations: Reco
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     mutations: { "mlp-weights": "transmittanceStats", "wgsl-mlp-packed": "transmittanceStats" },
   },
+  // K6.Nb: 'world' feature reaches (`mlpReach: 'world'`; R = 16 here, so the shift is −2 and the reach a quarter voxel)
+  {
+    name: "frame, 'mlp' world reaches (K6.Nb)",
+    query: "?probe=frame&ms=mlp&mlpReach=world",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "mlp-reach": "transmittanceStats", "wgsl-mlp-reach": "transmittanceStats" },
+  },
+  // K6.Nb: an `extra: 'g'` network (the anisotropy input: the phase's mean cosine), both evaluators
+  { name: "frame, 'mlp' with a 'g' input (K6.Nb)", query: "?probe=frame&ms=mlp&mlpReach=world&mlpExtra=g", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-g": "transmittanceStats", "wgsl-mlp-g": "transmittanceStats" } },
+  { name: "frame, 'mlp' with a 'g' input, packed, henyey-greenstein (K6.Nb)", query: "?probe=frame&ms=mlp&mlpExtra=g&mlpRuntime=packed&phase=henyey-greenstein", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-g": "transmittanceStats" } },
+  { name: "frame, 'neural' world reaches, packed, sparse, two groups (K6.Nb)", query: "?probe=frame&ms=neural&mlpReach=world&mlpRuntime=packed&source=sparse&groups=2", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-reach": "transmittanceStats" } },
   { name: "frame, 'neural' packed evaluator, sparse, two groups (K6.Na)", query: "?probe=frame&ms=neural&mlpRuntime=packed&source=sparse&groups=2", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "wgsl-mlp-packed": "transmittanceStats" } },
   { name: "frame, 'multi-scale' (edge zero)", query: "?probe=frame&ms=multi-scale", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-edge": "mipStats", "ms-levels": "transmittanceStats" } },
   { name: "frame, 'multi-scale' (edge clamp, 4 levels)", query: "?probe=frame&ms=multi-scale&edge=clamp&levels=4", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-edge": "mipStats" } },

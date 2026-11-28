@@ -8,6 +8,9 @@
  * (K6.8: always the core; `?backend=` is ignored), `?w=&h=` (default 1280 × 720), `?froxels=WxHxD`
  * (default his 512x512x24), `?lod=` (sparse sources: default 'coarse-pyramid', D28), `?shadowRes=`, `?shadowSteps=`.
  * K6.Q1b: `?shadowResMax=` (the size-adaptive shadow grid), `?shadowRule=both|optical|voxels` (its internal A/B rule).
+ * K6.Nb: `?mlpReach=grid|world` (the MLP feature reaches, internal; default 'world'), `?mlpUrl=/fixtures/<x>.tza` (another
+ * network for 'neural': research weights such as scripts/k6/neural/scene-finetune.mjs's, never shipped; `&mlpExtra=g`: an
+ * `extra: 'g'` network, the anisotropy input).
  * A spectral scene (`def.spectral`) turns the renderer's `spectral` on.
  * Jitter and temporal reprojection off (deterministic) unless the K6.Q1b multi-frame mode asks: `?frames=N` draws N frames
  * (default 4: the warm-up) with `?jitter=1` and / or `?temporal=1`; the image is the last frame, or with `?average=K` the
@@ -21,6 +24,7 @@ import { WebGPURenderer } from "three/webgpu";
 import { VDBFrameRenderer, VDBFrameVolume, VDBGridNode, vdbDenseTextures, vdbSparseSource, type VDBFrameMultipleScatteringMode, type VDBSparseLod, type VDBThreeVolumeSource } from "@pmndrs/vdb/three";
 import { VDBGridPool } from "@pmndrs/vdb";
 import { K6_SCENES, k6LoadAsset, k6SceneFrame, k6SparseBox, type K6Lighting } from "./k6-scenes.js";
+import { vdbFrameMlpFromTza } from "../../../packages/vdb/src/tools/internal.js";
 
 
 interface Result {
@@ -130,6 +134,10 @@ async function main(): Promise<void> {
   if (params.has("msSigma")) Object.assign(cs, { multiScaleSigma: params.get("msSigma") === "paper" ? "paper" : "his" });
   // K6.Na `?mlpRuntime=packed`: the packed MLP evaluator of 'neural' / 'mlp' (an internal core setting)
   if (params.has("mlpRuntime")) Object.assign(cs, { mlpRuntime: params.get("mlpRuntime") === "packed" ? "packed" : "generic" });
+  // K6.Nb `?mlpReach=world`: the MLP features at the side-64 reaches on any grid side (an internal core setting);
+  // `?mlpUrl=/fixtures/<path>.tza`: another network (research weights, e.g. a per-scene fine-tune; never shipped)
+  if (params.has("mlpReach")) Object.assign(cs, { mlpReach: params.get("mlpReach") === "world" ? "world" : "grid" });
+  if (params.has("mlpUrl")) frameRenderer.mlp = vdbFrameMlpFromTza(await (await fetch(params.get("mlpUrl")!)).arrayBuffer(), { name: params.get("mlpUrl")!, ...(params.get("mlpExtra") === "g" ? { extra: "g" as const } : {}) });
   if (params.has("ao")) cs.ambientOcclusion = params.get("ao") === "1";
   if (params.has("aoPairs")) cs.ambientOcclusionPairs = Number(params.get("aoPairs"));
   if (params.has("aoSteps")) cs.ambientOcclusionSteps = Number(params.get("aoSteps"));

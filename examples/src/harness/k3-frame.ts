@@ -71,6 +71,7 @@ import {
   vdbFrameBlackbodyTable,
   vdbFrameEmissionLutRow,
   vdbSrgbOetf,
+  vdbFrameMlpFromTza,
   vdbSrgbEotf as vdbSrgbEotfLocal,
   wvdbDenseVolume,
   type VDBColorMatchingFunctions,
@@ -742,6 +743,9 @@ async function main(): Promise<void> {
   if (params.has("msSigma")) Object.assign(s, { multiScaleSigma: params.get("msSigma") === "paper" ? "paper" : "his" });
   // K6.Na `?mlpRuntime=packed`: the packed MLP evaluator of 'neural' / 'mlp' (an internal core setting)
   if (params.has("mlpRuntime")) Object.assign(s, { mlpRuntime: params.get("mlpRuntime") === "packed" ? "packed" : "generic" });
+  // K6.Nb `?mlpReach=world` (the side-64 feature reaches, internal) and `?mlpUrl=/fixtures/<path>.tza` (research weights)
+  if (params.has("mlpReach")) Object.assign(s, { mlpReach: params.get("mlpReach") === "world" ? "world" : "grid" });
+  if (params.has("mlpUrl")) frameRenderer.mlp = vdbFrameMlpFromTza(await (await fetch(params.get("mlpUrl")!)).arrayBuffer(), { name: params.get("mlpUrl")!, ...(params.get("mlpExtra") === "g" ? { extra: "g" as const } : {}) });
   if (params.has("ao")) s.ambientOcclusion = params.get("ao") === "1";
   if (params.has("aoPairs")) s.ambientOcclusionPairs = Number(params.get("aoPairs"));
   if (params.has("aoSteps")) s.ambientOcclusionSteps = Number(params.get("aoSteps"));

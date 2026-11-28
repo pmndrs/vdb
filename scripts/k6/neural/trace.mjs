@@ -11,6 +11,10 @@
 
 const maxBounces = 4096;
 
+// K6.Nb: a work counter (trilinear density lookups: the estimator's dominant cost), so target variants can be compared at
+// equal work without a timing. Per thread (each worker has its own module).
+export const traceWork = { lookups: 0 };
+
 // NOTE Trilinear cells are between voxel centres. Cell c (-1 to resolution - 1 on each axis) has the voxels c and c + 1.
 // Its majorant is the largest extinction of its 8 corners (edge voxels clamped).
 const buildMajorants = (resolution, data) => {
@@ -41,6 +45,8 @@ const buildMajorants = (resolution, data) => {
 
 // NOTE Trilinear value of a scalar voxel field in voxel coordinates (voxel centres at integer + 0.5), edges clamped
 const trilinear = (field, stride, offset, resolution, gx, gy, gz) => {
+  traceWork.lookups++;
+
   const fx = Math.min(Math.max(gx - 0.5, 0), resolution - 1);
   const fy = Math.min(Math.max(gy - 0.5, 0), resolution - 1);
   const fz = Math.min(Math.max(gz - 0.5, 0), resolution - 1);
@@ -132,7 +138,10 @@ export const createTraceScene = (grid, data, lightDirection, albedo) => {
     toVoxel,
   };
 
-  scene.lightDepths = buildLightDepths(scene);
+  // K6.Nb: the light-depth grid is built when the 'grid' next-event estimate first reads it (the other estimates never do)
+  let lightDepths = null;
+
+  Object.defineProperty(scene, 'lightDepths', { get: () => (lightDepths ??= buildLightDepths(scene)) });
 
   return scene;
 };
@@ -299,12 +308,13 @@ const nextDirection = [0, 0, 0];
 
 // NOTE Scattered fluence / light irradiance at a voxel-space point, from paths in uniform directions.
 // Returns { mean, variance } of the estimate.
+// options.bootstrap (K6.Nb): { at, fluence(voxelPoint) } ends each path at collision `at` with fluence(point).
 // options.nee: 'grid' (his: the precomputed light-depth grid, quarter-voxel steps, interpolated linearly between voxel
 // centres), 'march' (the same quadrature from the collision itself) or 'ratio' (K6.N: ratio tracking with the cell
 // majorants, unbiased and noisier); options.maxBounces caps the scattering events of a path (1 = single
 // scattering: the analytic check of the tests).
 export const estimateScatteredFluence = (scene, point, paths, random, g, options = {}) => {
-  const { resolution, albedo, lightDirection, lightDepths } = scene;
+  const { resolution, albedo, lightDirection } = scene;
   const nee = options.nee ?? 'grid';
   const bounceLimit = options.maxBounces ?? maxBounces;
   let sum = 0;
@@ -338,11 +348,19 @@ export const estimateScatteredFluence = (scene, point, paths, random, g, options
           ? ratioTransmittance(scene, position, random)
           : nee === 'march'
             ? Math.exp(-marchLightDepth(scene, position[0], position[1], position[2]))
-            : Math.exp(-trilinear(lightDepths, 1, 0, resolution, position[0], position[1], position[2]));
+            : Math.exp(-trilinear(scene.lightDepths, 1, 0, resolution, position[0], position[1], position[2]));
       const cosLight =
         lightDirection[0] * pathDirection[0] + lightDirection[1] * pathDirection[1] + lightDirection[2] * pathDirection[2];
 
       radiance += weight * henyeyGreenstein(cosLight, g) * transmittance;
+
+      // K6.Nb (K6-Nc §6, NRC style): end the path at collision `bootstrap.at` with a network's scattered fluence there,
+      // taken as isotropic: the light scattered >= 1 times that leaves the collision toward the path's last point is
+      // weight * F(y) / 4 pi (the phase integrates to 1). Less noise, some bias (the network, the isotropic assumption).
+      if (options.bootstrap && bounce + 1 >= options.bootstrap.at) {
+        radiance += (weight * options.bootstrap.fluence(position)) / (4 * Math.PI);
+        break;
+      }
 
       // NOTE Russian roulette for absorbing media
       if (weight < 0.1) {

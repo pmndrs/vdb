@@ -79,7 +79,7 @@ import { vdbFrameScatteringIsMlp, type VDBFrameScatteringKernel } from "./wgsl/l
 import { vdbFrameMieLutWords } from "../../tools/frame/mie.js";
 import { vdbFrameScatteringOctaves } from "../../tools/frame/index.js";
 import { VDB_FRAME_AMBIENT_MAX_PAIRS, vdbFrameAmbientDipoleMatrix, vdbFrameAmbientDirections } from "../../tools/frame/ambient.js";
-import { vdbFrameMlpFromNeural, type VDBFrameMlp } from "../../tools/frame/mlp.js";
+import { vdbFrameMlpFromNeural, vdbFrameMlpPhaseG, type VDBFrameMlp } from "../../tools/frame/mlp.js";
 import { vdbFrameNeuralWeights } from "../../tools/frame/neural-weights.js";
 import { vdbFrameDefaultInternalSettings, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
 import { vdbFrameMultipleScatteringValue, vdbFramePhaseSpectrum, vdbFramePhaseVector, type VDBFramePhaseFields } from "./phase.js";
@@ -973,8 +973,12 @@ class FrameRenderer implements VDBFrameRenderer {
               size: v(this.#gridSize[last]!),
               voxel: v(this.#gridVoxel[last]!),
               origin: gt.shadowLayout.origins[last]!,
+              // K6.Nb: the casters' box size ('world' MLP reaches; the last cascade fits it)
+              extent: (["x", "y", "z"] as const).map((a) => Math.max(...boxes.map((b) => b.max[a])) - Math.min(...boxes.map((b) => b.min[a]))),
             },
             ms,
+            // K6.Nb: the anisotropy input of an `extra: 'g'` network
+            vdbFrameMlpPhaseG(phase, vdbFramePhaseSpectrum(phaseFields)),
           )
         : { kind: scattering, signature: [] };
     // K6.Q1: the shadowed ambient's pairs and directions

@@ -203,12 +203,18 @@ export const VDB_FRAME_MLP_MAX_WIDTH = 64;
  * L60–129): log(1 + σ h 2^k) of the feature levels at the voxel, toward the light and away from it, log(1 + direct optical
  * depth) and √(absorption / extinction) of level 1. Level 0 is the last shadow grid cascade, level k ≥ 1 the box mip
  * k − 1 of `vdbFrameNeuralMips` (the last mip past the chain). The shape is a uniform, the weights a storage buffer.
+ * K6.Nb: the reach unit and a level shift are uniforms (`reach`, `tools/frame/mlp.ts` `vdbFrameMlpReach`): `mlpReach:
+ * 'grid'` writes (h, 0) (his), `'world'` the side-64 voxel and log2 of its ratio to h, so the features do not move with
+ * the grid side.
  */
 const MLP_STRUCT_WGSL = `struct VdbFrameMlp {
   // layer count, feature levels, output (0 linear, 1 exp(min(o, 4))), input count
   info: vec4u,
   // per layer: inputs, outputs, activation (0 linear, 1 ReLU), weight offset (outputs x inputs row-major, then the biases)
   layers: array<vec4u, ${VDB_FRAME_MLP_MAX_LAYERS}>,
+  // K6.Nb: the reach unit (world length of feature level 0), the level shift (feature level k reads mip level k + shift),
+  // the extra input count after the 3 L + 2 features and the 'g' input (the phase's mean cosine)
+  reach: vec4f,
 };
 `;
 const MLP_WEIGHTS_WGSL = `@group(2) @binding(${TRANSMITTANCE_MLP_BINDINGS.weights}) var<storage, read> vdbFrameMlpWeights: array<f32>;
@@ -257,19 +263,18 @@ fn vdbFrameNeuralSample(level: u32, world: vec3f) -> vec2f {
   return textureSampleLevel(vdbFrameNeuralMips, vdbFrameLinear, p / dims, f32(mip)).xy;
 }
 
-// h: the largest voxel side of the last cascade
-fn vdbFrameNeuralUnit() -> f32 {
-  let v = vdbFrame.gridVoxel[u32(vdbFrame.gridLayout.x) - 1u].xyz;
-  return max(v.x, max(v.y, v.z));
+// K6.Nb: the mip level of feature level k: max(k + shift, 0) ('grid' reaches: shift 0)
+fn vdbFrameNeuralLevel(k: u32) -> u32 {
+  return u32(max(i32(k) + i32(vdbFrameMlp.reach.y), 0));
 }
 
 // getLocalInputs: the inputs that do not depend on the light (the voxel's levels at [0, L), the albedo input at 3L + 1)
 fn vdbFrameMlpLocal(world: vec3f) -> array<f32, ${VDB_FRAME_MLP_MAX_WIDTH}> {
   var input: array<f32, ${VDB_FRAME_MLP_MAX_WIDTH}>;
   let levels = min(vdbFrameMlp.info.y, 21u);
-  let h = vdbFrameNeuralUnit();
+  let h = vdbFrameMlp.reach.x;
   for (var k = 0u; k < levels; k++) {
-    let s = vdbFrameNeuralSample(k, world);
+    let s = vdbFrameNeuralSample(vdbFrameNeuralLevel(k), world);
     input[k] = log(s.x * (h * f32(1u << k)) + 1.0);
     if (k == 1u && s.x > 0.0) {
       input[3u * levels + 1u] = sqrt(clamp(s.y / max(s.x, 1e-20), 0.0, 1.0));
@@ -282,13 +287,18 @@ fn vdbFrameMlpLocal(world: vec3f) -> array<f32, ${VDB_FRAME_MLP_MAX_WIDTH}> {
 fn vdbFrameMlpLight(world: vec3f, direction: vec3f, opticalDepth: f32, local: array<f32, ${VDB_FRAME_MLP_MAX_WIDTH}>) -> f32 {
   var input = local;
   let levels = min(vdbFrameMlp.info.y, 21u);
-  let h = vdbFrameNeuralUnit();
+  let h = vdbFrameMlp.reach.x;
   for (var k = 0u; k < levels; k++) {
     let reach = h * f32(1u << k);
-    input[levels + k] = log(vdbFrameNeuralSample(k, world + direction * reach).x * reach + 1.0);
-    input[2u * levels + k] = log(vdbFrameNeuralSample(k, world - direction * reach).x * reach + 1.0);
+    let level = vdbFrameNeuralLevel(k);
+    input[levels + k] = log(vdbFrameNeuralSample(level, world + direction * reach).x * reach + 1.0);
+    input[2u * levels + k] = log(vdbFrameNeuralSample(level, world - direction * reach).x * reach + 1.0);
   }
   input[3u * levels] = log(opticalDepth + 1.0);
+  // K6.Nb extra 'g': the anisotropy input
+  if (vdbFrameMlp.reach.z > 0.5) {
+    input[3u * levels + 2u] = vdbFrameMlp.reach.w;
+  }
   return vdbFrameMlpForward(input);
 }
 `;

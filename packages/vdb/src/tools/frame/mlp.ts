@@ -17,6 +17,7 @@
 
 import type { Vec2, Vec3 } from "./index.js";
 import type { VDBFrameNeuralNetwork } from "./neural.js";
+import { vdbFramePhaseLobes } from "./ambient.js";
 import type { VDBFrameTexture3d } from "./stack.js";
 import { vdbFrameTrilinear } from "./stack.js";
 import { vdbFrameGridUvw, type VDBFrameGridLayout } from "./grid.js";
@@ -24,8 +25,68 @@ import { vdbFrameGridUvw, type VDBFrameGridLayout } from "./grid.js";
 /** Most layers and the widest layer of the core evaluator (two 64-wide locals). */
 export const VDB_FRAME_MLP_MAX_LAYERS = 8;
 export const VDB_FRAME_MLP_MAX_WIDTH = 64;
-/** Feature levels of the core's mip chain (level 0 the grid, mips 1–5). */
+/** Feature levels L of a network (level 0 the grid, mips 1–5 at the K6.N reaches). */
 export const VDB_FRAME_MLP_MAX_LEVELS = 6;
+/**
+ * K6.Nb: mips of the core's feature chain (to one voxel, at most this many). 'world' reaches on a grid finer than
+ * {@link VDB_FRAME_MLP_REFERENCE_RESOLUTION} read levels past 5 (level k + shift); levels 0–5 are the K6.N chain.
+ */
+export const VDB_FRAME_MLP_MAX_MIPS = 8;
+/** K6.Nb: the grid side the networks are trained at (`scripts/k6/neural`): the reference of 'world' reaches. */
+export const VDB_FRAME_MLP_REFERENCE_RESOLUTION = 64;
+
+/**
+ * K6.Nb `mlpReach`: the feature reaches of a network. `'grid'` (K6.N, his): h 2^k with h the last cascade's largest voxel
+ * side, level k (the features move with the grid side). `'world'`: unit 2^k with `unit` the voxel the last cascade would
+ * have at {@link VDB_FRAME_MLP_REFERENCE_RESOLUTION} (64) over the same casters, read at mip level k + `shift`
+ * (shift = log2(unit / h), an integer: both voxels are powers of two). At side 64 both are the same numbers.
+ */
+export interface VDBFrameMlpReach {
+  /** The world length of feature level 0. */
+  unit: number;
+  /** The mip level of feature level k is max(k + shift, 0) (clamped to the chain by the sampler). */
+  shift: number;
+}
+
+/** The largest power-of-two voxel side {@link vdbFrameGridCascades} gives a box of `extent` at side `resolution`. */
+const cascadeUnit = (extent: readonly number[], resolution: number): number =>
+  Math.max(...[0, 1, 2].map((a) => Math.pow(2, Math.ceil(Math.log2(Math.max(extent[a]!, 1e-6) / (resolution - 1))))));
+
+/**
+ * K6.Nb: the reach of a network on the last cascade. `extent`: the world size of the casters' box (the union of the
+ * caster boxes, the last cascade's box); `voxel`: the last cascade's voxel. `'grid'` gives (max voxel side, 0).
+ */
+export function vdbFrameMlpReach(mode: "grid" | "world", extent: readonly number[], voxel: readonly number[]): VDBFrameMlpReach {
+  const h = Math.max(voxel[0]!, voxel[1]!, voxel[2]!);
+  if (mode !== "world" || !(h > 0)) return { unit: h, shift: 0 };
+  const unit = cascadeUnit(extent, VDB_FRAME_MLP_REFERENCE_RESOLUTION);
+  return { unit, shift: Math.round(Math.log2(unit / h)) };
+}
+
+/** K6.Nb: the extra inputs of a network after its 3 L + 2 features (1 for `extra: 'g'`). */
+export function vdbFrameMlpExtraInputs(mlp: Pick<VDBFrameMlp, "extra">): number {
+  return mlp.extra === "g" ? 1 : 0;
+}
+
+/**
+ * K6.Nb: the anisotropy input of `extra: 'g'` networks: the phase's mean cosine, (1 − w) g₁ + w g₂ of its two lobes
+ * (`vdbFramePhaseLobes`: the Lorenz-Mie modes at the table's asymmetry; spectral: the green channel).
+ */
+export function vdbFrameMlpPhaseG(phase: readonly [number, number, number, number], phaseSpectrum: readonly [number, number, number]): number {
+  const lobes = vdbFramePhaseLobes([...phase], [...phaseSpectrum]);
+  return lobes.g[0][1] + (lobes.g[1][1] - lobes.g[0][1]) * lobes.weight;
+}
+
+/** K6.Nb: the byte offset of `VdbFrameMlp.reach` (after `info` and the layer table). */
+export const VDB_FRAME_MLP_REACH_OFFSET = 16 + 16 * VDB_FRAME_MLP_MAX_LAYERS;
+
+/**
+ * K6.Nb: the `reach` field of the shape uniform (`VdbFrameMlp.reach`: unit, shift, extra input count, the 'g' input) at
+ * {@link VDB_FRAME_MLP_REACH_OFFSET}.
+ */
+export function vdbFrameMlpReachUniform(reach: VDBFrameMlpReach, extra: { inputs: number; g: number } = { inputs: 0, g: 0 }): Float32Array {
+  return new Float32Array([reach.unit, reach.shift, extra.inputs, extra.g]);
+}
 
 /** One dense layer: `outputs` = activation(W · x + b), W row-major (row j = output j). */
 export interface VDBFrameMlpLayer {
@@ -43,6 +104,11 @@ export interface VDBFrameMlp {
   layers: readonly VDBFrameMlpLayer[];
   /** The output transform of the last layer's first output: `'exp'` = exp(min(o, 4)) (his), `'linear'` = o. */
   output: "exp" | "linear";
+  /**
+   * K6.Nb: an extra input after the 3 L + 2 features. `'g'`: the phase's mean cosine (an anisotropy input: one network
+   * for every phase; {@link vdbFrameMlpPhaseG}). Default none (his layout).
+   */
+  extra?: "g";
   /** Per layer, in order: outputs × inputs weights (row-major), then the outputs biases. */
   weights: Float32Array;
 }
@@ -62,7 +128,9 @@ export function vdbFrameMlpOffsets(mlp: Pick<VDBFrameMlp, "layers">): number[] {
 export function vdbFrameMlpCheck(mlp: VDBFrameMlp): string | null {
   if (!Number.isInteger(mlp.levels) || mlp.levels < 2 || mlp.levels > VDB_FRAME_MLP_MAX_LEVELS) return `levels must be 2 to ${VDB_FRAME_MLP_MAX_LEVELS} (got ${mlp.levels})`;
   if (mlp.layers.length < 1 || mlp.layers.length > VDB_FRAME_MLP_MAX_LAYERS) return `1 to ${VDB_FRAME_MLP_MAX_LAYERS} layers (got ${mlp.layers.length})`;
-  if (mlp.layers[0]!.inputs !== 3 * mlp.levels + 2) return `the first layer takes 3 × levels + 2 = ${3 * mlp.levels + 2} inputs (got ${mlp.layers[0]!.inputs})`;
+  if (mlp.extra !== undefined && mlp.extra !== "g") return "extra must be 'g' or absent";
+  const inputs = 3 * mlp.levels + 2 + vdbFrameMlpExtraInputs(mlp);
+  if (mlp.layers[0]!.inputs !== inputs) return `the first layer takes 3 × levels + 2${mlp.extra ? " + 1 (extra 'g')" : ""} = ${inputs} inputs (got ${mlp.layers[0]!.inputs})`;
   for (let i = 0; i < mlp.layers.length; i++) {
     const l = mlp.layers[i]!;
     if (!(l.inputs >= 1 && l.inputs <= VDB_FRAME_MLP_MAX_WIDTH && l.outputs >= 1 && l.outputs <= VDB_FRAME_MLP_MAX_WIDTH)) return `layer ${i}: widths must be 1 to ${VDB_FRAME_MLP_MAX_WIDTH}`;
@@ -102,7 +170,7 @@ export function vdbFrameMlpShape(mlp: VDBFrameMlp): Uint32Array {
   u[0] = mlp.layers.length;
   u[1] = mlp.levels;
   u[2] = mlp.output === "exp" ? 1 : 0;
-  u[3] = 3 * mlp.levels + 2;
+  u[3] = 3 * mlp.levels + 2 + vdbFrameMlpExtraInputs(mlp);
   const offsets = vdbFrameMlpOffsets(mlp);
   mlp.layers.forEach((l, i) => {
     u[4 + 4 * i] = l.inputs;
@@ -132,11 +200,15 @@ export function vdbFrameMlpForward(mlp: VDBFrameMlp, inputs: ArrayLike<number>):
   return mlp.output === "exp" ? Math.exp(Math.min(x[0]!, 4)) : x[0]!;
 }
 
-/** Voxels per side of the core's feature mip chain: mip j has max(1, (R >> 1) >> j), at most 5 mips (levels 1–5). */
+/**
+ * Voxels per side of the core's feature mip chain: mip j has max(1, (R >> 1) >> j), down to one voxel and at most
+ * {@link VDB_FRAME_MLP_MAX_MIPS} mips (K6.N had at most 5, levels 1–5; K6.Nb runs on to 1 voxel for 'world' reaches:
+ * mips 0–4 and so levels 0–5 are unchanged).
+ */
 export function vdbFrameMlpMipSizes(resolution: number): number[] {
   const base = Math.max(1, resolution >> 1);
   const sizes = [base];
-  while (sizes.length < VDB_FRAME_MLP_MAX_LEVELS - 1 && sizes[sizes.length - 1]! > 1) sizes.push(Math.max(1, sizes[sizes.length - 1]! >> 1));
+  while (sizes.length < VDB_FRAME_MLP_MAX_MIPS && sizes[sizes.length - 1]! > 1) sizes.push(Math.max(1, sizes[sizes.length - 1]! >> 1));
   return sizes;
 }
 
@@ -174,16 +246,22 @@ export function vdbFrameMlpSampleLevel(layout: VDBFrameGridLayout, grid: VDBFram
   return [s[0]!, s[1]!];
 }
 
-/** The 3 L + 2 inputs at a world position for a unit direction to the light (his getLocalInputs + neuralLight). */
-export function vdbFrameMlpInputs(sample: (level: number, world: Vec3) => Vec2, levels: number, h: number, world: Vec3, direction: Vec3, opticalDepth: number): number[] {
-  const input = new Array<number>(3 * levels + 2).fill(0);
+/**
+ * The 3 L + 2 inputs at a world position for a unit direction to the light (his getLocalInputs + neuralLight). `h` is
+ * the reach unit; K6.Nb `shift` reads feature level k at mip level max(k + shift, 0) ('world' reaches,
+ * {@link vdbFrameMlpReach}; 0: his).
+ */
+export function vdbFrameMlpInputs(sample: (level: number, world: Vec3) => Vec2, levels: number, h: number, world: Vec3, direction: Vec3, opticalDepth: number, shift = 0, extra: readonly number[] = []): number[] {
+  const input = new Array<number>(3 * levels + 2 + extra.length).fill(0);
+  extra.forEach((v, i) => (input[3 * levels + 2 + i] = v));
   for (let k = 0; k < levels; k++) {
     const reach = h * 2 ** k;
-    const s = sample(k, world);
+    const level = Math.max(k + shift, 0);
+    const s = sample(level, world);
     input[k] = Math.log(s[0] * reach + 1);
     if (k === 1 && s[0] > 0) input[3 * levels + 1] = Math.sqrt(Math.min(1, Math.max(0, s[1] / Math.max(s[0], 1e-20))));
-    input[levels + k] = Math.log(sample(k, [world[0] + direction[0] * reach, world[1] + direction[1] * reach, world[2] + direction[2] * reach])[0] * reach + 1);
-    input[2 * levels + k] = Math.log(sample(k, [world[0] - direction[0] * reach, world[1] - direction[1] * reach, world[2] - direction[2] * reach])[0] * reach + 1);
+    input[levels + k] = Math.log(sample(level, [world[0] + direction[0] * reach, world[1] + direction[1] * reach, world[2] + direction[2] * reach])[0] * reach + 1);
+    input[2 * levels + k] = Math.log(sample(level, [world[0] - direction[0] * reach, world[1] - direction[1] * reach, world[2] - direction[2] * reach])[0] * reach + 1);
   }
   input[3 * levels] = Math.log(opticalDepth + 1);
   return input;

@@ -10,7 +10,8 @@
  *
  * - `'mlp'` (EXPERIMENTAL, Q5; his `'neural'` maps to it): the network as data (`VDBFrameMlp`: a shape uniform and a
  *   weight storage buffer, the source-free kernel's one storage buffer, D10) and the box mips of its feature levels
- *   (`gridMips`: one rgba16float 3D texture of side R/2 with ≤ 5 mips, redrawn with the shadow grid).
+ *   (`gridMips`: one rgba16float 3D texture of side R/2 with mips to one voxel (≤ 8; K6.N: ≤ 5), redrawn with the shadow
+ *   grid) and (K6.Nb) the feature reach in the shape uniform (`mlpReach`).
  * - `'multi-scale'` (K7.3): `vdbCreateMultiScaleMips` on the last shadow grid cascade (rg16float, edge `'zero'` or his
  *   `'clamp'`, `multiScaleLevels`; K6.3a `multiScaleSigma: 'paper'` adds one level and the lookup's `levelOffset`),
  *   recorded in its own compute pass after the grid, and the `VdbFrameMultiScale` uniform.
@@ -19,7 +20,19 @@
  */
 
 import { vdbCreateMultiScaleMips, vdbFrameMultiScaleParams, VDB_FRAME_MULTI_SCALE_PARAMS_BYTES, type VDBMultiScaleMips } from "../compute/multi-scale.js";
-import { vdbFrameMlpCheck, vdbFrameMlpMipSizes, vdbFrameMlpPack, vdbFrameMlpPackedShape, vdbFrameMlpShape, VDB_FRAME_MLP_MAX_LAYERS, type VDBFrameMlp } from "../../tools/frame/mlp.js";
+import {
+  vdbFrameMlpCheck,
+  vdbFrameMlpExtraInputs,
+  vdbFrameMlpMipSizes,
+  vdbFrameMlpPack,
+  vdbFrameMlpPackedShape,
+  vdbFrameMlpReach,
+  vdbFrameMlpReachUniform,
+  vdbFrameMlpShape,
+  VDB_FRAME_MLP_REACH_OFFSET,
+  type VDBFrameMlp,
+  type VDBFrameMlpReach,
+} from "../../tools/frame/mlp.js";
 import { vdbFrameMultiScaleLevelOffset, type VDBFrameMultiScaleEdge } from "../../tools/frame/multi-scale.js";
 import { GRID_MIP_BINDINGS, TRANSMITTANCE_MLP_BINDINGS, TRANSMITTANCE_MULTI_SCALE_BINDINGS, vdbFrameScatteringIsMlp, type VDBFrameScatteringKernel } from "./wgsl/lighting.js";
 import { vdbFrameGridMipSpec } from "./kernels.js";
@@ -36,6 +49,8 @@ export interface VDBFrameScatteringGrid {
   voxel: readonly number[];
   /** Its texel origin in the shadow grid stack. */
   origin: readonly number[];
+  /** K6.Nb: the world size of the casters' box (the last cascade's box before the voxel snap; 'world' MLP reaches). */
+  extent: readonly number[];
 }
 
 /** The scattered-light term of an update: the kernel family and the uniform values. */
@@ -45,7 +60,8 @@ export interface VDBFrameScatteringPlan {
   signature: unknown[];
 }
 
-const MLP_SHAPE_BYTES = 16 + 16 * VDB_FRAME_MLP_MAX_LAYERS;
+// info, the layer table, then (K6.Nb) the reach
+const MLP_SHAPE_BYTES = VDB_FRAME_MLP_REACH_OFFSET + 16;
 
 /** The `'mlp'` and `'multi-scale'` resources of one renderer (see the file comment). */
 export class VDBFrameScattering {
@@ -65,6 +81,9 @@ export class VDBFrameScattering {
   #mipsResolution = 0;
   /** The grid version the feature mips hold (−1: none). */
   #mipsDrawn = -1;
+  /** K6.Nb: the reach and extra input in the shape uniform (null: not written since the buffer was made). */
+  #reach: VDBFrameMlpReach | null = null;
+  #reachExtra: number[] = [];
   // 'multi-scale'
   #ms: VDBMultiScaleMips | null = null;
   #msKey = "";
@@ -109,7 +128,7 @@ export class VDBFrameScattering {
    * (re)allocates the mips, writes the multi-scale uniform. Returns the plan; `recordPass` / `recordEncoder` draw the
    * mips when the grid moved.
    */
-  plan(kind: VDBFrameScatteringKernel, settings: VDBFrameSettings, grid: VDBFrameScatteringGrid, multipleScattering: number): VDBFrameScatteringPlan {
+  plan(kind: VDBFrameScatteringKernel, settings: VDBFrameSettings, grid: VDBFrameScatteringGrid, multipleScattering: number, phaseG = 0): VDBFrameScatteringPlan {
     if (vdbFrameScatteringIsMlp(kind)) {
       const mlp = this.#mlp!;
       if (!this.#weights) {
@@ -119,6 +138,15 @@ export class VDBFrameScattering {
         this.#device.queue.writeBuffer(this.#weights, 0, weights.buffer as ArrayBuffer, weights.byteOffset, weights.byteLength);
         this.#shape ??= this.#device.createBuffer({ label: `${this.#label} mlp shape`, size: MLP_SHAPE_BYTES, usage: BUFFER_USAGE.UNIFORM | BUFFER_USAGE.COPY_DST });
         this.#device.queue.writeBuffer(this.#shape, 0, (kind === "mlp-packed" ? vdbFrameMlpPackedShape(mlp) : vdbFrameMlpShape(mlp)).buffer as ArrayBuffer);
+      }
+      // K6.Nb: the feature reach of this grid (`mlpReach`), written when it moves
+      const reach = vdbFrameMlpReach((settings as VDBFrameInternalSettings).mlpReach === "world" ? "world" : "grid", grid.extent, grid.voxel);
+      // K6.Nb: an `extra: 'g'` network's anisotropy input (the phase's mean cosine, f32 as the kernel reads it)
+      const extra = { inputs: vdbFrameMlpExtraInputs(mlp), g: vdbFrameMlpExtraInputs(mlp) > 0 ? Math.fround(phaseG) : 0 };
+      if (!this.#reach || this.#reach.unit !== reach.unit || this.#reach.shift !== reach.shift || this.#reachExtra[0] !== extra.inputs || this.#reachExtra[1] !== extra.g) {
+        this.#device.queue.writeBuffer(this.#shape!, VDB_FRAME_MLP_REACH_OFFSET, vdbFrameMlpReachUniform(reach, extra).buffer as ArrayBuffer);
+        this.#reach = reach;
+        this.#reachExtra = [extra.inputs, extra.g];
       }
       if (!this.#mips || this.#mipsResolution !== grid.resolution) {
         this.#retire.retire(this.#mips);
@@ -134,7 +162,7 @@ export class VDBFrameScattering {
         this.#mipsResolution = grid.resolution;
         this.#mipsDrawn = -1;
       }
-      return { kind, signature: [kind, this.#mlpVersion, this.#mips] };
+      return { kind, signature: [kind, this.#mlpVersion, this.#mips, reach.unit, reach.shift, extra.inputs, extra.g] };
     }
     if (kind === "multi-scale") {
       const levels = Math.min(8, Math.max(2, Math.round(settings.multiScaleLevels)));
@@ -242,8 +270,8 @@ export class VDBFrameScattering {
   }
 
   /** @internal (harness probes) the feature mips texture and the multi-scale chain. */
-  get debug(): { mips: GPUTexture | null; multiScale: VDBMultiScaleMips | null; mlp: VDBFrameMlp | null } {
-    return { mips: this.#mips, multiScale: this.#ms, mlp: this.#mlpValid ? this.#mlp : null };
+  get debug(): { mips: GPUTexture | null; multiScale: VDBMultiScaleMips | null; mlp: VDBFrameMlp | null; reach: VDBFrameMlpReach | null } {
+    return { mips: this.#mips, multiScale: this.#ms, mlp: this.#mlpValid ? this.#mlp : null, reach: this.#reach };
   }
 
   dispose(): void {
@@ -253,6 +281,8 @@ export class VDBFrameScattering {
     this.#ms?.destroy();
     this.#msParams?.destroy();
     this.#weights = this.#shape = this.#msParams = null;
+    this.#reach = null;
+    this.#reachExtra = [];
     this.#mips = null;
     this.#ms = null;
   }

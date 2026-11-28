@@ -19,6 +19,10 @@ const marchDepthLimit = 6.0;
 const marchJitter = 0.5;
 const maxShadowSteps = 1024;
 
+// K6.Nb: work counters of the feature code (mip lookups, network evaluations), per thread: dataset.mjs adds them to the
+// tracer's lookups to compare target variants at equal work.
+export const featureWork = { lookups: 0, networks: 0 };
+
 // NOTE Small deterministic random generator (mulberry32). Returns numbers in [0, 1).
 export const createRandom = (seed) => {
   let state = seed >>> 0;
@@ -53,12 +57,23 @@ export const fitGrid = (boxMin, boxMax, resolution = gridResolution) => {
   return { resolution, voxel, min, size, unit: Math.max(voxel[0], voxel[1], voxel[2]) };
 };
 
+// K6.Nb: the reference unit of 'world' feature reaches (the core's `mlpReach: 'world'`): the largest voxel side the last
+// cascade would have at gridResolution (64), whatever side the grid has. The shift is log2(reference / grid unit): an
+// integer, since both voxels are powers of two. Feature level k then reads mip level k + shift at reach reference 2^k.
+export const referenceReach = (boxMin, boxMax, grid) => {
+  const unit = fitGrid(boxMin, boxMax, gridResolution).unit;
+
+  return { unit, shift: Math.round(Math.log2(unit / grid.unit)) };
+};
+
 // NOTE Box filter mips of a two-channel grid (extinction, absorption), the same as FrameGridMipMaterial.
-// Returns levels 0 to neuralLevels - 1: { resolution, data: Float32Array(resolution^3 * 2) }.
-export const buildMips = (grid, data) => {
+// Returns levels 0 to count - 1: { resolution, data: Float32Array(resolution^3 * 2) }. K6.Nb: by default the chain runs
+// to one voxel (the core's mip chain since K6.Nb: 'world' reaches on a finer grid read higher levels); levels 0 to 5 are
+// unchanged by that.
+export const buildMips = (grid, data, count = Math.ceil(Math.log2(Math.max(grid.resolution, 1))) + 1) => {
   const levels = [{ resolution: grid.resolution, data }];
 
-  for (let level = 1; level < neuralLevels; level++) {
+  for (let level = 1; level < Math.max(count, neuralLevels); level++) {
     const source = levels[level - 1];
     const sourceResolution = source.resolution;
     const resolution = Math.max(1, sourceResolution >> 1);
@@ -97,6 +112,8 @@ export const buildMips = (grid, data) => {
 // NOTE Linear filter with the edge texels clamped, the same as sampleTiles of the shader
 // (hardware bilinear in a slice, manual linear between slices). out gets (extinction, absorption).
 export const sampleLevel = (level, u, v, w, out) => {
+  featureWork.lookups++;
+
   const { resolution, data } = level;
   const fx = Math.min(Math.max(u * resolution, 0.5), resolution - 0.5) - 0.5;
   const fy = Math.min(Math.max(v * resolution, 0.5), resolution - 0.5) - 0.5;
@@ -231,24 +248,30 @@ const featureSample = [0, 0];
 // Inputs: log(1 + optical size) of the local mip box, of the mip box toward the light and of the mip box
 // away from the light, for each level k, with the box side and distance h 2^k. Then log(1 + direct optical depth)
 // and sqrt(absorption / extinction) of mip level 1 at the position.
-export const getFeatures = (grid, levels, position, direction, depths, out) => {
+// K6.Nb: reach = { unit, shift } (referenceReach: 'world' reaches); the default is the grid's own unit ('grid', his).
+// Feature k reads mip level clamp(k + shift) at distance unit 2^k.
+export const getFeatures = (grid, levels, position, direction, depths, out, reach = null) => {
   const [px, py, pz] = position;
   const [dx, dy, dz] = direction;
+  const unit = reach ? reach.unit : grid.unit;
+  const shift = reach ? reach.shift : 0;
+  const levelOf = (k) => Math.min(Math.max(k + shift, 0), levels.length - 1);
 
-  for (let level = 0; level < neuralLevels; level++) {
-    const length = grid.unit * 2 ** level;
+  for (let k = 0; k < neuralLevels; k++) {
+    const length = unit * 2 ** k;
+    const level = levelOf(k);
 
     sampleMip(grid, levels, level, px, py, pz, featureSample);
-    out[level] = Math.log1p(featureSample[0] * length);
+    out[k] = Math.log1p(featureSample[0] * length);
 
     sampleMip(grid, levels, level, px + dx * length, py + dy * length, pz + dz * length, featureSample);
-    out[neuralLevels + level] = Math.log1p(featureSample[0] * length);
+    out[neuralLevels + k] = Math.log1p(featureSample[0] * length);
 
     sampleMip(grid, levels, level, px - dx * length, py - dy * length, pz - dz * length, featureSample);
-    out[2 * neuralLevels + level] = Math.log1p(featureSample[0] * length);
+    out[2 * neuralLevels + k] = Math.log1p(featureSample[0] * length);
   }
 
-  sampleMip(grid, levels, 1, px, py, pz, featureSample);
+  sampleMip(grid, levels, levelOf(1), px, py, pz, featureSample);
   out[3 * neuralLevels] = Math.log1p(depths[0]);
   out[3 * neuralLevels + 1] =
     featureSample[0] > 0 ? Math.sqrt(Math.min(Math.max(featureSample[1] / featureSample[0], 0), 1)) : 0;
@@ -272,37 +295,43 @@ export const getOctaveIndirect = (depths, count = 4, a = 0.5, b = 0.5) => {
 
 // NOTE Network: inputs -> hidden (ReLU) -> hidden (ReLU) -> 1. Output exp(o): scattered light / light color.
 // weights: { w1 (hidden x inputs, row major), b1, w2 (hidden x hidden), b2, w3 (hidden), b3 }. Input scaling is in w1, b1.
-export const createNetwork = () => ({
-  w1: new Float32Array(neuralHidden * neuralInputs),
-  b1: new Float32Array(neuralHidden),
-  w2: new Float32Array(neuralHidden * neuralHidden),
-  b2: new Float32Array(neuralHidden),
-  w3: new Float32Array(neuralHidden),
+// K6.Nb: inputs (default neuralInputs) may hold extra inputs after the 3 L + 2 features (an anisotropy or side input).
+export const createNetwork = (inputs = neuralInputs, hidden = neuralHidden) => ({
+  inputs,
+  hidden,
+  w1: new Float32Array(hidden * inputs),
+  b1: new Float32Array(hidden),
+  w2: new Float32Array(hidden * hidden),
+  b2: new Float32Array(hidden),
+  w3: new Float32Array(hidden),
   b3: new Float32Array(1),
 });
 
-// NOTE Forward pass. cache (optional): { h1, h2 } Float32Array(neuralHidden) of the activations. Returns o (log output).
+// NOTE Forward pass. cache (optional): { h1, h2 } Float32Array(hidden) of the activations. Returns o (log output).
 export const runNetwork = (network, inputs, cache) => {
-  const h1 = cache?.h1 ?? new Float32Array(neuralHidden);
-  const h2 = cache?.h2 ?? new Float32Array(neuralHidden);
+  featureWork.networks++;
+  const n = network.inputs ?? neuralInputs;
+  const hidden = network.hidden ?? neuralHidden;
+  const h1 = cache?.h1 ?? new Float32Array(hidden);
+  const h2 = cache?.h2 ?? new Float32Array(hidden);
   const { w1, b1, w2, b2, w3, b3 } = network;
 
-  for (let j = 0; j < neuralHidden; j++) {
+  for (let j = 0; j < hidden; j++) {
     let sum = b1[j];
-    const row = j * neuralInputs;
+    const row = j * n;
 
-    for (let i = 0; i < neuralInputs; i++) {
+    for (let i = 0; i < n; i++) {
       sum += w1[row + i] * inputs[i];
     }
 
     h1[j] = sum > 0 ? sum : 0;
   }
 
-  for (let j = 0; j < neuralHidden; j++) {
+  for (let j = 0; j < hidden; j++) {
     let sum = b2[j];
-    const row = j * neuralHidden;
+    const row = j * hidden;
 
-    for (let i = 0; i < neuralHidden; i++) {
+    for (let i = 0; i < hidden; i++) {
       sum += w2[row + i] * h1[i];
     }
 
@@ -311,11 +340,28 @@ export const runNetwork = (network, inputs, cache) => {
 
   let output = b3[0];
 
-  for (let i = 0; i < neuralHidden; i++) {
+  for (let i = 0; i < hidden; i++) {
     output += w3[i] * h2[i];
   }
 
   return output;
+};
+
+// K6.Nb: the numbers of the `new Float32Array([...])` of a weights module (his vec4 layout, scaling folded in) as a network
+// (`inputs:` of the module when it declares one).
+export const readNetworkModule = (text, inputs = null, hidden = neuralHidden) => {
+  const declared = /inputs:\s*(\d+)/.exec(text);
+  const body = text.slice(text.indexOf('new Float32Array(') + 17);
+  const numbers = body.slice(body.indexOf('[') + 1, body.indexOf(']')).split(',').map((v) => v.trim()).filter(Boolean).map(Number);
+  const network = createNetwork(inputs ?? (declared ? Number(declared[1]) : neuralInputs), hidden);
+  let offset = 0;
+
+  for (const key of ['w1', 'b1', 'w2', 'b2', 'w3', 'b3']) {
+    network[key].set(numbers.slice(offset, offset + network[key].length));
+    offset += network[key].length;
+  }
+
+  return network;
 };
 
 // NOTE Scattered light of multipleScattering 'two-sided' (frameTwoSidedDiffusion of the shaders). front, back: march

@@ -4,13 +4,18 @@
 // Divergences: DIVERGES.md (K6.N rows).
 // NOTE Trains the neural indirect light network on the data of dataset.mjs and writes the weights module
 // src/three-openvdb/frame/core/frameNeuralIndirect.js.
-// Run: node scripts/k6/neural/train.mjs [dataset] [epochs] [--seed=12345] [--out=<ts path>] [--name=<label>] [--holdout-kind=<kind>]
+// Run: node scripts/k6/neural/train.mjs [dataset] [epochs] [--seed=12345] [--out=<ts path>|none] [--name=<label>] [--holdout-kind=<kind>]
+// K6.Nb options: --features=grid|world (which feature set of a K6.Nb dataset), --extra=none|g|g-blob|side|side-blob (an
+// anisotropy or grid-side input after the features: raw, or a 4-bin one-blob encoding, K6-Nc §6), --ema=<decay> (export
+// an exponential moving average of the weights, NRC style; 0: off), --scenes=<n> (train on scenes < n only),
+// --json=<path> (the network and its input spec as JSON, for eval.mjs --net).
 // Loss: relative squared error (prediction - target)^2 / (prediction + 0.02)^2, the prediction in the
 // denominator is a constant for the gradient. Then noisy path-traced targets give the mean (no bias).
 // Scenes with index % 10 = 0 are the validation set.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createNetwork, createRandom, runNetwork, neuralInputs, neuralHidden, neuralLevels } from './features.mjs';
+import { inputSpec, loadSampleInputs } from './inputs.mjs';
 import { mediumKinds } from './media.mjs';
 
 const positional = process.argv.slice(2).filter((a) => !a.startsWith('--'));
@@ -24,8 +29,14 @@ const outputPath = option(
   'out',
   fileURLToPath(new URL('../../../packages/vdb/src/tools/frame/neural-weights.ts', import.meta.url)),
 );
+const spec = inputSpec(option('features', 'grid'), option('extra', 'none'));
+const emaDecay = Number(option('ema', 0));
+const sceneLimit = Number(option('scenes', Infinity));
+const jsonPath = option('json', null);
+const networkInputs = spec.inputs;
 
-const sampleFloats = neuralInputs + 7;
+const meta = JSON.parse(readFileSync(`${datasetPath}.json`, 'utf8'));
+const sampleFloats = meta.sampleFloats ?? neuralInputs + 7;
 const targetOffset = neuralInputs;
 const varianceOffset = neuralInputs + 1;
 const diffusionOffset = neuralInputs + 2;
@@ -48,36 +59,48 @@ const heldKind = holdoutKind ? mediumKinds.indexOf(holdoutKind) : -1;
 // NOTE Scenes with index % 10 = 0 are validation. --holdout-kind=<kind>: that kind is never trained on (it joins the
 // validation rows), the leave-one-kind-out check.
 for (let i = 0; i < count; i++) {
+  if (data[i * sampleFloats + sceneOffset] >= sceneLimit) {
+    continue;
+  }
+
   const held = data[i * sampleFloats + sceneOffset] % 10 === 0 || data[i * sampleFloats + kindOffset] === heldKind;
 
   (held ? validation : train).push(i);
 }
 
+// K6.Nb: the network's raw inputs of sample `index` (features of the spec, then the extra inputs)
+const raw = new Float32Array(networkInputs);
+const rawInputs = (index) => loadSampleInputs(data, index * sampleFloats, spec, raw);
+
 // NOTE Input scaling from the training set. It is moved into w1 and b1 for export.
-const mean = new Float64Array(neuralInputs);
-const deviation = new Float64Array(neuralInputs);
+const mean = new Float64Array(networkInputs);
+const deviation = new Float64Array(networkInputs);
 
 train.forEach((index) => {
-  for (let i = 0; i < neuralInputs; i++) {
-    mean[i] += data[index * sampleFloats + i] / train.length;
+  const x = rawInputs(index);
+
+  for (let i = 0; i < networkInputs; i++) {
+    mean[i] += x[i] / train.length;
   }
 });
 train.forEach((index) => {
-  for (let i = 0; i < neuralInputs; i++) {
-    deviation[i] += (data[index * sampleFloats + i] - mean[i]) ** 2 / train.length;
+  const x = rawInputs(index);
+
+  for (let i = 0; i < networkInputs; i++) {
+    deviation[i] += (x[i] - mean[i]) ** 2 / train.length;
   }
 });
-for (let i = 0; i < neuralInputs; i++) {
+for (let i = 0; i < networkInputs; i++) {
   deviation[i] = Math.sqrt(deviation[i]) || 1;
 }
 
 const random = createRandom(seed);
 const gaussian = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-const network = createNetwork();
+const network = createNetwork(networkInputs);
 const parameters = ['w1', 'b1', 'w2', 'b2', 'w3', 'b3'];
 
 // NOTE He initialisation. b3 starts at the log of the mean target.
-network.w1.forEach((_, i) => (network.w1[i] = gaussian() * Math.sqrt(2 / neuralInputs)));
+network.w1.forEach((_, i) => (network.w1[i] = gaussian() * Math.sqrt(2 / networkInputs)));
 network.w2.forEach((_, i) => (network.w2[i] = gaussian() * Math.sqrt(2 / neuralHidden)));
 network.w3.forEach((_, i) => (network.w3[i] = gaussian() * Math.sqrt(1 / neuralHidden)));
 network.b3[0] = Math.log(train.reduce((sum, index) => sum + data[index * sampleFloats + targetOffset], 0) / train.length);
@@ -85,21 +108,27 @@ network.b3[0] = Math.log(train.reduce((sum, index) => sum + data[index * sampleF
 const gradients = Object.fromEntries(parameters.map((key) => [key, new Float32Array(network[key].length)]));
 const moments = Object.fromEntries(parameters.map((key) => [key, new Float32Array(network[key].length)]));
 const velocities = Object.fromEntries(parameters.map((key) => [key, new Float32Array(network[key].length)]));
-const inputs = new Float32Array(neuralInputs);
+const inputs = new Float32Array(networkInputs);
 const cache = { h1: new Float32Array(neuralHidden), h2: new Float32Array(neuralHidden) };
 const delta1 = new Float32Array(neuralHidden);
 const delta2 = new Float32Array(neuralHidden);
 
 const loadInputs = (index) => {
-  for (let i = 0; i < neuralInputs; i++) {
-    inputs[i] = (data[index * sampleFloats + i] - mean[i]) / deviation[i];
+  const x = rawInputs(index);
+
+  for (let i = 0; i < networkInputs; i++) {
+    inputs[i] = (x[i] - mean[i]) / deviation[i];
   }
 };
 
-const predict = (index) => {
+// K6.Nb --ema: the averaged weights (Adam updates the live ones; evaluation and export read `averaged` when set)
+const averaged = emaDecay > 0 ? Object.fromEntries(parameters.map((key) => [key, Float32Array.from(network[key])])) : null;
+const evaluated = averaged ? { ...network, ...averaged } : network;
+
+const predict = (index, net = network) => {
   loadInputs(index);
 
-  return Math.exp(Math.min(runNetwork(network, inputs, cache), 4));
+  return Math.exp(Math.min(runNetwork(net, inputs, cache), 4));
 };
 
 // NOTE Adds the gradient of one sample. Returns its loss.
@@ -147,9 +176,9 @@ const backward = (index) => {
 
     gradients.b1[j] += d;
 
-    const row = j * neuralInputs;
+    const row = j * networkInputs;
 
-    for (let i = 0; i < neuralInputs; i++) {
+    for (let i = 0; i < networkInputs; i++) {
       gradients.w1[row + i] += d * inputs[i];
     }
   }
@@ -181,6 +210,16 @@ const adam = (rate, size) => {
       values[i] -= (rate * (moment[i] / correction1)) / (Math.sqrt(velocity[i] / correction2) + 1e-8);
       gradient[i] = 0;
     }
+
+    if (averaged) {
+      // NRC: the EMA with bias correction (the first steps are not pulled toward the initial weights)
+      const average = averaged[key];
+      const decay = Math.min(emaDecay, (1 + step) / (10 + step));
+
+      for (let i = 0; i < values.length; i++) {
+        average[i] = decay * average[i] + (1 - decay) * values[i];
+      }
+    }
   });
 };
 
@@ -194,7 +233,7 @@ const evaluate = () => {
     const offset = index * sampleFloats;
     const target = data[offset + targetOffset];
     const values = {
-      net: predict(index),
+      net: predict(index, evaluated),
       diffusion: data[offset + diffusionOffset],
       octaves: data[offset + octaveOffset],
     };
@@ -256,31 +295,38 @@ evaluate();
 
 // NOTE Export. Input scaling moved into w1 and b1. vec4 layout for the shaders:
 // w1 rows (inputs / 4 vec4 each), b1, w2 rows (hidden / 4 vec4 each), b2, w3, b3 (x).
-const w1 = new Float32Array(network.w1.length);
+const w1 = new Float32Array(evaluated.w1.length);
 const b1 = new Float32Array(neuralHidden);
 
 for (let j = 0; j < neuralHidden; j++) {
-  let bias = network.b1[j];
+  let bias = evaluated.b1[j];
 
-  for (let i = 0; i < neuralInputs; i++) {
-    const weight = network.w1[j * neuralInputs + i] / deviation[i];
+  for (let i = 0; i < networkInputs; i++) {
+    const weight = evaluated.w1[j * networkInputs + i] / deviation[i];
 
-    w1[j * neuralInputs + i] = weight;
+    w1[j * networkInputs + i] = weight;
     bias -= weight * mean[i];
   }
 
   b1[j] = bias;
 }
 
-const packed = [...w1, ...b1, ...network.w2, ...network.b2, ...network.w3, network.b3[0], 0, 0, 0];
+const packed = [...w1, ...b1, ...evaluated.w2, ...evaluated.b2, ...evaluated.w3, evaluated.b3[0], 0, 0, 0];
+
+if (jsonPath) {
+  writeFileSync(jsonPath, JSON.stringify({ spec, name: networkName, dataset: datasetPath, epochs, seed, ema: emaDecay, weights: packed.map((v) => Number(v.toPrecision(7))) }));
+  console.log(`network -> ${jsonPath}`);
+}
+
+if (outputPath === 'none') {
+  process.exit(0);
+}
 const values = packed.map((value) => Number(value.toPrecision(7)));
 const rows = [];
 
 for (let i = 0; i < values.length; i += 8) {
   rows.push(`  ${values.slice(i, i + 8).join(', ')},`);
 }
-
-const meta = JSON.parse(readFileSync(`${datasetPath}.json`, 'utf8'));
 
 writeFileSync(
   outputPath,
@@ -304,7 +350,7 @@ import type { VDBFrameNeuralNetwork } from "./neural.js";
 export const vdbFrameNeuralWeights: VDBFrameNeuralNetwork = {
   name: "${networkName}",
   levels: ${neuralLevels},
-  inputs: ${neuralInputs},
+  inputs: ${networkInputs},
   hidden: ${neuralHidden},
   weights: new Float32Array([
 ${rows.map((row) => '  ' + row).join('\n')}

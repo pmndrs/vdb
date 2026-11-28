@@ -173,7 +173,9 @@ to after 0.1; the owner's release steps left (docs icon, docs.pmnd.rs PR, galler
 'frame' lighting, environment, shadows both ways, emission, every multiple-scattering mode, spectral media and shadowed
 ambient; `./three` is a thin adapter (TSL passes deleted) and the 0.2.0 API is in. **2026-11-27:** exit gate met (K6.10
 gate review); the owner's defaults are set ('neural' with our K6.N weights, `ambientOcclusion` on: D35, D36); K6.4a,
-K6.Q1a, K6.8a, K6.11, K6.11a, K6.S done. Open follow-ups: K6.Q1b, K6.R2, K6.11b, K6.Na, K6.S2, K6.Sa.
+K6.Q1a, K6.8a, K6.11, K6.11a, K6.S done. Open follow-ups: K6.Q1b, K6.R2, K6.11b, K6.Na, K6.S2, K6.Sa. **2026-11-29:** K6.Nb
+done ('neural' features at side-64 reaches on any grid, `mlpReach: 'world'`; trainer A/Bs found no better network; D38 (3)'s
+WDAS fine-tune research); follow-ups K6.Nb-a/b/c.
 Timing A/Bs are deferred to K6.T (no quiet machine); nothing in K6 gates on speed. Issue #2 (stochastic density
 lookups): step 1 in the reference renderer done (K6.S, ≈ 2× to equal error); step 2, the froxel slice march, built behind an A/B setting
 (K6.S2; its Jensen bias measures +0.01 % (WDAS) to +0.08 % (smoke) of the image mean and temporal accumulation takes
