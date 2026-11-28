@@ -198,6 +198,12 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Changed
 
+- Core (K7.4a): with `settings.spectral` on, `multipleScattering: 'neural'` (the default) and `'mlp'` run the network
+  once per colour channel in `'frame'` lighting, on that channel's extinction, albedo and optical depth (his renderer and
+  ours ran them as 1D diffusion when spectral). A grey medium now renders the same with `spectral` on or off (before,
+  spectral 'neural' was the diffusion frame: 11–57 % darker on the K7.4 report scenes). Spectral `'frame'` frames with
+  `'neural'` / `'mlp'` change; grey frames, `'volume'` lighting and spectral `'multi-scale'` (still 1D diffusion) do not.
+  The spectral 'mlp' keeps a second feature mip chain (the absorption rgb) beside the first.
 - Core (K4.22a): the dense source's `vdbSrcMaxIn` returns `1.0`, the bound of its `r8unorm` texels, instead of
   `stats.max` baked into the WGSL; a `replace` whose max moved (every page of a streamed `.wvdb` LOD) rebuilt every frame
   kernel. `source.stats.max` is unchanged. No frame kernel reads `vdbSrcMaxIn`: frames are byte-identical.

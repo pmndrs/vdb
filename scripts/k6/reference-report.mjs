@@ -40,6 +40,9 @@
 //
 // K7.4 (issue #1): `--groups=k74-…` (not in the default list) measure his v0.30 defaults (dual-lobe phase, spectral on) as
 // setting changes: each phase against its own reference, spectral against the grey reference.
+// K7.4a: spectral 'neural' runs the network per channel (it ran as 1D diffusion before, V133): the `+ spectral` 'neural'
+// rows of a grey medium should equal the grey 'neural' rows. `k74-mie-rgb`: his Mie RGB scene (the `mie-rgb` group's
+// reference query, so a converged `mie-rgb/reference-*.json` can be copied in and `--reuse`d) with spectral on and off.
 // K6.Q1d: 'dipole' is the 'volume' default (D38 (1)): the scene groups' explicit row is now the isotropic one
 // (`aoPhase=isotropic`); 'frame' rows with the per-voxel dipole (`aoPhase=dipole` sets `ambientPhaseFrame`): ms off, octaves,
 // neural (unweighted diffusion-class totals: should not move) and the size-adaptive grid (`shadowResMax=200`).
@@ -283,6 +286,25 @@ const GROUP_DEFS = {
       k3("core ms off", "scene=step4-frame-phase-lorenz-mie-rgb-dir-isolated&ms=0", { lighting: "frame", vsSingle: true }),
     ],
   },
+  // K7.4a (named only): Mie RGB with spectral off and on ('neural' per channel; spectral gathers phase each channel with its
+  // own g), against the `mie-rgb` group's converged reference (the same reference query)
+  "k74-mie-rgb": {
+    kind: "his",
+    title: "K7.4a: Mie RGB 'frame' phase (his tables), sun only, spectral off / on",
+    maxBatches: 1 << 20,
+    budget: 10800,
+    spp: 8,
+    scenario: "step4-frame-phase-lorenz-mie-rgb-dir-isolated",
+    lighting: "frame",
+    mie: "rgb",
+    rows: [
+      k3("core ms neural", "scene=step4-frame-phase-lorenz-mie-rgb-dir-isolated", { lighting: "frame" }),
+      k3("core ms neural + spectral", "scene=step4-frame-phase-lorenz-mie-rgb-dir-isolated&spectral=1", { lighting: "frame" }),
+      k3("core ms diffusion", "scene=step4-frame-phase-lorenz-mie-rgb-dir-isolated&ms=1", { lighting: "frame" }),
+      k3("core ms diffusion + spectral", "scene=step4-frame-phase-lorenz-mie-rgb-dir-isolated&ms=1&spectral=1", { lighting: "frame" }),
+      k3("core ms off", "scene=step4-frame-phase-lorenz-mie-rgb-dir-isolated&ms=0", { lighting: "frame", vsSingle: true }),
+    ],
+  },
   env: {
     kind: "his",
     title: "V96: his sky-midday environment only, 'frame' lighting: 'outward' irradiance (SH L2) and 'directional'",
@@ -404,8 +426,8 @@ const GROUP_DEFS = {
   // Phase: his bunny in 'frame' lighting with Henyey-Greenstein g 0.8 (his v0.26 default, ours) and with 'dual-lobe'
   // 0.8 / −0.3 / 0.2 (his v0.30 default), each against its own reference (the reference reads the phase from the frame's
   // settings); the same in 'volume' lighting; and the report scenes in both phases (`-hg` scenes, k6-scenes.ts).
-  // Spectral: `&spectral=1` on every grey row (the medium stays grey, so the reference is the same; 'neural' then runs as
-  // 1D diffusion, V133, as his `isNeural`).
+  // Spectral: `&spectral=1` on every grey row (the medium stays grey, so the reference is the same; 'neural' ran as 1D
+  // diffusion until K7.4a, V133, as his `isNeural`; since K7.4a it runs the network per channel).
   // His demos already set the renderer phase to dual-lobe 0.8 / −0.3 / 0.2 at v0.26 (utils/phase.js; k3-frame does too), so
   // his step3-default capture is dual-lobe; the HG group overrides the phase with `&phase=henyey-greenstein`.
   ...Object.fromEntries(
