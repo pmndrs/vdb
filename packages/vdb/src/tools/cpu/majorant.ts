@@ -80,6 +80,64 @@ function bad(message: string): never {
   throw new VDBToolsError("VDB_BAD_OPTION", `vdbBrickMajorant: ${message}`);
 }
 
+/** Where the cells of a brick majorant sit, and the field it bounds ({@link brickMajorantLayout}). */
+export interface BrickMajorantLayout {
+  brickLog2: number;
+  align: "support" | "pathtracer";
+  /** The bounds are for the field that is 0 outside the index bbox. */
+  zero: boolean;
+  /** The index bbox is empty (`max < min` on an axis). */
+  empty: boolean;
+  /** Index position of cell 0's min corner. */
+  origin: Vec3;
+  /** Cells per axis. */
+  dims: Vec3;
+  /** `align: 'pathtracer'`: the dense grid's voxel counts; `[0, 0, 0]` for `'support'`. */
+  resolution: Vec3;
+}
+
+/**
+ * Checks the options of {@link vdbBrickMajorant} and lays out its cells for a grid with index bbox `[min, max]`
+ * (tools internal). The core's GPU builder (`VDBGridPool.buildMajorant`, P1.15) takes the same layout, so the two
+ * builders agree on origin and dims by construction.
+ *
+ * @throws VDBToolsError `VDB_BAD_OPTION` for invalid options or a bbox outside `resolution`.
+ */
+export function brickMajorantLayout(min: Vec3, max: Vec3, options: VDBBrickMajorantOptions = {}): BrickMajorantLayout {
+  if (typeof options !== "object" || options === null) bad(`options must be an object, got ${JSON.stringify(options)}.`);
+  const log2 = options.brickLog2 ?? 3;
+  if (!Number.isInteger(log2) || log2 < 0 || log2 > 10) bad(`brickLog2 must be an integer in 0..10, got ${String(log2)}.`);
+  const align = options.align ?? "support";
+  if (align !== "support" && align !== "pathtracer") bad(`align must be 'support' or 'pathtracer', got ${JSON.stringify(align)}.`);
+  if (options.outside !== undefined && options.outside !== "background" && options.outside !== "zero") {
+    bad(`outside must be 'background' or 'zero', got ${JSON.stringify(options.outside)}.`);
+  }
+  if (align === "pathtracer" && options.outside === "background") bad("align 'pathtracer' samples zero outside the grid; drop outside: 'background'.");
+  const zero = align === "pathtracer" || options.outside === "zero";
+  const B = 1 << log2;
+  const empty = max[0] < min[0] || max[1] < min[1] || max[2] < min[2];
+
+  let origin: Vec3;
+  let dims: Vec3;
+  let n: Vec3 = [0, 0, 0];
+  if (align === "support") {
+    origin = empty ? [0, 0, 0] : [min[0] - 1, min[1] - 1, min[2] - 1];
+    dims = empty ? [1, 1, 1] : ([0, 1, 2].map((a) => Math.ceil((max[a]! - min[a]! + 2) / B)) as Vec3);
+  } else {
+    const res = options.resolution ?? (empty ? [1, 1, 1] : [max[0] + 1, max[1] + 1, max[2] + 1]);
+    if (!Array.isArray(res) || res.length !== 3 || res.some((v) => !Number.isInteger(v) || v < 1)) {
+      bad(`resolution must be [nx, ny, nz] positive integers, got ${JSON.stringify(res)}.`);
+    }
+    n = [res[0], res[1], res[2]];
+    if (!empty && (min.some((v) => v < 0) || max.some((v, a) => v >= n[a]!))) {
+      bad(`align 'pathtracer' needs the grid's bbox [${min.join(",")}]..[${max.join(",")}] inside [0, resolution - 1] = [0,0,0]..[${n.map((v) => v - 1).join(",")}].`);
+    }
+    origin = [-1, -1, -1];
+    dims = [0, 1, 2].map((a) => Math.floor((n[a]! + B) / B)) as Vec3;
+  }
+  return { brickLog2: log2, align, zero, empty, origin, dims, resolution: n };
+}
+
 /**
  * Builds brick-majorant bounds of a NanoVDB grid image (P1.2) for the core's `majorant` profile
  * (`pool.setMajorant(id, vdbBrickMajorant(image))`, module option `majorant: 'brick'`).
@@ -94,37 +152,9 @@ function bad(message: string): never {
  * @throws VDBToolsError `VDB_BAD_OPTION` for invalid options or a bbox outside `resolution`.
  */
 export function vdbBrickMajorant(image: Uint32Array, options: VDBBrickMajorantOptions = {}): VDBBrickMajorant {
-  const log2 = options.brickLog2 ?? 3;
-  if (!Number.isInteger(log2) || log2 < 0 || log2 > 10) bad(`brickLog2 must be an integer in 0..10, got ${String(log2)}.`);
-  const align = options.align ?? "support";
-  if (align !== "support" && align !== "pathtracer") bad(`align must be 'support' or 'pathtracer', got ${JSON.stringify(align)}.`);
-  if (options.outside !== undefined && options.outside !== "background" && options.outside !== "zero") {
-    bad(`outside must be 'background' or 'zero', got ${JSON.stringify(options.outside)}.`);
-  }
-  if (align === "pathtracer" && options.outside === "background") bad("align 'pathtracer' samples zero outside the grid; drop outside: 'background'.");
-  const zero = align === "pathtracer" || options.outside === "zero";
-  const B = 1 << log2;
   const { min, max } = indexBBox(image);
-  const empty = max[0] < min[0] || max[1] < min[1] || max[2] < min[2];
-
-  let origin: Vec3;
-  let dims: Vec3;
-  let n: Vec3 = [0, 0, 0];
-  if (align === "support") {
-    origin = empty ? [0, 0, 0] : [min[0] - 1, min[1] - 1, min[2] - 1];
-    dims = empty ? [1, 1, 1] : [0, 1, 2].map((a) => Math.ceil((max[a]! - min[a]! + 2) / B)) as Vec3;
-  } else {
-    const res = options.resolution ?? (empty ? [1, 1, 1] : [max[0] + 1, max[1] + 1, max[2] + 1]);
-    if (!Array.isArray(res) || res.length !== 3 || res.some((v) => !Number.isInteger(v) || v < 1)) {
-      bad(`resolution must be [nx, ny, nz] positive integers, got ${JSON.stringify(res)}.`);
-    }
-    n = [res[0], res[1], res[2]];
-    if (!empty && (min.some((v) => v < 0) || max.some((v, a) => v >= n[a]!))) {
-      bad(`align 'pathtracer' needs the grid's bbox [${min.join(",")}]..[${max.join(",")}] inside [0, resolution - 1] = [0,0,0]..[${n.map((v) => v - 1).join(",")}].`);
-    }
-    origin = [-1, -1, -1];
-    dims = [0, 1, 2].map((a) => Math.floor((n[a]! + B) / B)) as Vec3;
-  }
+  const { brickLog2: log2, align, zero, empty, origin, dims, resolution: n } = brickMajorantLayout(min, max, options);
+  const B = 1 << log2;
 
   const cells = dims[0] * dims[1] * dims[2];
   const hi = new Float64Array(cells).fill(-Infinity);
@@ -209,11 +239,16 @@ export function vdbBrickMajorant(image: Uint32Array, options: VDBBrickMajorantOp
     }
   }
 
-  const data = Float32Array.from(hi);
+  // A bound of -0 is stored as +0 (V214): a cell whose extreme is a signed zero has no defined sign on the GPU
+  // (WGSL min / max of +0 and -0 may return either), so both builders write +0.
+  const data = Float32Array.from(hi, (v) => (v === 0 ? 0 : v));
   const out: VDBBrickMajorant = { brickLog2: log2, dims, data, origin };
   if (lo) {
     const m = new Float32Array(cells);
-    for (let i = 0; i < cells; i++) m[i] = Math.min(lo[i]!, data[i]!);
+    for (let i = 0; i < cells; i++) {
+      const v = Math.min(lo[i]!, data[i]!);
+      m[i] = v === 0 ? 0 : v;
+    }
     out.minima = m;
   }
   return out;

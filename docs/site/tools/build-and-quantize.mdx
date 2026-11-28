@@ -105,3 +105,15 @@ console.log(vdbResampleError(image, baked.image).percent);
 // A metadata-only edit of the grid's map (uniform scale and translate), with no voxel churn.
 return vdbTransform(baked.image, { voxelSize: 0.05, worldOrigin: [0, 0, 0] });
 ```
+
+## Majorants and a dense brick atlas
+
+`vdbBrickMajorant(image, options)` builds the brick-majorant bounds the core's `majorant` WGSL profile walks (see
+[the WGSL module](/core/wgsl-module)); the pool builds the same bounds on the GPU with `pool.buildMajorant(id, options)`.
+
+`vdbBrickAtlas(image, { resolution })` builds pmndrs/pathtracer's sparse brick atlas (its `volumes.gridLayout: 'atlas'`):
+occupied 8³ bricks stored as 9³ texels (each brick plus its trilinear apron) in a near-cubic block, and an indirection
+of one `u32` per brick (`bx | by << 10 | bz << 20`, or `0xffffffff` for an empty brick). It reads the grid's leaves and
+tiles directly, with no dense copy, and gives the arrays the pathtracer's `buildBrickAtlas(resolution, dense)` gives for
+the same field: the grid inside its index bbox, 0 outside it and outside `[0, resolution)`. Use it to feed that atlas
+path from a `.nvdb` file.

@@ -11,7 +11,7 @@ frees only what it allocated.
 
 ## Lifecycle
 
-CPU calls (`add`, `replace`, `remove`, `setTransform`, `setMajorant`) stage a change and return at once.
+CPU calls (`add`, `replace`, `remove`, `setTransform`, `setMajorant`, `buildMajorant`) stage a change and return at once.
 `update(encoder)` applies them. Growth and compaction happen only inside `update`, by a new buffer plus copies of the
 ranges that were resident before it.
 
@@ -45,7 +45,8 @@ pool.dispose(); // frees what the pool allocated; the device stays yours
 - Images are held **by reference** until the next `update` writes them, and after that while a growth is unconfirmed
   (until `settled()` resolves). Do not mutate them before then.
 - `replace(id, image)` writes in place when the image fits the grid's reserved range (`capacity` at `add`), else moves
-  it. The transform, label and `valueMax` are kept; a brick majorant is dropped.
+  it. The transform, label and `valueMax` are kept; a brick majorant set from CPU data is dropped, one built on the GPU
+  (`buildMajorant`) is built again for the new image by the next `update`.
 - `update(encoder)` must be submitted before the second `update` after it. A buffer a growth retires stays alive for
   that one update of slack.
 
@@ -54,7 +55,7 @@ pool.dispose(); // frees what the pool allocated; the device stays yours
 | Property | Changes when | What you do |
 | --- | --- | --- |
 | `version` | the pool's `buffer` becomes a different object (a growth, a compaction, or the rollback of a failed growth) | rebuild bind groups |
-| `revision` | any content changes: `add`, `replace`, `remove`, `setTransform`, `setMajorant` | rebuild anything derived from the data |
+| `revision` | any content changes: `add`, `replace`, `remove`, `setTransform`, `setMajorant`, `buildMajorant` | rebuild anything derived from the data |
 
 Both only grow. `version` is the one that decides bind groups. `info(id).imageRevision` is the pool `revision` at that
 grid's last `add` or `replace`: it moves exactly when the image's contents may have (not on `setTransform` or
@@ -145,6 +146,7 @@ majorants are per grid too: `setMajorant(id, …)`.
 | `byteLength`, `usedBytes`, `retiredBytes` | The buffer's size, the allocation high-water mark, and bytes in replaced buffers still alive. |
 | `setTransform(id, matrix)` | A 4x4 column-major object-to-world matrix (three's `Matrix4.elements`), or `null` for the file's own map. Composed in f64, rounded to f32. |
 | `setMajorant(id, majorant)` | Brick-majorant bounds (`vdbBrickMajorant` from `@pmndrs/vdb/tools`) for the `majorant` profile, or `null` to drop them. `replace` drops them too. |
+| `buildMajorant(id, options)` | The same bounds built on the GPU: the next `update(encoder)` records a compute pass into your encoder that fills the majorant range (equal to `vdbBrickMajorant(image, options)` bit for bit; `brickLog2` up to 6). It follows the image: `replace` rebuilds it, so a sequence needs no CPU pass per frame. `info(id).majorantOnGpu` tells the two apart. |
 
 `VDBGridPoolOptions` has `initialBytes` (default 1 MiB), `maxGrids`, `maxBytes`, `label`, `usage`, and `buffer`. Pass a
 host-owned `buffer` (`STORAGE | COPY_DST`) and the pool never grows or destroys it; when it is full, `add` throws

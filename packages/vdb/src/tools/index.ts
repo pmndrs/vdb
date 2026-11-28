@@ -128,11 +128,19 @@ export type { VDBSampleCpuOptions } from "./cpu/sample-trilinear.js";
 
 /**
  * Brick-majorant bounds for delta and ratio tracking (P1.2): the data the core's `majorant` WGSL profile
- * walks (`pool.setMajorant(id, vdbBrickMajorant(image))`). `align: 'pathtracer'` reproduces
- * pmndrs/pathtracer's `brickMajorants` layout.
+ * walks (`pool.setMajorant(id, vdbBrickMajorant(image))`; the core builds the same bounds on the GPU with
+ * `pool.buildMajorant(id, options)`, P1.15). `align: 'pathtracer'` reproduces pmndrs/pathtracer's
+ * `brickMajorants` layout.
  */
 export { vdbBrickMajorant } from "./cpu/majorant.js";
 export type { VDBBrickMajorant, VDBBrickMajorantOptions } from "./cpu/majorant.js";
+
+/**
+ * pmndrs/pathtracer's V3.2 sparse brick atlas + indirection, built from a NanoVDB grid's leaves (P1.12, the
+ * optional "B" path: its atlas kernels fed from `.nvdb`), bit-identical to its `buildBrickAtlas` on the same field.
+ */
+export { vdbBrickAtlas } from "./cpu/brick-atlas.js";
+export type { VDBBrickAtlas, VDBBrickAtlasOptions } from "./cpu/brick-atlas.js";
 
 /**
  * CPU versions of the core compute tools (K2.3): grid stats and the decode to a

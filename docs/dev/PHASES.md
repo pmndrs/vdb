@@ -228,6 +228,12 @@ holds on `vdb-smoke` (CPU and GPU), `vdbBrickMajorant` (with the pathtracer's ow
 grids at one binding. Open on our side: the lean reader's timing A/B (P1.5a, owner) and the layout question V176
 (P1.14). Next: the pathtracer rows P1.7–P1.9, P1.11, P1.13, then the P1.10 A/B.
 
+**Status 2026-11-29:** the rest of our side done ([handoff](../archive/handoffs/P1-15-12.md)): P1.15, the GPU brick-majorant
+builder (`pool.buildMajorant`, bit-equal to `vdbBrickMajorant` on every fixture, rebuilt on `replace`), and P1.12, the
+optional B path (`vdbBrickAtlas`, bit-identical to its `buildBrickAtlas` on `vdb-smoke` and cloud256). The handoff carries
+a step-by-step guide for the pathtracer rows (P1.7–P1.9, P1.11, P1.13) against its main `06488fa`. Open on our side:
+P1.5a and P1.15b (timing), P1.15a (a hardware parity run).
+
 Owner-led on the pathtracer side (D19); our side builds what it needs in the core. Inputs read from pmndrs/pathtracer
 on 2026-11-24 (`docs/internal/design/volumes-plan.md`, its V244/V308): its volume phase (V0–V6) is closing; it
 renders grids from a dense texture or its own sparse brick atlas, with `global` and 8³ `brick` majorants (with

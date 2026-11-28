@@ -179,3 +179,80 @@ export function pathtracerDdaSegments(
   }
   return out;
 }
+
+/** Its `BrickAtlas` (V3.2, `packages/pathtracer/src/volume/volume.ts`). */
+export interface PathtracerBrickAtlas {
+  resolution: [number, number, number];
+  cells: [number, number, number];
+  bricks: [number, number, number];
+  dims: [number, number, number];
+  data: Float32Array;
+  indirection: Uint32Array;
+  occupied: number;
+}
+
+/** The pathtracer's `buildBrickAtlas(resolution, data)` (V3.2 `volumes.gridLayout: 'atlas'`, MIT, main 06488fa): P1.12's oracle when no checkout is present. */
+export function pathtracerBuildBrickAtlas(resolution: readonly [number, number, number], data: ArrayLike<number>): PathtracerBrickAtlas {
+  const BRICK = 8;
+  const ATLAS_CELL = BRICK + 1;
+  const [nx, ny, nz] = resolution;
+  const cells = [0, 1, 2].map((a) => Math.floor((resolution[a]! + BRICK) / BRICK)) as [number, number, number];
+  const total = cells[0] * cells[1] * cells[2];
+  const mj = pathtracerBrickMajorants(resolution, data).values;
+  let occupied = 0;
+  for (let i = 0; i < total; i++) if (mj[i]! > 0) occupied++;
+  const ax = Math.max(1, Math.ceil(Math.cbrt(occupied)));
+  const ay = ax;
+  const az = Math.max(1, Math.ceil(occupied / (ax * ay)));
+  if (ax > 1023 || az > 1023) throw new RangeError(`buildBrickAtlas: ${occupied} bricks do not fit the 10-bit atlas coordinates`);
+  const dims: [number, number, number] = [ax * ATLAS_CELL, ay * ATLAS_CELL, az * ATLAS_CELL];
+  const atlas = new Float32Array(dims[0] * dims[1] * dims[2]);
+  const indirection = new Uint32Array(total).fill(0xffffffff);
+  let n = 0;
+  for (let ck = 0; ck < cells[2]; ck++)
+    for (let cj = 0; cj < cells[1]; cj++)
+      for (let ci = 0; ci < cells[0]; ci++) {
+        const ci1 = ci + cells[0] * (cj + cells[1] * ck);
+        if (!(mj[ci1]! > 0)) continue;
+        const bx = n % ax, by = Math.floor(n / ax) % ay, bz = Math.floor(n / (ax * ay));
+        n++;
+        indirection[ci1] = (bx | (by << 10) | (bz << 20)) >>> 0;
+        for (let k = 0; k < ATLAS_CELL; k++)
+          for (let j = 0; j < ATLAS_CELL; j++)
+            for (let i = 0; i < ATLAS_CELL; i++) {
+              const gi = ci * BRICK - 1 + i, gj = cj * BRICK - 1 + j, gk = ck * BRICK - 1 + k;
+              if (gi < 0 || gj < 0 || gk < 0 || gi >= nx || gj >= ny || gk >= nz) continue;
+              atlas[bx * ATLAS_CELL + i + dims[0] * (by * ATLAS_CELL + j + dims[1] * (bz * ATLAS_CELL + k))] = data[gi + nx * (gj + ny * gk)]!;
+            }
+      }
+  return { resolution: [nx, ny, nz], cells, bricks: [ax, ay, az], dims, data: atlas, indirection, occupied };
+}
+
+/** The pathtracer's `cloudDensity(n)` (`bench/scenes/volumes/index.ts`, MIT, main 06488fa): Gaussian blobs with a 2-voxel zero border, x fastest. */
+export function pathtracerCloudDensity(n = 48): Float32Array {
+  const blobs: Array<[number, number, number, number, number]> = [
+    [0.0, 0.0, 0.0, 0.28, 1.0],
+    [0.22, 0.08, 0.05, 0.17, 0.9],
+    [-0.2, 0.1, -0.08, 0.2, 0.8],
+    [0.05, -0.15, 0.2, 0.15, 0.7],
+    [-0.1, 0.22, 0.15, 0.13, 0.6],
+    [0.12, -0.05, -0.25, 0.14, 0.75],
+  ];
+  const out = new Float32Array(n * n * n);
+  for (let k = 0; k < n; k++)
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++) {
+        const x = (i + 0.5) / n - 0.5, y = (j + 0.5) / n - 0.5, z = (k + 0.5) / n - 0.5;
+        let d = 0;
+        for (const [bx, by, bz, r, a] of blobs) d += a * Math.exp(-((x - bx) ** 2 + (y - by) ** 2 + (z - bz) ** 2) / (2 * r * r * 0.5));
+        d *= 0.75 + 0.25 * Math.sin(23 * x + 7 * y) * Math.cos(19 * z - 5 * x);
+        const edge = Math.min(i, j, k, n - 1 - i, n - 1 - j, n - 1 - k);
+        out[i + n * (j + n * k)] = edge < 2 ? 0 : Math.min(1, Math.max(0, d));
+      }
+  return out;
+}
+
+/** Its `vol-cl-cloud256` density (`bench/scenes/volumes/cloud-grid.ts`): `cloudDensity(256)` remapped by `clamp((v - 0.25) / 0.5, 0, 1)`, x fastest. */
+export function pathtracerCloud256(): Float32Array {
+  return pathtracerCloudDensity(256).map((v) => Math.min(1, Math.max(0, (v - 0.25) / 0.5)));
+}

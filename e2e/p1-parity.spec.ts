@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 // P1 (pathtracer integration, our side): GPU parity of the P1.1 point-sample contract, the P1.3/P1.4 majorant walks,
-// the P1.5 lean reader and P1.6 several grids at one binding, against the CPU twins. The page compares and publishes
+// the P1.5 lean reader, P1.6 several grids at one binding and the P1.15 GPU brick-majorant builder, against the CPU twins. The page compares and publishes
 // per-row counts; see examples/src/harness/p1-parity.ts for the tolerances.
 const PAGE_URL = "/src/harness/p1-parity.html";
 const PROBES = ["/fixtures/primitives/box_fog_float.nvdb", "/fixtures/vdb-samples/smoke.vdb"];
@@ -45,6 +45,12 @@ const REQUIRED = [
   "walk-nodeMax/zero",
   "walk-brick+minima/zero/lean",
   "walk-brick/background",
+  "build-support+minima/zero",
+  "build-support/background",
+  "build-b4+minima/background",
+  "build-b16/zero",
+  "build-pathtracer+minima",
+  "build-replace",
 ];
 
 async function load(page: import("@playwright/test").Page, query: string, consoleErrors: string[]): Promise<P1Parity> {
@@ -71,6 +77,10 @@ const MUTATIONS: Record<string, string[]> = {
   "wgsl-lean-root-key": ["lean-read-float"],
   "wgsl-contract-zero": ["contract-vendored-dense", "contract-lean-dense"],
   "wgsl-multi-grid": ["multi-grid-vendored-index", "multi-grid-lean-index"],
+  "wgsl-build-taps": ["build-support+minima/zero", "build-support/background", "build-b4+minima/background", "build-b16/zero", "build-pathtracer+minima", "build-replace"],
+  "wgsl-build-minima": ["build-support+minima/zero", "build-b4+minima/background", "build-pathtracer+minima", "build-replace"],
+  "wgsl-build-zero": ["build-support+minima/zero"],
+  "wgsl-build-pt-rule": ["build-pathtracer+minima"],
 };
 
 test.describe("P1 parity fail-before", () => {
@@ -85,7 +95,7 @@ test.describe("P1 parity fail-before", () => {
   }
 });
 
-test("P1 parity: contract, majorant walks, lean reader, several grids at one binding", async ({ page }) => {
+test("P1 parity: contract, majorant walks, lean reader, several grids at one binding, GPU brick builder", async ({ page }) => {
   test.setTimeout(600_000);
   const consoleErrors: string[] = [];
   const r = await load(page, "", consoleErrors);

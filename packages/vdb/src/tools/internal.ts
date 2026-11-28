@@ -45,8 +45,8 @@ export type {
   Vec3,
 } from "./cpu/march.js";
 // P1.3 / P1.4: twin of the majorant WGSL profile.
-export { majorantWalk } from "./cpu/majorant.js";
-export type { MajorantSegment, MajorantWalkOptions } from "./cpu/majorant.js";
+export { brickMajorantLayout, majorantWalk } from "./cpu/majorant.js";
+export type { BrickMajorantLayout, MajorantSegment, MajorantWalkOptions } from "./cpu/majorant.js";
 export { probeCoords, probePoints } from "./cpu/probe-coords.js";
 export type { ProbeOpts } from "./cpu/probe-coords.js";
 export {

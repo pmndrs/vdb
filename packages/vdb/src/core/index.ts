@@ -20,6 +20,7 @@ export { VDBGridPool } from "./pool/pool.js";
 export type {
   VDBAddOptions,
   VDBBrickMajorant,
+  VDBBrickMajorantOptions,
   VDBGridInfo,
   VDBGridPoolOptions,
   VDBTransformInput,
