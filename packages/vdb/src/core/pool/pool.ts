@@ -2,8 +2,9 @@
  * `VDBGridPool`: many NanoVDB grids in one `GPUBuffer` behind a grid table
  * (docs/dev/design/K1-core.md §1, §4; D8, D10).
  *
- * Model: CPU calls (`add`, `replace`, `remove`, `setTransform`, `setMajorant`)
- * stage changes and return at once; `update(encoder)` applies them. Growth and
+ * Model: CPU calls (`add`, `replace`, `remove`, `setTransform`, `setMajorant`,
+ * `buildMajorant`) stage changes and return at once; `update(encoder)` applies them
+ * (and records the staged GPU majorant builds, P1.15). Growth and
  * compaction happen only in `update`, by a new buffer plus copies of the ranges
  * that were resident before that update; `version` bumps then (and when a
  * failed growth rolls back to the previous buffer).
@@ -20,7 +21,14 @@
  */
 
 import { VDBError } from "../errors.js";
-import type { VDBBrickMajorant } from "../../tools/cpu/majorant.js";
+import { brickMajorantLayout, type VDBBrickMajorant, type VDBBrickMajorantOptions } from "../../tools/cpu/majorant.js";
+import { VDBToolsError } from "../../tools/errors.js";
+import {
+  MAJORANT_BUILD_MAX_LOG2,
+  MAJORANT_BUILD_PARAMS_BYTES,
+  majorantBuildPipeline,
+  packMajorantBuild,
+} from "../compute/majorant-build.js";
 import { applyAffine, composeGridAffines, type GridAffines } from "./affine.js";
 import { RangeAllocator, type AllocatedRange } from "./allocator.js";
 import type { VDBGridTypeName, VDBSlot } from "../types.js";
@@ -54,7 +62,7 @@ import {
  * `2^brickLog2` voxels per side, x fastest (§5.1). Built by `tools` (`vdbBrickMajorant`); the pool only
  * stores it (one declaration, shared with `@pmndrs/vdb/tools`, D32).
  */
-export type { VDBBrickMajorant } from "../../tools/cpu/majorant.js";
+export type { VDBBrickMajorant, VDBBrickMajorantOptions } from "../../tools/cpu/majorant.js";
 
 /** A 4x4 column-major object-to-world matrix (three's `Matrix4.elements`), or `null` for the file's map. */
 export type VDBTransformInput = Float32Array | Float64Array | readonly number[] | null;
@@ -135,6 +143,8 @@ export interface VDBGridInfo {
   majorantOrigin: VDBVec3 | null;
   /** True when the majorant carries lower bounds (the module's `minima` reads them). */
   majorantMinima: boolean;
+  /** True when the majorant is built on the GPU ({@link VDBGridPool.buildMajorant}, P1.15) rather than set from CPU data. */
+  majorantOnGpu: boolean;
   /** True when an instance transform (`setTransform`) is set. */
   instanceTransform: boolean;
   /** The tree's background value. */
@@ -177,6 +187,18 @@ interface MajorantState extends RangeState {
   pending: Float32Array | null;
   /** The data last written, kept while a growth is unconfirmed so a rollback can stage it again. */
   retained: Float32Array | null;
+  /** Built on the GPU (`buildMajorant`, P1.15) rather than written from CPU data; `null` for CPU data. */
+  gpu: GpuMajorantBuild | null;
+}
+
+/** A GPU-built brick majorant (P1.15): the options it was built with and whether the range needs a (re)build. */
+interface GpuMajorantBuild {
+  options: VDBBrickMajorantOptions;
+  zero: boolean;
+  pathtracer: boolean;
+  resolution: VDBVec3;
+  /** The current buffer's range does not hold this build yet: the next `update` records it. */
+  stale: boolean;
 }
 
 interface GridState {
@@ -219,9 +241,11 @@ interface Growth {
   done: Promise<VDBError | null>;
 }
 
-/** A replaced buffer awaiting destruction. */
+/** A replaced buffer (or a GPU majorant build's parameters) awaiting destruction. */
 interface Retired {
   buffer: GPUBuffer;
+  /** A build's uniform parameters (not counted in `retiredBytes`). */
+  params?: boolean;
   /** `update` count of the growth that replaced it. */
   since: number;
   /** `onSubmittedWorkDone` has been requested for it. */
@@ -286,7 +310,50 @@ function validateMajorant(m: VDBBrickMajorant, header: VDBImageHeader): Majorant
   const bytes = VDB_MAJORANT_HEADER_BYTES + cells * 4 * (minima ? 2 : 1);
   if (bytes > 2 ** 32 - 32) badOption(`majorant needs ${bytes} bytes; the pool addresses ranges with 32 bits.`);
   const pending = encodeMajorantRange({ origin, dims, data: m.data, minima: m.minima });
-  return { brickLog2: m.brickLog2, dims, origin, minima, bytes, pending, retained: null, range: null, resident: false };
+  return { brickLog2: m.brickLog2, dims, origin, minima, bytes, pending, retained: null, range: null, resident: false, gpu: null };
+}
+
+/**
+ * Lays out a GPU-built brick majorant for `header` (P1.15): the CPU twin's layout (`brickMajorantLayout`, so origin and
+ * dims equal `tools` `vdbBrickMajorant`'s), no data; `update` records the build.
+ */
+function gpuMajorant(options: VDBBrickMajorantOptions, header: VDBImageHeader): MajorantState {
+  let layout: ReturnType<typeof brickMajorantLayout>;
+  try {
+    layout = brickMajorantLayout(header.indexBBoxMin, header.indexBBoxMax, options);
+  } catch (e) {
+    if (e instanceof VDBToolsError) badOption(`buildMajorant: ${e.message.replace(/^.*?vdbBrickMajorant: /, "")}`);
+    throw e;
+  }
+  if (layout.brickLog2 > MAJORANT_BUILD_MAX_LOG2) {
+    badOption(
+      `buildMajorant: brickLog2 ${layout.brickLog2} is over the GPU builder's ${MAJORANT_BUILD_MAX_LOG2} (one workgroup reads (B + 1)³ taps per cell). ` +
+        "Build it on the CPU (tools vdbBrickMajorant) and pass it to setMajorant.",
+    );
+  }
+  const minima = options.minima === true;
+  const cells = layout.dims[0] * layout.dims[1] * layout.dims[2];
+  const bytes = VDB_MAJORANT_HEADER_BYTES + cells * 4 * (minima ? 2 : 1);
+  if (bytes > 2 ** 32 - 32) badOption(`buildMajorant: the majorant needs ${bytes} bytes; the pool addresses ranges with 32 bits.`);
+  const gpu: GpuMajorantBuild = {
+    options: { ...options },
+    zero: layout.zero,
+    pathtracer: layout.align === "pathtracer",
+    resolution: layout.resolution,
+    stale: true,
+  };
+  return {
+    brickLog2: layout.brickLog2,
+    dims: layout.dims,
+    origin: layout.origin,
+    minima,
+    bytes,
+    pending: null,
+    retained: null,
+    range: null,
+    resident: false,
+    gpu,
+  };
 }
 
 /**
@@ -477,7 +544,7 @@ export class VDBGridPool {
   /** Bytes in replaced buffers still alive: awaiting growth confirmation or the queue (see `update`). */
   get retiredBytes(): number {
     let n = 0;
-    for (const r of this.#retired) n += r.buffer.size;
+    for (const r of this.#retired) if (!r.params) n += r.buffer.size;
     for (const g of this.#growths) n += g.from.size;
     return n;
   }
@@ -603,9 +670,11 @@ export class VDBGridPool {
     this.#checkAlive();
     const grid = this.#grid(id);
     const header = readImageHeader(image);
+    // A GPU-built majorant follows the image (P1.15): lay it out for the new image before anything changes.
+    const rebuild = grid.majorant?.gpu ? gpuMajorant(grid.majorant.gpu.options, header) : null;
     if (align32(header.byteLength) > grid.capacity) {
       const capacity = align32(header.byteLength);
-      this.#checkCanFit(this.#grids.length, [capacity], "image"); // replace drops the majorant
+      this.#checkCanFit(this.#grids.length, rebuild ? [capacity, rebuild.bytes] : [capacity], "image"); // replace drops a CPU majorant
       const next: RangeState = { range: null, resident: false };
       this.#replaceRange(grid.image.range, () => this.#place(next, capacity, "image"));
       grid.image = next;
@@ -615,7 +684,8 @@ export class VDBGridPool {
     grid.pendingImage = image;
     grid.imageSerial++;
     grid.affines = composeGridAffines(header, grid.transform);
-    this.#dropMajorant(grid);
+    if (rebuild) this.#installMajorant(grid, rebuild);
+    else this.#dropMajorant(grid);
     this.#touch(id);
     grid.imageRevision = this.#revision;
   }
@@ -664,16 +734,29 @@ export class VDBGridPool {
       this.#touch(id);
       return;
     }
-    const next = validateMajorant(majorant, grid.header);
-    const current = grid.majorant;
-    if (current?.range && align32(next.bytes) <= current.range.size) {
-      next.range = current.range;
-      next.resident = current.resident;
-    } else {
-      this.#checkCanFit(this.#grids.length, [grid.capacity, next.bytes], "majorant");
-      this.#replaceRange(current?.range ?? null, () => this.#place(next, next.bytes, "majorant"));
-    }
-    grid.majorant = next;
+    this.#installMajorant(grid, validateMajorant(majorant, grid.header));
+    this.#touch(id);
+  }
+
+  /**
+   * Builds grid `id`'s brick majorant on the GPU (P1.15; K1-core §5.1) instead of taking CPU data: the next
+   * `update(encoder)` records a compute pass into `encoder`, after its writes, that fills the majorant range
+   * (header, upper bounds, optional lower bounds). The result equals `tools` `vdbBrickMajorant(image, options)`
+   * bit for bit (same options, same layout; Fp8 / FpN on a GPU that fuses the decode's multiply-add may differ by
+   * the reader's 1 ulp, as `vdbReadValue` itself does).
+   *
+   * The build follows the image: `replace` lays it out again and the next `update` rebuilds it (a sequence
+   * keeps GPU bricks without a CPU pass per frame). `setMajorant` replaces it with CPU data, `null` clears it.
+   * Record passes that read the majorant after that `update`.
+   *
+   * @param id The grid's pool id.
+   * @param options As `vdbBrickMajorant`'s: `brickLog2` (0..6 on the GPU), `minima`, `align`, `outside`, `resolution`.
+   * @throws VDBError `VDB_BAD_OPTION` for invalid options (as the CPU builder), `VDB_POOL_LIMIT` / `VDB_POOL_FULL` as `setMajorant`.
+   */
+  buildMajorant(id: number, options: VDBBrickMajorantOptions = {}): void {
+    this.#checkAlive();
+    const grid = this.#grid(id);
+    this.#installMajorant(grid, gpuMajorant(options, grid.header));
     this.#touch(id);
   }
 
@@ -713,6 +796,7 @@ export class VDBGridPool {
       majorantDims: m ? [...m.dims] : null,
       majorantOrigin: m ? [...m.origin] : null,
       majorantMinima: m?.minima ?? false,
+      majorantOnGpu: m?.gpu != null,
       instanceTransform: g.transform !== null,
       background: h.background,
       valueMax: this.#valueMax(g),
@@ -773,6 +857,7 @@ export class VDBGridPool {
       }
     }
     this.#writePending();
+    this.#recordMajorantBuilds(encoder);
     if (limitError) throw limitError;
   }
 
@@ -909,6 +994,19 @@ export class VDBGridPool {
       );
     }
     state.range = null; // placed by the next update
+  }
+
+  /** Puts `next` on `grid`, in the current majorant's range when it fits. */
+  #installMajorant(grid: GridState, next: MajorantState): void {
+    const current = grid.majorant;
+    if (current?.range && align32(next.bytes) <= current.range.size) {
+      next.range = current.range;
+      next.resident = next.gpu ? false : current.resident;
+    } else {
+      this.#checkCanFit(this.#grids.length, [grid.capacity, next.bytes], "majorant");
+      this.#replaceRange(current?.range ?? null, () => this.#place(next, next.bytes, "majorant"));
+    }
+    grid.majorant = next;
   }
 
   #dropMajorant(grid: GridState): void {
@@ -1088,6 +1186,7 @@ export class VDBGridPool {
         m.range = null;
         m.resident = false;
         m.pending ??= m.retained;
+        if (m.gpu) m.gpu.stale = true; // built into the failed buffer (or never): build again
       }
     }
     this.#releaseRetained();
@@ -1192,6 +1291,67 @@ export class VDBGridPool {
     }
     this.#dirtyRecords = dirty;
     if (this.#headerDirty) this.#writeHeader();
+  }
+
+  /**
+   * P1.15: records the staged GPU majorant builds into `encoder` (one compute pass), after this update's writes
+   * (the queue runs `writeBuffer`s before the encoder's commands, so the kernel reads the new image and record).
+   * A build needs its range placed and its image and record in the current buffer; else it waits for an update
+   * that has them. Each build's 96-byte parameters live in their own uniform buffer, retired like an old pool buffer.
+   */
+  #recordMajorantBuilds(encoder: GPUCommandEncoder): void {
+    const builds: { id: number; g: GridState; m: MajorantState; gpu: GpuMajorantBuild; range: AllocatedRange }[] = [];
+    this.#grids.forEach((g, id) => {
+      const m = g?.majorant;
+      if (!g || !m?.gpu?.stale || !m.range || !g.image.range || !g.image.resident || id >= this.#capacity) return;
+      builds.push({ id, g, m, gpu: m.gpu, range: m.range });
+    });
+    if (builds.length === 0) return;
+    const device = this.device;
+    const maxGroups = (device.limits as Partial<GPUSupportedLimits> | undefined)?.maxComputeWorkgroupsPerDimension ?? 65535;
+    const pass = encoder.beginComputePass({ label: `${this.#label} buildMajorant` });
+    for (const { id, g, m, gpu, range } of builds) {
+      const h = g.header;
+      const { params, groups } = packMajorantBuild(
+        {
+          grid: id,
+          rangeOffset: range.offset,
+          brickLog2: m.brickLog2,
+          origin: m.origin,
+          dims: m.dims,
+          bboxMin: h.indexBBoxMin,
+          bboxMax: h.indexBBoxMax,
+          resolution: gpu.resolution,
+          zero: gpu.zero,
+          pathtracer: gpu.pathtracer,
+          minima: m.minima,
+        },
+        maxGroups,
+      );
+      const cached = majorantBuildPipeline(device, h.gridType);
+      const uniform = device.createBuffer({
+        label: `${this.#label} buildMajorant ${id}`,
+        size: MAJORANT_BUILD_PARAMS_BYTES,
+        usage: BUFFER_USAGE.UNIFORM | BUFFER_USAGE.COPY_DST,
+      });
+      write(device.queue, uniform, 0, new Uint32Array(params));
+      this.#retired.push({ buffer: uniform, since: this.#updates, waiting: false, params: true });
+      pass.setPipeline(cached.pipeline);
+      pass.setBindGroup(
+        0,
+        device.createBindGroup({
+          layout: cached.layout,
+          entries: [
+            { binding: 0, resource: { buffer: this.#buffer } },
+            { binding: 1, resource: { buffer: uniform } },
+          ],
+        }),
+      );
+      pass.dispatchWorkgroups(groups[0], groups[1]);
+      gpu.stale = false;
+      m.resident = true;
+    }
+    pass.end();
   }
 
   /** The record for `g`, whose image is placed. A majorant is recorded only once it is placed. */

@@ -8,6 +8,7 @@ type VDBBoxPyramidLayout
 type VDBBoxPyramidOptions
 type VDBBoxPyramidRecordOptions
 type VDBBrickMajorant
+type VDBBrickMajorantOptions
 type VDBBufferModuleOptions
 type VDBDecodeToAtlasOptions
 type VDBDenseSource

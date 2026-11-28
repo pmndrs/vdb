@@ -28,7 +28,9 @@ import {
   vdbReadValueF32Cpu,
   vdbSampleTrilinearCpu,
 } from "../../../packages/vdb/src/tools/internal.js";
-import type { MajorantSegment, VDBBrickMajorant, Vec3 } from "../../../packages/vdb/src/tools/internal.js";
+import type { MajorantSegment, VDBBrickMajorant, VDBBrickMajorantOptions, Vec3 } from "../../../packages/vdb/src/tools/internal.js";
+import { encodeMajorantRange } from "../../../packages/vdb/src/core/internal.js";
+import { majorantBuildWgsl } from "../../../packages/vdb/src/core/compute/majorant-build.js";
 import { contractPoints, denseTrilinear, rng, smokeDense, toXMajor } from "./p1-smoke.js";
 import { installWgslPatch, type VDBWgslPatches } from "./wgsl-patch.js";
 
@@ -66,6 +68,14 @@ const WGSL_PATCHES: VDBWgslPatches = {
   "wgsl-contract-zero": ["any(b < (*acc).lo - vec3i(1))", "any(b < (*acc).lo)"],
   // P1.6: every grid read through grid 0's world-to-index affine.
   "wgsl-multi-grid": ["vdb_affine(g, VDB_REC_WORLD_TO_INDEX", "vdb_affine(0u, VDB_REC_WORLD_TO_INDEX"],
+  // P1.15 GPU brick builder: each cell one tap short per axis (its +side shell unread).
+  "wgsl-build-taps": ["let side = prm.side;", "let side = prm.side - 1u;"],
+  // P1.15: the upper bounds stored as the lower ones.
+  "wgsl-build-minima": ["vdbMbZero(bitcast<u32>(min(l, h)))", "vdbMbZero(bitcast<u32>(h))"],
+  // P1.15: outside 'zero' ignored (taps outside the bbox read the tree).
+  "wgsl-build-zero": ["if !zero || all((p >= prm.lo) & (p <= prm.hi)) {", "if true {"],
+  // P1.15 align 'pathtracer': its minimum-0 rule one voxel late at the high faces.
+  "wgsl-build-pt-rule": ["any(t0 + vec3i(i32(prm.brick)) >= prm.res - vec3i(1))", "any(t0 + vec3i(i32(prm.brick)) >= prm.res)"],
 };
 const MUTATE = new URLSearchParams(location.search).get("mutate") ?? "";
 
@@ -370,6 +380,82 @@ function compareWalk(c: Collector, cat: string, gpu: MajorantSegment[], cpu: Maj
   if (ok && gpu.length === cpu.length && gpu.every((s, i) => s.max === cpu[i]!.max && Math.abs(s.t0 - cpu[i]!.t0) <= tol(s.t0))) counters.exact++;
 }
 
+// ---------------------------------------------------------------------------
+// P1.15: the GPU brick-majorant builder.
+
+interface BuildGrid {
+  name: string;
+  image: Uint32Array;
+}
+
+/** Bit-compares a pool's majorant range with `encodeMajorantRange(vdbBrickMajorant(image, options))`, one row entry per word. */
+function compareRange(c: Collector, row: string, label: string, words: Uint32Array, offset: number, image: Uint32Array, options: VDBBrickMajorantOptions): void {
+  const m = vdbBrickMajorant(image, options);
+  const want = new Uint32Array(encodeMajorantRange({ origin: m.origin!, dims: m.dims, data: m.data, minima: m.minima }).buffer);
+  const got = words.subarray(offset / 4, offset / 4 + want.length);
+  let first = -1;
+  for (let k = 0; k < want.length; k++) {
+    const ok = got[k] === want[k];
+    if (!ok && first < 0) first = k;
+    c.add(row, ok, ok ? 0 : 1, () => `${label} word ${k} of ${want.length}: ${got[k]} vs ${want[k]}`);
+  }
+  if (first >= 0) log(`${row} ${label}: first mismatch at word ${first}`, "fail");
+}
+
+/** Runs `stage`, one `update` and a copy of the whole pool buffer in one encoder; returns the buffer's words. */
+async function updateAndRead(device: GPUDevice, pool: VDBGridPool): Promise<Uint32Array> {
+  const enc = device.createCommandEncoder({ label: "p1 build" });
+  pool.update(enc);
+  const staging = device.createBuffer({ size: pool.byteLength, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  enc.copyBufferToBuffer(pool.buffer, 0, staging, 0, pool.byteLength);
+  device.queue.submit([enc.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const words = new Uint32Array(staging.getMappedRange().slice(0));
+  staging.unmap();
+  staging.destroy();
+  return words;
+}
+
+async function buildRows(device: GPUDevice, c: Collector, grids: BuildGrid[], pathtracer: (BuildGrid & { resolution: Vec3 })[]): Promise<Record<string, unknown>> {
+  const pool = await VDBGridPool.create(device, { initialBytes: 4096, maxGrids: 2, label: "p1 build" });
+  const ids = grids.map((g) => pool.add(g.image, { label: g.name }));
+  const ptIds = pathtracer.map((g) => pool.add(g.image, { label: `${g.name} (pathtracer)` }));
+  const cases: { row: string; options: VDBBrickMajorantOptions }[] = [
+    { row: "build-support+minima/zero", options: { minima: true, outside: "zero" } },
+    { row: "build-support/background", options: {} },
+    { row: "build-b4+minima/background", options: { brickLog2: 2, minima: true } },
+    { row: "build-b16/zero", options: { brickLog2: 4, outside: "zero" } },
+  ];
+  let cells = 0;
+  for (const { row, options } of cases) {
+    ids.forEach((id) => pool.buildMajorant(id, options));
+    const words = await updateAndRead(device, pool);
+    grids.forEach((g, k) => {
+      const info = pool.info(ids[k]!);
+      cells += info.majorantDims!.reduce((a, b) => a * b, 1);
+      compareRange(c, row, g.name, words, info.majorantOffset!, g.image, options);
+    });
+  }
+  pathtracer.forEach((g, k) => pool.buildMajorant(ptIds[k]!, { align: "pathtracer", resolution: g.resolution, minima: true }));
+  {
+    const words = await updateAndRead(device, pool);
+    pathtracer.forEach((g, k) => compareRange(c, "build-pathtracer+minima", g.name, words, pool.info(ptIds[k]!).majorantOffset!, g.image, { align: "pathtracer", resolution: g.resolution, minima: true }));
+  }
+  // The build follows replace (a sequence): Float -> another Float -> Fp8 (a new pipeline), rebuilt by update alone.
+  const options: VDBBrickMajorantOptions = { minima: true, outside: "zero" };
+  const seq = [grids.find((g) => g.name === "sphere_fog_float")!, grids.find((g) => g.name === "torus_fog_float")!, grids.find((g) => g.name === "box_fog_fp8")!];
+  const sid = pool.add(seq[0]!.image, { capacity: Math.max(...seq.map((g) => g.image.byteLength)), label: "sequence" });
+  pool.buildMajorant(sid, options);
+  for (let f = 0; f < seq.length; f++) {
+    if (f > 0) pool.replace(sid, seq[f]!.image);
+    const words = await updateAndRead(device, pool);
+    compareRange(c, "build-replace", `frame ${f} (${seq[f]!.name})`, words, pool.info(sid).majorantOffset!, seq[f]!.image, options);
+  }
+  const out = { grids: grids.length + pathtracer.length, cells, poolBytes: pool.byteLength, poolVersion: pool.version };
+  pool.dispose();
+  return out;
+}
+
 async function run(): Promise<P1Parity> {
   const t00 = performance.now();
   const c = new Collector();
@@ -574,6 +660,33 @@ async function run(): Promise<P1Parity> {
     log(`${spec.id}: done`);
   }
   result.info.walks = counters;
+
+  // P1.15: GPU brick-majorant builds (pool.buildMajorant) vs the twin vdbBrickMajorant, bit for bit.
+  for (const type of ["float", "fp8", "fpn", "half"] as VDBGridTypeName[]) {
+    const code = majorantBuildWgsl(type);
+    const compileErrors: string[] = [];
+    const sm = device.createShaderModule({ code, label: `build/${type}` });
+    for (const m of (await sm.getCompilationInfo()).messages) if (m.type === "error") compileErrors.push(`${m.lineNum}:${m.linePos} ${m.message}`);
+    result.modules.push({ id: `build/${type}`, bytes: code.length, compileErrors });
+    if (compileErrors.length > 0) log(`build/${type}: ${compileErrors[0]}`, "fail");
+  }
+  // Its minimum-0 rule matters where a cell is inside the bbox on every axis but ends at n - 1: cell (1, 1, 2) of 24 x 17 x 24.
+  const ptRes: Vec3 = [24, 17, 24];
+  // Background 0.25 (inactive voxels and space outside the bbox read it): outside zero differs from background there.
+  const bgDense = new Float32Array(16 * 16 * 16).fill(0.25);
+  bgDense[(3 * 16 + 4) * 16 + 5] = 1;
+  bgDense[(12 * 16 + 11) * 16 + 10] = 2;
+  const bgBlock = vdbBuildFromDense(bgDense, [16, 16, 16], { background: 0.25 });
+  const ptBlock = vdbBuildFromDense(Float32Array.from({ length: ptRes[0] * ptRes[1] * ptRes[2] }, (() => { const r = rng(4711); return () => fr(0.05 + r()); })()), ptRes);
+  result.info.build = await buildRows(device, c, [
+    ...FIXTURES.map((name, k) => ({ name, image: images[k]! })),
+    { name: "vdb-smoke", image: smokeImage },
+    { name: "sphere_fog_half", image: halfImage },
+    { name: "background 0.25 block", image: bgBlock },
+  ], [
+    { name: "vdb-smoke", image: smokeImage, resolution: smoke.resolution },
+    { name: "pt-block (touches every face)", image: ptBlock, resolution: ptRes },
+  ]);
   checkWgslPatch();
 
   const scope = await device.popErrorScope();

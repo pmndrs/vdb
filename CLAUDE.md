@@ -749,3 +749,21 @@ From v1; details in docs/archive/handoffs/.
   −28.9 % with one clamp, −15.3 % per lobe; the isotropic reference row is −12.7 %).
 - K6.Q1c: `vdbFrameAmbientPhaseFactor` needs M⁺ of the PACKED directions (`vdbFrameAmbientDipoleMatrix`): with 1–3 pairs M
   is singular (pseudo-inverse), and a twin that drops a pair (`?mutate=ao-pairs`) must still use the renderer's matrix.
+- P1.15: a core kernel that WRITES into the pool buffer generates its module in `buffer` mode against its own
+  `var<storage, read_write>` binding (`slot` mode declares the pool `read`): one storage binding, as D10 wants
+  (`core/compute/majorant-build.ts`). The pool records such passes inside `update(encoder)` after its writes.
+- WGSL rejects a float literal that rounds past f32 max (`-3.40282347e38`: "cannot be represented as 'f32'"): write
+  `bitcast<f32>(0xff7fffffu)` for -FLT_MAX.
+- WGSL `min` / `max` of +0 and -0 may return either, and WGSL may ignore a zero's sign in float compares: a bit-exact GPU
+  vs CPU gate of maxima / minima must canonicalize -0 on the BITS in both (`(bits & 0x7fffffff) == 0 → 0`). The box fog
+  fixture has -0 voxels (its minima were -0 on the CPU, +0 on SwiftShader).
+- A fail-before mutation of `outside: 'zero'` passes silently on the fog fixtures (background 0: reading the tree outside
+  the bbox gives 0 anyway). Add a grid with background ≠ 0 (`vdbBuildFromDense(…, { background: 0.25 })`). Likewise
+  the pathtracer's "minimum 0 at the high face" rule needs a cell inside the bbox on every axis whose last tap is n − 1
+  (`p1-parity`'s 24 × 17 × 24 block).
+- Pathtracer checkouts on the owner's Mac: `../pmndrs-pathtracer` is detached on an NRC branch (0e4435b) WITHOUT V3.2's
+  `buildBrickAtlas`; `../pathtracer` (7356f1f) has it and the generated `bench/assets/generated/volumes/*.f32`. Read its
+  main with one plain `cd /Users/dex/Developer/pmndrs-pathtracer && git show main:<path>` per call (the sandbox refuses
+  `git -C` and compound git commands). Tests that import its code pick the first candidate that has the function.
+- `test/core/compute.test.ts` "stages the transformed image with replace" carries its own 30 s timeout, which
+  `--testTimeout` does not override: at load ~70+ it times out (62 s) with no code change.

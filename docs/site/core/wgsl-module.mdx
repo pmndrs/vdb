@@ -109,6 +109,8 @@ Build the bricks for the same `outside` as the module. Outside the walk's box th
 `'background'` it is the tree's background, which the walk does not cover, so use a fog grid with background 0 there.
 `vdbBrickMajorant(image, { align: 'pathtracer', resolution })` lays the cells out as the pathtracer's own
 `brickMajorants` does for a dense grid at index `[0, n)` (cell c over `[8c − 1, 8c + 7)`), and gives the same arrays.
+`pool.buildMajorant(id, options)` builds the same bounds on the GPU instead (same options; recorded by the next
+`pool.update(encoder)`, rebuilt after each `replace`), for a host that rebuilds bricks per frame.
 
 ## The lean reader
 

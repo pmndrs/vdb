@@ -16,6 +16,8 @@ type ReadWvdbOptions
 type VDBAtlasFilter
 type VDBAtlasFormat
 type VDBBakeCoarseFirstOptions
+type VDBBrickAtlas
+type VDBBrickAtlasOptions
 type VDBBrickMajorant
 type VDBBrickMajorantOptions
 type VDBBuildFromDenseOptions
@@ -141,6 +143,7 @@ value readNvdbStream
 value readWvdb
 value readWvdbHeader
 value vdbBakeCoarseFirst
+value vdbBrickAtlas
 value vdbBrickMajorant
 value vdbBuildFromDense
 value vdbBuildFromDenseDetailed
