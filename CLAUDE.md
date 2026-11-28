@@ -760,4 +760,7 @@ From v1; details in docs/archive/handoffs/.
 - K6.R2: LDR-FLIP (`scripts/k6/flip.mjs`) returns NaN below ~2 ppd (the derivative filters' tap weights are all 0, as in
   FLIP.h): the report's 32 × 18 SwiftShader runs print FLIP NaN. The report evaluates it at 67.02 · w / 1280 ppd.
 - K6.R2: `reference-report.mjs` groups carry their own reference caps (`maxBatches`, `budget`: Mie, env, silhouette-full);
-  an explicit `--batches` / `--budget` overrides them (an equal-batch A/B: `--target=0 --batches=4096`).
+  an explicit `--batches` / `--budget` overrides them (an equal-batch A/B: `--target=0 --batches=4096`). A Mie MS
+  reference at 3 % takes ~2 h even at 8 spp per dispatch: keep it with `--reuse`, and run the other groups in parallel
+  with `--out=<another dir>` (merge by copying the `reference-*.json` and a `--reuse` pass). The page wait follows the cap
+  (3 × budget + 1 h); before K6.R2 a fixed 1 h wait killed long references.
