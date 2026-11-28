@@ -882,3 +882,17 @@ From v1; details in docs/archive/handoffs/.
   reference at 3 % takes ~2 h even at 8 spp per dispatch: keep it with `--reuse`, and run the other groups in parallel
   with `--out=<another dir>` (merge by copying the `reference-*.json` and a `--reuse` pass). The page wait follows the cap
   (3 × budget + 1 h); before K6.R2 a fixed 1 h wait killed long references.
+- K7.16: the core frame renderer frees what a setting turned off at the next `update()` (history with `temporal` off; the
+  transmittance and environment grids in 'volume' lighting, the whole grid without `castShadows`; the 'neural' /
+  'multi-scale' mips in other modes), so `vdbFrameRendererGrid(r)` can be null or hold `transmittance` / `environment`
+  null. Its `textures` record is updated in place: copy it (`{ ...grid.textures }`) before an update when a test compares
+  texture identities. Spectral slot groups and multi-group partials go only after `VDB_FRAME_RELEASE_UPDATES` (120)
+  updates in a row without them.
+- K7.15: `VdbFrameLights.sky.w` is the transmittance pass's sky-march flag (probe, hemisphere light, AO pairs over ambient
+  light, 'outward' environment); off, the sky entries are 1. A twin of the transmittance must take `skyMarch` the same
+  way (`vdbFrameTransmittanceVoxel3d` / `vdbFrameSpectralTransmittanceVoxel3d` option). The k6-core frame probes'
+  default lights march; `&distant=none|ambient` drops the ambient-class lights (`?mutate=wgsl-sky-march` /
+  `sky-skip` are its mutations).
+- The renderer writes whole `ArrayBuffer`s to the queue; the shared fake (`test/core/fake-gpu.ts`) writes zeros for
+  them (Traps above). `test/core/frame/release.test.ts` patches its fake queue to copy them, and adds `createTexture`
+  with a live set: reuse it to count a renderer's textures.

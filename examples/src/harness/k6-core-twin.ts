@@ -72,6 +72,8 @@ export type TwinMutation =
   | "diffusion"
   | "slots"
   | "sky"
+  // K7.15: the twin skips the sky up / down marches although the renderer marched them
+  | "sky-skip"
   | "partials"
   // K6.5 volume shadow maps and receivers; emission kernels and colour
   | "map-steps"

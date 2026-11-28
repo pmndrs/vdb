@@ -239,5 +239,10 @@ into that light's depth map. `vdbCreatePointPass` draws point grids as sprites t
   for two frames, so a stale bind group draws the previous frame's data without a validation error.
 - `dispose()` frees what the renderer made (textures, buffers, pipelines' resources); the device, the pools, the
   sources and your textures stay yours.
+- Turning a feature off frees its textures at the next `update()`: the temporal history when `temporal` goes off,
+  'frame' lighting's transmittance and environment grids in 'volume' lighting (the shadow grid too without
+  `castShadows`), and the 'neural' or 'multi-scale' mips in other modes. Turning it on again makes them again and
+  redraws them. Textures the scene stops needing (the extra spectral slot groups, the partial sums of a second source)
+  go after 120 updates in a row without them, so a camera that alternates does not reallocate every frame.
 - Every kernel has a CPU twin in `@pmndrs/vdb/tools` and matches it within 2 f16 ulp. Through the same kernels, demo
   17's frame loop and the three adapter give byte-identical frames for mjurczyk's reference scenes (K6.1c).

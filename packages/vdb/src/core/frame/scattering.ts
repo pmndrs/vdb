@@ -1,6 +1,7 @@
 // Portions derived from mjurczyk/openvdb (MIT), commit 75e7345 (v0.26.0):
 //   src/three-openvdb/frame/webgpu/FrameRenderer.js L291–296 and L642–699 (isNeural, the grid mip targets and their
-//   redraw, renderGridMips); commit 4e2d46f (the 'multi-scale' mips and levels).
+//   redraw, renderGridMips); commit 4e2d46f (the 'multi-scale' mips and levels); commit 92421cc (v0.31.0, VDB-168:
+//   releaseGridMipTargets).
 // Copyright (c) mjurczyk/openvdb contributors. Licensed under the MIT License (see THIRD_PARTY_NOTICES.md).
 // Changes: the network is data for a generic MLP evaluator (shape uniform + weight storage buffer) and its feature
 // levels are mips of one 3D texture; 'multi-scale' uses K7.3's core mips. Divergences: DIVERGES.md (K6.3 rows).
@@ -267,6 +268,26 @@ export class VDBFrameScattering {
       });
     }
     return null;
+  }
+
+  /**
+   * K7.16 (his VDB-168 `releaseGridMipTargets`): retires the 'mlp' feature mips and the 'multi-scale' chain when the
+   * settings no longer run them (`keep` false); the next plan of that mode makes them again and draws them (a new mips
+   * texture and a new chain version are in the transmittance signature).
+   */
+  release(keep: { mlp: boolean; multiScale: boolean }): void {
+    if (!keep.mlp && this.#mips) {
+      this.#retire.retire(this.#mips);
+      this.#mips = null;
+      this.#mipsResolution = 0;
+      this.#mipsDrawn = -1;
+    }
+    if (!keep.multiScale && this.#ms) {
+      this.#retire.retire(this.#ms);
+      this.#ms = null;
+      this.#msKey = "";
+      this.#msDrawn = -1;
+    }
   }
 
   /** @internal (harness probes) the feature mips texture and the multi-scale chain. */

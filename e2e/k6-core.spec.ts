@@ -37,6 +37,7 @@ interface Result {
   mipStats?: Stats;
   environment?: { runs: { prefilter: number; blur: number; reduce: number }[]; count: number; mode: number; valid: number; directions: number[][]; colors: number[][] };
   frame?: { cascades: number; redraw: unknown };
+  skyEntries?: { checked: number; notOne: number; twinMarched: boolean };
   occluders?: { maps: number; transmittance: number; density: number; lighting: number; gather: number };
   builds?: { first: number; second: number };
   compile?: { variants: number; errors: string[] };
@@ -353,6 +354,54 @@ for (const p of K64_PROBES) {
       const bad = await run(page, `${p.query}&mutate=${m}`);
       expect(bad.error, detail(bad)).toBeUndefined();
       expect(bad[key]!.over, `mutation ${m} must fail ${key}: ${detail(bad)}`).toBeGreaterThan(Math.floor(bad[key]!.compared * 0.001));
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+// K7.15 (his VDB-167): the transmittance pass marches the sky up / down only when something reads them (a probe or
+// hemisphere light, AO pairs over ambient light, an 'outward' environment); else the sky entries hold 1. `skip`: the
+// renderer must skip (every read-back sky entry 1; `wgsl-sky-march` marches them anyway and must fail); else it must march
+// (`sky-skip`: a twin that skips must fail; `wgsl-sky-skip`: a kernel that never marches must fail; with AO pairs the twin
+// marches pair 0 whatever `skyMarch` says, as the kernel). The grid, transmittance and gather twins match either way.
+const K715_PROBES: { name: string; query: string; skip: boolean; mutations: Record<string, StatsKey> }[] = [
+  { name: "grey, no ambient-class light (skipped)", query: "?probe=frame&distant=none", skip: true, mutations: { "wgsl-sky-march": "transmittanceStats" } },
+  { name: "grey, ambient light without AO (skipped: unshadowed ambient)", query: "?probe=frame&distant=ambient", skip: true, mutations: { "wgsl-sky-march": "transmittanceStats" } },
+  { name: "grey, ambient light with 2 AO pairs (marched: pair 0)", query: "?probe=frame&distant=ambient&ao=2", skip: false, mutations: { "wgsl-sky-skip": "transmittanceStats" } },
+  { name: "grey, 'outward' environment, single scattering (marched)", query: "?probe=frame&distant=none&env=outward&ms=0", skip: false, mutations: { "sky-skip": "transmittanceStats", "wgsl-sky-skip": "transmittanceStats" } },
+  { name: "grey, 'directional' environment, 'two-sided' (skipped)", query: "?probe=frame&distant=none&env=directional&ms=two-sided", skip: true, mutations: { "wgsl-sky-march": "transmittanceStats" } },
+  { name: "spectral, no ambient-class light (skipped)", query: "?probe=frame&spectral=1&distant=none", skip: true, mutations: { "wgsl-sky-march": "transmittanceStats" } },
+  { name: "spectral, 'outward' environment, single scattering (marched)", query: "?probe=frame&spectral=1&distant=none&env=outward&ms=0", skip: false, mutations: { "sky-skip": "transmittanceStats", "wgsl-sky-skip": "transmittanceStats" } },
+];
+
+for (const p of K715_PROBES) {
+  test(`K7.15 probe: ${p.name}: the sky entries and the twins; mutations fail`, async ({ page }) => {
+    test.setTimeout(900_000);
+    const errors = collectErrors(page);
+    const r = await run(page, p.query);
+    expect(r.error, detail(r)).toBeUndefined();
+    expect(r.uncaptured, detail(r)).toEqual([]);
+    expect(r.warnings, detail(r)).toEqual([]);
+    const redraw = r.frame!.redraw as { transmittance: { drawn: number; skipped: number } };
+    expect(redraw.transmittance, detail(r)).toEqual({ drawn: 1, skipped: 1 });
+    for (const key of ["gridStats", "transmittanceStats", "stats"] as const) {
+      const s = r[key]!;
+      expect(s.compared, `${key}: ${detail(r)}`).toBeGreaterThanOrEqual(512);
+      expect(s.covered, `${key}: ${detail(r)}`).toBeGreaterThanOrEqual(minCovered(key, p.query));
+      expect(s.over, `${key}: ${detail(r)}`).toBeLessThanOrEqual(Math.floor(s.compared * 0.001));
+    }
+    const sky = r.skyEntries!;
+    expect(sky.twinMarched, detail(r)).toBe(!p.skip);
+    expect(sky.checked, detail(r)).toBeGreaterThan(100);
+    if (p.skip) expect(sky.notOne, detail(r)).toBe(0);
+    else expect(sky.notOne, detail(r)).toBeGreaterThan(sky.checked / 4);
+    console.log(`[k6-core] K7.15 ${p.name} on ${r.adapter}: ${sky.checked} marched voxels, ${sky.notOne} sky entries not 1; transmittance ${r.transmittanceStats!.compared} values, max ${r.transmittanceStats!.maxUlp.toFixed(2)} f16 ulp`);
+    for (const [m, key] of Object.entries(p.mutations)) {
+      const bad = await run(page, `${p.query}&mutate=${m}`);
+      expect(bad.error, detail(bad)).toBeUndefined();
+      expect(bad[key]!.over, `mutation ${m} must fail ${key}: ${detail(bad)}`).toBeGreaterThan(Math.floor(bad[key]!.compared * 0.001));
+      if (m === "wgsl-sky-march") expect(bad.skyEntries!.notOne, detail(bad)).toBeGreaterThan(0);
+      console.log(`[k6-core] K7.15 ${p.name} mutation ${m}: ${key} ${bad[key]!.over} / ${bad[key]!.compared} over`);
     }
     expect(errors).toEqual([]);
   });

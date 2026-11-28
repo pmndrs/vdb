@@ -166,6 +166,12 @@ export interface VDBFrameTransmittanceModes3d {
    * `ambientDirections`. Default none.
    */
   ambientDipole?: readonly number[] | null;
+  /**
+   * K7.15 (his VDB-167): false when nothing reads the sky up / down totals (no probe, hemisphere light or 'outward'
+   * environment, no AO pairs): the first target's x, y stay 1, unmarched. Default true. Ignored with
+   * `ambientDirections` (pair 0 is the sky marches), as the kernel.
+   */
+  skyMarch?: boolean;
 }
 
 /** The grey transmittance targets of one voxel; K6.Q1d: `dipole`, the fifth target, with `modes.ambientDipole`. */
@@ -240,15 +246,18 @@ export function vdbFrameTransmittanceVoxel3d(
       s[1] = vdbFrameOccludedTotal(s[0], s[1], visibility(i, world));
     }
   }
-  const up = vdbFrameGridMarch(extinctionAt, grid, world, sky, 1e20, noise, multipleScattering, octaves);
-  const down = vdbFrameGridMarch(extinctionAt, grid, world, [-sky[0], -sky[1], -sky[2]], 1e20, noise, multipleScattering, octaves);
-  const skyTotal = (f: Vec4, b: Vec4) => (multipleScattering > 0 ? vdbFrameIsotropicDiffusion(f[2], b[2], f[3]) : f[1]);
+  // K7.15: the sky marches only when something reads them (the AO pairs read pair 0 from them)
+  const dirs = modes.ambientDirections;
+  const skyMarch = modes.skyMarch !== false || (!!dirs && dirs.length > 0);
+  const unmarched: Vec4 = [1, 1, 0, 0];
+  const up = skyMarch ? vdbFrameGridMarch(extinctionAt, grid, world, sky, 1e20, noise, multipleScattering, octaves) : unmarched;
+  const down = skyMarch ? vdbFrameGridMarch(extinctionAt, grid, world, [-sky[0], -sky[1], -sky[2]], 1e20, noise, multipleScattering, octaves) : unmarched;
+  const skyTotal = (f: Vec4, b: Vec4) => (multipleScattering > 0 && skyMarch ? vdbFrameIsotropicDiffusion(f[2], b[2], f[3]) : f[1]);
   out[0] = [skyTotal(up, down), skyTotal(down, up), ls[0]![1], ls[1]![1]];
   out[1] = [ls[2]![1], ls[3]![1], ls[4]![1], ls[5]![1]];
   out[2] = [ls[0]![0], ls[1]![0], ls[2]![0], ls[3]![0]];
   out[3] = [ls[4]![0], ls[5]![0], 1, 1];
   // K6.Q1: each pair's isotropic-light totals (pair 0: the sky up / down marches), averaged per side
-  const dirs = modes.ambientDirections;
   if (dirs && dirs.length > 0) {
     const totals = dirs.map((d, k) => {
       const front = k === 0 ? up : vdbFrameGridMarch(extinctionAt, grid, world, d, 1e20, noise, multipleScattering, octaves);

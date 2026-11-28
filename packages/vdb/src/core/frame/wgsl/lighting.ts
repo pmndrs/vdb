@@ -2,7 +2,8 @@
 //   src/three-openvdb/frame/webgpu/FrameShadowDensityMaterial.js L12–131 (the shadow density pass),
 //   FrameTransmittanceMaterial.js L43–276 (light slots, gridExtinction, march, skyTotal, the near-extinction skip,
 //   the slot packing), FrameDensityMaterial.js L172–357 (the grey density pass), FrameLightingMaterial.js L277–437
-//   (the grey lighting pass); frameShaderChunks.js L1061–1194 (createGridNodes: sampleShadows).
+//   (the grey lighting pass); frameShaderChunks.js L1061–1194 (createGridNodes: sampleShadows); commit 4b5393d
+//   (v0.31.0, VDB-167: frameSkyMarch, the sky marches only when something reads them).
 // Copyright (c) mjurczyk/openvdb contributors. Licensed under the MIT License (see THIRD_PARTY_NOTICES.md).
 // Changes: compute kernels on stacked 3D textures (K6.2, design §3.3, §3.5): the shadow grid and the transmittance
 // are sub-volumes of one 3D texture each, read with hardware trilinear (his 2D slice atlases with a manual z lerp);
@@ -430,7 +431,8 @@ fn vdbFrameSpectralGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, 
 
 /**
  * K6.4: the spectral transmittance kernel (his buildSpectralNodes, one pass per slot group): one dispatch over the
- * cascades × the slot groups in use (`VdbFrameUniforms.spectral.y`). Group 0 holds (sky up, sky down) and slot 0, group g
+ * cascades × the slot groups in use (`VdbFrameUniforms.spectral.y`). Group 0 holds (sky up, sky down; K7.15: 1 unmarched
+ * when nothing reads them) and slot 0, group g
  * slots 2g − 1 and 2g; a slot entry is (total, direct) of each channel, packed into 3 targets per group and cascade at
  * `transmittanceOrigin[3 (g C + c) + k]`. 'two-sided' and the K6.5b occluder maps as the grey kernel, per channel.
  */
@@ -492,10 +494,12 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
     let jitter = vdbFrameNoise(vdbFrame.jitterFade.x, vdbFrameGridFragCoord(cascade, cell));
     let sky = normalize(vdbFrameLights.sky.xyz);
     let isSky = group == 0u;
+    // K7.15: the sky marches only when something reads them (as the grey kernel); else the sky entry holds 1
+    let skyMarch = vdbFrameLights.sky.w > 0.5 || vdbFrameLights.counts.z > 0u;
     // the two entries' slots (group 0: entry a is the sky, b slot 0)
     let slotA = select(2u * group - 1u, 0u, isSky);
     let slotB = select(2u * group, 0u, isSky);
-    let a = select(vdbFrameSlotDirection(slotA, world), vec4f(sky, 1e20), isSky);
+    let a = select(vdbFrameSlotDirection(slotA, world), vec4f(sky, select(-1.0, 1e20, skyMarch)), isSky);
     let bDir = vdbFrameSlotDirection(slotB, world);
     // marches 0, 1: the entries toward the light (or sky up); 2, 3: away from it (sky down; 'two-sided' backs)
     var directions = array<vec4f, 4>(a, bDir, vec4f(-a.xyz, select(-1.0, 1e20, a.w >= 0.0 && (isSky || twoSided))), vec4f(-bDir.xyz, select(-1.0, 1e20, bDir.w >= 0.0 && twoSided)));
@@ -529,8 +533,8 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
     if (isSky) {
       let up = results[0];
       let down = results[2];
-      ax = select(up.y, vdbFrameIsotropicDiffusion3(up.z, down.z, up.w), ms > 0.0);
-      ay = select(down.y, vdbFrameIsotropicDiffusion3(down.z, up.z, down.w), ms > 0.0);
+      ax = select(up.y, vdbFrameIsotropicDiffusion3(up.z, down.z, up.w), ms > 0.0 && skyMarch);
+      ay = select(down.y, vdbFrameIsotropicDiffusion3(down.z, up.z, down.w), ms > 0.0 && skyMarch);
       // K6.Q1a shadowed ambient: the hemispherical visibilities of each channel (V up, V down) replace the sky totals
       // (the gather reads them where it read the totals); pair 0 is the sky marches. Octaves: each direction's spectral
       // octave total over an open direction's, at the voxel's grid albedo (as the environment grid)
@@ -671,7 +675,8 @@ fn vdbFrameGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, jitter: 
   return VdbFrameGridMarchResult(vec4f(t.x, t.y, depths.z, depths.y), depths.x);
 }
 
-// His transmittance pass at one voxel: 4 targets (sky up total, sky down total, slot 0, 1 total), (slots 2–5
+// His transmittance pass at one voxel: 4 targets (sky up total, sky down total (K7.15: 1 unmarched when nothing reads
+// them), slot 0, 1 total), (slots 2–5
 // total), (slots 0–3 direct), (slots 4–5 direct, K6.Q1 ambient V up, V down (1: off)); 1 where no extinction is within
 // half a voxel. K6.Q1d (ambientPhaseFrame 'dipole'): a fifth target, the pairs' dipole b (xyz; 0 where empty)
 @compute @workgroup_size(4, 4, 4)
@@ -714,6 +719,9 @@ ${GRID_CELL}
         slotDirection[i] = vec4f(select(normalize(toLight), normalize(light.xyz), isDirection), select(length(toLight), 1e20, isDirection));
       }
     }
+    // K7.15 (his VDB-167): the sky marches run only when something reads them (lights.sky.w: ambient-class light or the
+    // 'outward' environment; the AO pairs read pair 0 from them); else the sky entries hold 1 (open sky)
+    let skyMarch = vdbFrameLights.sky.w > 0.5 || vdbFrameLights.counts.z > 0u;
     // marches 0..5: the light slots; 6, 7: sky up and down; K6.3 'two-sided' 8..13: the slots away from the light
     // (one march call site)
     var results: array<vec4f, 14>;
@@ -730,6 +738,8 @@ ${GRID_CELL}
         }
         direction = select(s.xyz, -s.xyz, m >= 8u);
         maxDistance = select(s.w, 1e20, m >= 8u);
+      } else if (!skyMarch) {
+        continue;
       } else if (m == 7u) {
         direction = -sky;
       }
@@ -763,7 +773,7 @@ ${slotTerm}      // K6.5b: a host occluder map scales the scene slot's scattered
     let down = results[7];
     var skyUp = up.y;
     var skyDown = down.y;
-    if (ms > 0.0) {
+    if (ms > 0.0 && skyMarch) {
       skyUp = vdbFrameIsotropicDiffusion(up.z, down.z, up.w);
       skyDown = vdbFrameIsotropicDiffusion(down.z, up.z, down.w);
     }

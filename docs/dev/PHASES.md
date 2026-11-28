@@ -216,6 +216,8 @@ byte-identical to native) and K7.H1 (Welford stats, Half sources, native root or
 [handoff](../archive/handoffs/K7-4.md)); his releases to v0.32.0 reviewed and the four mjurczyk pins bumped to v0.32.0 / 0.32.0
 (follow-ups K7.15–K7.17); K7.8 (his PR #112) closed as research. He added an MIT LICENSE file (v0.32.0). Open: K7.4 (owner),
 K7.4a–c, K7.12a, K7.13a, K7.14a, K7.14b, K7.15–K7.17.
+**Status 2026-11-29 (K7.15-16 branch):** K7.15 (the 'frame' sky marches only when read, V220) and K7.16 (frame textures of
+turned-off features freed, V221) done; k6-frames byte-identical to main. Open: K7.15a (hardware probe run), K7.16a.
 **Status 2026-11-29 (K7-12-14 branch):** K7.12 (`segments: 'per-grid'`; native index reads verified, default unchanged:
 owner question), K7.14 + K7.C4 (`Native parity` workflow, `blosc` and `stats` sections; merged manual-only, the weekly
 schedule waits for the owner, K7.14a) and K7.13 (two upstream reports drafted with native repros, not filed) done.

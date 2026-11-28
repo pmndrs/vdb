@@ -2,7 +2,8 @@
 //   src/three-openvdb/frame/webgpu/FrameRenderer.js L715–1061 (updateTargets, renderFrame, updateFroxelArea,
 //   renderTemporal, renderInject: the per-frame order, jitter, temporal validity, previous matrices),
 //   L1476–1716 (light records and their slot order: directional, point, spot), frameShaderChunks.js L800–830
-//   (setVolumeUniforms).
+//   (setVolumeUniforms); commits 4b5393d and 92421cc (v0.31.0, VDB-167 skyLightCount / frameSkyMarch, VDB-168 the
+//   release of turned-off targets and trimSpectralTransmittanceTargets).
 // Copyright (c) mjurczyk/openvdb contributors. Licensed under the MIT License (see THIRD_PARTY_NOTICES.md).
 // Changes: an engine-free renderer on the host's device and encoder (D8, D34): plain-data inputs, compute
 // kernels on 3D textures, explicit bind groups, a retire queue (design §2–§4). Divergences: DIVERGES.md
@@ -72,7 +73,7 @@ import { VDBFrameShadowMaps } from "./shadows.js";
 import { VDBFrameEmissionColors, VDBFrameEmissionProbeSet, type VDBFrameEmissionPlan, type VDBFrameEmitterInput } from "./emission.js";
 import { EMISSION_DIRECTION_BINDINGS, EMISSION_PROBE_BINDINGS, EMISSION_REDUCE_BINDINGS, VDB_FRAME_EMISSION_DIRECTIONS, VDB_FRAME_EMITTERS, VDB_FRAME_EMITTERS_STRIDE } from "./wgsl/emission.js";
 import { computePipeline, prepareCompute, prepareRender, renderPipeline } from "./pipelines.js";
-import { BUFFER_USAGE, createFroxelTexture, VDBRetireQueue } from "./resources.js";
+import { BUFFER_USAGE, createFroxelTexture, VDB_FRAME_RELEASE_UPDATES, VDBRetireQueue } from "./resources.js";
 import { VDB_FRAME_DEFAULT_LIMITS, vdbFrameFitGridResolution, vdbFrameStackTargets } from "./limits.js";
 import { VDBFrameScattering } from "./scattering.js";
 import { vdbFrameScatteringIsMlp, type VDBFrameScatteringKernel } from "./wgsl/lighting.js";
@@ -241,11 +242,12 @@ interface GridTextures {
   cascades: number;
   shadow: GPUTexture;
   shadowLayout: VDBFrameStackLayout;
-  transmittance: GPUTexture;
+  /** K7.16: null outside 'frame' lighting (its layout stays: the uniforms are written from it). */
+  transmittance: GPUTexture | null;
   transmittanceLayout: VDBFrameStackLayout;
   partials: GPUTexture | null;
-  /** K6.2b: the environment grid (the last cascade, R³ rgba16float). */
-  environment: GPUTexture;
+  /** K6.2b: the environment grid (the last cascade, R³ rgba16float); K7.16: null outside 'frame' lighting. */
+  environment: GPUTexture | null;
   /** K6.4 spectral: the absorption stack (rgb; the shadow stack holds the extinction rgb), null when grey. */
   absorption: GPUTexture | null;
   /** K6.4: the slot groups the transmittance stack holds (3 targets each per cascade); 0 when grey (4 targets). */
@@ -314,6 +316,11 @@ class FrameRenderer implements VDBFrameRenderer {
   /** K6.3: shadow grid draws so far (the scattered-light mips follow it). */
   #gridDraws = 0;
   #transmittanceSignature: unknown[] = [];
+  // K7.16: updates in a row that needed fewer spectral slot groups (and the most they needed), and that needed no grid or
+  // froxel partials
+  #groupsLow = { updates: 0, most: 0 };
+  #gridPartialsIdle = 0;
+  #froxelPartialsIdle = 0;
   // K6.2b: the GPU environment (buffer, maps, kernels) and the environment grid's signature
   readonly #env: VDBFrameEnvironmentState;
   #envGridSignature: unknown[] = [];
@@ -459,6 +466,8 @@ class FrameRenderer implements VDBFrameRenderer {
     const spectral = !!s.spectral;
 
     if (options.froxels === false && this.#textures) return { outputs: this.outputs, recorded: this.#recorded, volumes: 0 };
+    // K7.16: the textures of features the settings turned off
+    this.#releaseUnused();
     const versions = [this.#shadows.version, this.#probes.version];
 
     // Froxel size (his getFroxelSize) and the textures
@@ -860,7 +869,7 @@ class FrameRenderer implements VDBFrameRenderer {
   #frameGrid(
     casterGroups: readonly SourceGroup[],
     cameraWorld: ArrayLike<number>,
-    lights: { sorted: readonly number[][]; sky: readonly number[]; occluderOf: readonly (VDBFrameOccluder | null)[]; ambient: readonly number[] },
+    lights: { sorted: readonly number[][]; sky: readonly number[]; occluderOf: readonly (VDBFrameOccluder | null)[]; ambient: readonly number[]; skyMarch: boolean },
     jitter: number,
     transmittance = true,
   ): { count: number; drawGrid: boolean; drawTransmittance: boolean; drawEnvironmentGrid: boolean; scattering: VDBFrameScatteringKernel; groups: number } {
@@ -883,7 +892,7 @@ class FrameRenderer implements VDBFrameRenderer {
     const sceneSlotCount = Math.min(lights.sorted.length, VDB_FRAME_SHADOW_SLOTS);
     const envSlotWanted = this.#env.present && this.#env.mode === "directional" && sceneSlotCount < VDB_FRAME_SHADOW_SLOTS && !(!!s.multipleScattering && s.multipleScattering !== "octaves");
     const groups = spectral ? vdbFrameSpectralGroups(sceneSlotCount + (envSlotWanted ? 1 : 0)) : 0;
-    const gt = this.#ensureGrid(resolution, cascades, casterGroups.length > 1, spectral, groups, dipole);
+    const gt = this.#ensureGrid(resolution, cascades, casterGroups.length > 1, spectral, groups, dipole, s.lighting === "frame");
     const cameraPosition = { x: cameraWorld[12]!, y: cameraWorld[13]!, z: cameraWorld[14]! };
     const count = casters.length > 0 ? vdbFrameGridCascades(boxes, cameraPosition, s.shadowDistance, resolution, cascades, this.#gridMin, this.#gridSize, this.#gridVoxel) : 0;
     vdbFrameUpdateGridSignatures(this.#gridState, count > 0 ? casters : [], count, resolution, false, this.#gridMin, this.#gridSize, (values, r) => {
@@ -1003,7 +1012,8 @@ class FrameRenderer implements VDBFrameRenderer {
           )
         : { kind: scattering, signature: [] };
     // K6.Q1: the shadowed ambient's pairs and directions
-    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole];
+    // K7.15: whether the sky up / down marches run (his frameSkyMarch is in his signature too)
+    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole];
     for (let i = 0; i < shadowSlots; i++) signature.push(...lights.sorted[i]!.slice(0, 4));
     // K6.5b: the slot lights' occluder maps (view, matrices, bias, flags, revision); a map without a revision changes
     // every update
@@ -1079,54 +1089,152 @@ class FrameRenderer implements VDBFrameRenderer {
     return fit.size;
   }
 
-  /** The grid textures for this resolution and cascade count (a change retires the old ones and redraws). */
-  #ensureGrid(resolution: number, cascades: number, multi: boolean, spectral = false, groups = 0, dipole = false): GridTextures {
-    const g = this.#grid;
-    // K6.4: spectral grids keep the absorption stack and as many slot groups as were ever used (a growth reallocates).
-    // K6.Q1d: the dipole targets come and go with the setting (a change reallocates)
-    const sameKind = !!g && g.resolution === resolution && g.cascades === cascades && !!g.absorption === spectral && (!spectral || g.groups >= groups) && g.dipole === dipole;
-    // spectral multi-group partials: 3 words per voxel (the stack depth × 3)
-    const partialSize = (layout: VDBFrameStackLayout): [number, number, number] => [layout.size[0], layout.size[1], layout.size[2] * (spectral ? VDB_FRAME_SPECTRAL_GRID_WORDS : 1)];
-    if (g && sameKind && (!multi || g.partials)) return g;
+  /**
+   * The grid textures for this resolution and cascade count. A new shadow grid (resolution, cascades, grey / spectral)
+   * retires the old set and redraws everything. K7.16 (his VDB-168): the transmittance stack and the environment grid
+   * exist only with `lighting` ('frame' lighting; 'volume' lighting's volume shadow maps read the shadow grid alone); a
+   * new stack (another slot-group count, the K6.Q1d dipole targets, 'frame' lighting back on) redraws the transmittance
+   * only. Spectral slot groups grow at once and shrink after {@link VDB_FRAME_RELEASE_UPDATES} updates in a row that need
+   * fewer (his 120 lighting renders); the multi-group partials go after as many updates with one caster group.
+   */
+  #ensureGrid(resolution: number, cascades: number, multi: boolean, spectral = false, groups = 0, dipole = false, lighting = true): GridTextures {
     const maxDim = this.device.limits?.maxTextureDimension3D ?? 2048;
-    if (g && sameKind) {
-      g.partials = createFroxelTexture(this.device, `${this.#label} grid partials`, partialSize(g.shadowLayout), "r32uint", false);
-      return g;
-    }
-    if (g) {
-      this.#retire.retire(g.shadow);
-      this.#retire.retire(g.transmittance);
-      this.#retire.retire(g.partials);
-      this.#retire.retire(g.environment);
-      this.#retire.retire(g.absorption);
-    }
-    const shadowLayout = vdbFrameStackLayout(resolution, cascades, maxDim);
-    const keptGroups = spectral ? Math.min(VDB_FRAME_SPECTRAL_GROUPS, Math.max(groups, g?.groups ?? 0, 1)) : 0;
-    const dipoleTargets = dipole ? (spectral ? 3 : 1) * cascades : 0;
-    const transmittanceLayout = vdbFrameStackLayout(resolution, (spectral ? 3 * keptGroups * cascades : 4 * cascades) + dipoleTargets, maxDim);
-    const next: GridTextures = {
-      resolution,
-      cascades,
-      shadowLayout,
-      transmittanceLayout,
-      shadow: createFroxelTexture(this.device, `${this.#label} shadow grid`, shadowLayout.size, "rgba16float"),
-      transmittance: createFroxelTexture(this.device, `${this.#label} transmittance`, transmittanceLayout.size, "rgba16float"),
-      partials: multi ? createFroxelTexture(this.device, `${this.#label} grid partials`, partialSize(shadowLayout), "r32uint", false) : null,
-      environment: createFroxelTexture(this.device, `${this.#label} environment grid`, [resolution, resolution, resolution], "rgba16float"),
-      absorption: spectral ? createFroxelTexture(this.device, `${this.#label} shadow grid absorption`, shadowLayout.size, "rgba16float") : null,
-      groups: keptGroups,
-      dipole,
+    const transmittanceLayout = (keep: number, withDipole: boolean) => {
+      const dipoleTargets = withDipole ? (spectral ? 3 : 1) * cascades : 0;
+      return vdbFrameStackLayout(resolution, (spectral ? 3 * keep * cascades : 4 * cascades) + dipoleTargets, maxDim);
     };
-    this.#grid = next;
-    // A new texture is empty: draw the grid and the transmittance again
-    this.#gridDrawn = -1;
+    let g = this.#grid;
+    if (!g || g.resolution !== resolution || g.cascades !== cascades || !!g.absorption !== spectral) {
+      if (g) this.#retireGrid(g);
+      const shadowLayout = vdbFrameStackLayout(resolution, cascades, maxDim);
+      const keep = spectral ? Math.min(VDB_FRAME_SPECTRAL_GROUPS, Math.max(1, groups)) : 0;
+      g = {
+        resolution,
+        cascades,
+        shadowLayout,
+        transmittanceLayout: transmittanceLayout(keep, dipole),
+        shadow: createFroxelTexture(this.device, `${this.#label} shadow grid`, shadowLayout.size, "rgba16float"),
+        transmittance: null,
+        partials: null,
+        environment: null,
+        absorption: spectral ? createFroxelTexture(this.device, `${this.#label} shadow grid absorption`, shadowLayout.size, "rgba16float") : null,
+        groups: keep,
+        dipole,
+      };
+      this.#grid = g;
+      this.#groupsLow = { updates: 0, most: 0 };
+      this.#gridPartialsIdle = 0;
+      // A new texture is empty: draw the grid again
+      this.#gridDrawn = -1;
+    }
+    // K6.4 / K7.16: the slot groups the stack keeps; K6.Q1d: the dipole targets come and go with the setting
+    const keep = spectral ? this.#keptGroups(g.groups, groups) : 0;
+    if (keep !== g.groups || dipole !== g.dipole) {
+      g.groups = keep;
+      g.dipole = dipole;
+      g.transmittanceLayout = transmittanceLayout(keep, dipole);
+      this.#retire.retire(g.transmittance);
+      g.transmittance = null;
+    }
+    if (lighting && !g.transmittance) g.transmittance = createFroxelTexture(this.device, `${this.#label} transmittance`, g.transmittanceLayout.size, "rgba16float");
+    if (lighting && !g.environment) g.environment = createFroxelTexture(this.device, `${this.#label} environment grid`, [resolution, resolution, resolution], "rgba16float");
+    if (!lighting) this.#releaseLighting(g);
+    // spectral multi-group partials: 3 words per voxel (the stack depth × 3)
+    if (multi) {
+      this.#gridPartialsIdle = 0;
+      if (!g.partials) {
+        const size = g.shadowLayout.size;
+        g.partials = createFroxelTexture(this.device, `${this.#label} grid partials`, [size[0], size[1], size[2] * (spectral ? VDB_FRAME_SPECTRAL_GRID_WORDS : 1)], "r32uint", false);
+      }
+    } else if (g.partials && ++this.#gridPartialsIdle >= VDB_FRAME_RELEASE_UPDATES) {
+      this.#retire.retire(g.partials);
+      g.partials = null;
+      this.#gridPartialsIdle = 0;
+    }
+    // A new transmittance or environment texture is empty (their signatures name the texture, so they draw again)
+    return g;
+  }
+
+  /**
+   * K7.16: the slot groups a spectral transmittance stack keeps when this update uses `groups`: more at once; fewer only
+   * after {@link VDB_FRAME_RELEASE_UPDATES} updates in a row that used fewer (then the most of them), so cameras or
+   * light sets that alternate do not reallocate the stack every frame (his `trimSpectralTransmittanceTargets`).
+   */
+  #keptGroups(current: number, groups: number): number {
+    const want = Math.min(VDB_FRAME_SPECTRAL_GROUPS, Math.max(1, groups));
+    if (want >= current) {
+      this.#groupsLow = { updates: 0, most: 0 };
+      return want;
+    }
+    const low = this.#groupsLow;
+    low.updates++;
+    low.most = Math.max(low.most, want);
+    if (low.updates < VDB_FRAME_RELEASE_UPDATES) return current;
+    const kept = low.most;
+    this.#groupsLow = { updates: 0, most: 0 };
+    return kept;
+  }
+
+  /** K7.16: retires the transmittance stack and the environment grid ('volume' lighting); 'frame' lighting makes them again. */
+  #releaseLighting(g: GridTextures): void {
+    if (!g.transmittance && !g.environment) return;
+    this.#retire.retire(g.transmittance);
+    this.#retire.retire(g.environment);
+    g.transmittance = null;
+    g.environment = null;
     this.#transmittanceSignature = [];
     this.#envGridSignature = [];
-    return next;
+  }
+
+  /** Retires every grid texture. */
+  #retireGrid(g: GridTextures): void {
+    for (const t of [g.shadow, g.transmittance, g.partials, g.environment, g.absorption]) this.#retire.retire(t);
+    this.#transmittanceSignature = [];
+    this.#envGridSignature = [];
+  }
+
+  /**
+   * K7.16 (his VDB-168): retires the textures of features the settings turned off, at the next update: the froxel history
+   * (`temporal` off), the 'frame' lighting stacks ('volume' lighting; the whole grid without `castShadows` too) and the
+   * scattered-light mips of the other multiple-scattering modes. Turning a feature on makes them again, empty: the
+   * history is invalid and the redraw signatures name the new textures (the grid draws again from `#gridDrawn` −1).
+   * Scene-driven needs (partials, slot groups) wait for {@link VDB_FRAME_RELEASE_UPDATES} updates in `#ensureGrid` and
+   * `#ensureTextures`.
+   */
+  #releaseUnused(): void {
+    const s = this.settings;
+    const t = this.#textures;
+    if (t?.history && !s.temporal) {
+      t.history.forEach((h) => this.#retire.retire(h));
+      t.history = null;
+      this.#historyValid = false;
+      this.#historyIndex = 0;
+    }
+    const g = this.#grid;
+    if (g && s.lighting !== "frame") {
+      if (s.castShadows) this.#releaseLighting(g);
+      else {
+        this.#retireGrid(g);
+        this.#grid = null;
+        this.#gridDrawn = -1;
+      }
+    }
+    const grey = s.lighting === "frame" && !s.spectral;
+    const mode = s.multipleScattering;
+    this.#scattering.release({ mlp: grey && (mode === "neural" || mode === "mlp"), multiScale: grey && mode === "multi-scale" });
   }
 
   #ensureTextures(W: number, H: number, D: number, temporal: boolean, multi: boolean, layers: number, spectral = false): Textures {
     const t = this.#textures;
+    // K7.16: the multi-group partials go after VDB_FRAME_RELEASE_UPDATES updates in a row with one gather group (the
+    // history goes with `temporal` in #releaseUnused)
+    if (multi) this.#froxelPartialsIdle = 0;
+    else if (t?.partials && ++this.#froxelPartialsIdle >= VDB_FRAME_RELEASE_UPDATES) {
+      this.#retire.retire(t.partials);
+      t.partials = null;
+      t.partialLayers = 0;
+      this.#froxelPartialsIdle = 0;
+    }
     // K6.4: grey and spectral froxel textures differ (the alpha textures, a history twice as deep)
     const sameSize = !!t && t.size[0] === W && t.size[1] === H && t.size[2] === D && !!t.spectral === spectral;
     if (t && sameSize && (!temporal || t.history) && (!multi || (t.partials && t.partialLayers === layers))) {
@@ -1229,8 +1337,8 @@ class FrameRenderer implements VDBFrameRenderer {
 
   #gatherBind(layout: GPUBindGroupLayout, tex: Textures, multi: boolean, frameLighting: boolean, lut: GPUTexture | null): GPUBindGroup {
     const b = frameLighting ? FRAME_GATHER_BINDINGS : GATHER_BINDINGS;
-    const transmittance = frameLighting ? this.#grid!.transmittance : null;
-    const environment = frameLighting ? this.#grid!.environment : null;
+    const transmittance = frameLighting ? this.#grid!.transmittance! : null;
+    const environment = frameLighting ? this.#grid!.environment! : null;
     const alpha = tex.spectral?.scatterAlpha ?? null;
     const name = `gather${frameLighting ? "-frame" : ""}${multi ? "-multi" : ""}${lut ? "-lut" : ""}${alpha ? "-spectral" : ""}`;
     const occluders = this.#occluderSlots();
@@ -1279,13 +1387,14 @@ class FrameRenderer implements VDBFrameRenderer {
     const b = TRANSMITTANCE_BINDINGS;
     const occluders = this.#occluderSlots();
     const absorption = gt.absorption;
-    return this.#cached(`transmittance${absorption ? "-spectral" : ""}`, [layout, gt.shadow, gt.transmittance, ...(absorption ? [absorption] : []), ...occluders], () =>
+    const transmittance = gt.transmittance!;
+    return this.#cached(`transmittance${absorption ? "-spectral" : ""}`, [layout, gt.shadow, transmittance, ...(absorption ? [absorption] : []), ...occluders], () =>
       this.device.createBindGroup({
         label: `${this.#label} transmittance group 1`,
         layout,
         entries: [
           { binding: b.grid, resource: gt.shadow.createView({ dimension: "3d" }) },
-          { binding: b.transmittance, resource: gt.transmittance.createView({ dimension: "3d" }) },
+          { binding: b.transmittance, resource: transmittance.createView({ dimension: "3d" }) },
           ...(absorption ? [{ binding: b.absorption, resource: absorption.createView({ dimension: "3d" }) }] : []),
           ...this.#occluderEntries(occluders),
         ],
@@ -1296,13 +1405,14 @@ class FrameRenderer implements VDBFrameRenderer {
   #environmentGridBind(layout: GPUBindGroupLayout, gt: GridTextures): GPUBindGroup {
     const b = ENV_GRID_BINDINGS;
     const absorption = gt.absorption;
-    return this.#cached(`environment-grid${absorption ? "-spectral" : ""}`, [layout, gt.shadow, gt.environment, ...(absorption ? [absorption] : [])], () =>
+    const environment = gt.environment!;
+    return this.#cached(`environment-grid${absorption ? "-spectral" : ""}`, [layout, gt.shadow, environment, ...(absorption ? [absorption] : [])], () =>
       this.device.createBindGroup({
         label: `${this.#label} environment grid group 1`,
         layout,
         entries: [
           { binding: b.grid, resource: gt.shadow.createView({ dimension: "3d" }) },
-          { binding: b.out, resource: gt.environment.createView({ dimension: "3d" }) },
+          { binding: b.out, resource: environment.createView({ dimension: "3d" }) },
           ...(absorption ? [{ binding: b.absorption, resource: absorption.createView({ dimension: "3d" }) }] : []),
         ],
       }),
@@ -1356,7 +1466,7 @@ class FrameRenderer implements VDBFrameRenderer {
     lights: readonly VDBFrameLight[],
     occluders: readonly VDBFrameOccluder[],
     outwardEnvironment = false,
-  ): { sorted: number[][]; sky: number[]; occluderOf: (VDBFrameOccluder | null)[]; ambient: number[] } {
+  ): { sorted: number[][]; sky: number[]; occluderOf: (VDBFrameOccluder | null)[]; ambient: number[]; skyMarch: boolean } {
     const w = this.#lightsWriter;
     const L = VDB_FRAME_LIGHTS;
     w.clear(0, L.size);
@@ -1460,6 +1570,12 @@ class FrameRenderer implements VDBFrameRenderer {
     const s = this.settings;
     const distant = ambient.some((v) => v !== 0) || probe.some((v) => v !== 0) || hemi.length > 0 || outwardEnvironment;
     const pairs = s.ambientOcclusion && distant ? Math.min(VDB_FRAME_AMBIENT_MAX_PAIRS, Math.max(1, Math.round(s.ambientOcclusionPairs))) : 0;
+    // K7.15 (his VDB-167): the 'frame' sky up / down marches run only when something reads them: the probe, hemisphere
+    // lights and the 'outward' environment, and ambient light through the AO pairs (pair 0 is the sky marches; without
+    // AO ambient light is unshadowed). The gathers read the skipped entries (1) only times zero light. His 'outward'
+    // test also counts an environment with no extracted light; ours has no count on the CPU (no readback), and such a map
+    // is black, so its outward irradiance is 0 and the entries' value does not matter.
+    const skyMarch = pairs > 0 || probe.some((v) => v !== 0) || hemi.length > 0 || outwardEnvironment;
     const directions = pairs > 0 ? vdbFrameAmbientDirections(skyDirection, pairs) : [];
     const aoSteps = Math.max(0, Math.round(s.ambientOcclusionSteps));
     w.set(L, 0, "ambient", [ambient[0]!, ambient[1]!, ambient[2]!, hemi.length]);
@@ -1483,7 +1599,7 @@ class FrameRenderer implements VDBFrameRenderer {
     w.set(L, 0, "color", used.flatMap((r) => r.slice(4, 8)));
     w.set(L, 0, "spot", used.flatMap((r) => r.slice(8, 12)));
     w.set(L, 0, "falloff", used.flatMap((r) => r.slice(12, 16)));
-    w.set(L, 0, "sky", [...skyDirection, 0]);
+    w.set(L, 0, "sky", [...skyDirection, skyMarch ? 1 : 0]);
     w.set(L, 0, "hemiSkySum", [...hemiSkySum, 0]);
     w.set(L, 0, "hemiGroundSum", [...hemiGroundSum, 0]);
     if (views.length > 0) {
@@ -1491,7 +1607,7 @@ class FrameRenderer implements VDBFrameRenderer {
       w.set(L, 0, "occluderMatrix", matrices);
     }
     this.device.queue.writeBuffer(this.#lightsBuffer, 0, w.buffer);
-    return { sorted: used, sky: skyDirection, occluderOf, ambient: [pairs, frameMode, ...directions.flat()] };
+    return { sorted: used, sky: skyDirection, occluderOf, ambient: [pairs, frameMode, ...directions.flat()], skyMarch };
   }
 
   /** K6.Q1d: 'frame' lighting stores and reads the pairs' dipole (`ambientPhaseFrame: 'dipole'` with `ambientOcclusion`). */
@@ -1650,9 +1766,9 @@ class FrameRenderer implements VDBFrameRenderer {
     const g = this.#grid;
     if (g) {
       g.shadow.destroy();
-      g.transmittance.destroy();
+      g.transmittance?.destroy();
       g.partials?.destroy();
-      g.environment.destroy();
+      g.environment?.destroy();
       g.absorption?.destroy();
     }
     this.#grid = null;
@@ -1740,7 +1856,7 @@ export function vdbFrameRendererEmission(r: VDBFrameRenderer): { directions: GPU
 
 /** @internal The 'frame' lighting grid of a renderer (harness probes): stacks, their layouts and the live cascades. */
 export function vdbFrameRendererGrid(r: VDBFrameRenderer): {
-  textures: { resolution: number; cascades: number; shadow: GPUTexture; shadowLayout: VDBFrameStackLayout; transmittance: GPUTexture; transmittanceLayout: VDBFrameStackLayout; partials: GPUTexture | null; environment: GPUTexture; absorption: GPUTexture | null; groups: number; dipole: boolean };
+  textures: { resolution: number; cascades: number; shadow: GPUTexture; shadowLayout: VDBFrameStackLayout; transmittance: GPUTexture | null; transmittanceLayout: VDBFrameStackLayout; partials: GPUTexture | null; environment: GPUTexture | null; absorption: GPUTexture | null; groups: number; dipole: boolean };
   count: number;
   gridMin: number[][];
   gridSize: number[][];

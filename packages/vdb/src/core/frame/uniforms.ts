@@ -210,7 +210,9 @@ export const VDB_FRAME_LIGHTS = vdbUniformStruct("VdbFrameLights", [
   { name: "spot", type: "vec4f", count: VDB_FRAME_MAX_LIGHTS },
   { name: "falloff", type: "vec4f", count: VDB_FRAME_MAX_LIGHTS },
   // K6.2 'frame' lighting: the sky direction (his frameSkyDirection: the first hemisphere light's up, else +y) and the
-  // sums of every hemisphere light's sky and ground colours (his frameHemiSkyColor / frameHemiGroundColor)
+  // sums of every hemisphere light's sky and ground colours (his frameHemiSkyColor / frameHemiGroundColor). K7.15: sky.w
+  // 1 when something reads the sky up / down transmittance (ambient-class light, the 'outward' environment), else 0 (the
+  // transmittance pass skips those marches; the AO pairs march them anyway)
   { name: "sky", type: "vec4f" },
   { name: "hemiSkySum", type: "vec4f" },
   { name: "hemiGroundSum", type: "vec4f" },

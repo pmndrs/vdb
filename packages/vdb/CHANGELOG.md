@@ -254,6 +254,14 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   next-event estimation combined with the phase-sampled escape (multiple importance sampling; setting
   `environmentSampling`, default `'mis'`): his sky-midday reference converges ~600–2000× faster per sample. The
   reference report (repo script) adds LDR-FLIP, ported from NVIDIA's reference and checked against their published test.
+- Core frame renderer (K7.15, mjurczyk's VDB-167): 'frame' lighting's transmittance pass skips the sky up / down marches
+  when nothing reads them (no light probe, hemisphere light or 'outward' environment, and no ambient-occlusion pairs);
+  those entries hold 1. Frames are byte-identical.
+- Core frame renderer (K7.16, mjurczyk's VDB-168): textures of features that are turned off are freed at the next
+  `update()`: the temporal history (`temporal` off), the transmittance and environment grids in 'volume' lighting (the
+  shadow grid too without `castShadows`), the 'neural' / 'multi-scale' mips in other modes. The extra spectral slot
+  groups and the partial sums of a second source group go after 120 updates in a row without them. Turning a feature on
+  makes its textures again and redraws them. Frames are byte-identical.
 
 ### Fixed
 
