@@ -115,6 +115,9 @@ async function run(): Promise<void> {
   const { renderer, scene, camera, orbit, content } = viewer;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  // G13c: the shadow map carries colour, so glass casts the light it lets through (VDBLevelSetPhysicalMaterial's
+  // transmitted shadow), not black.
+  (renderer.shadowMap as unknown as { transmitted: boolean }).transmitted = true;
   orbit.maxPolarAngle = Math.PI * 0.49;
   orbit.minDistance = 0.8;
   orbit.maxDistance = 14;
@@ -266,6 +269,8 @@ async function run(): Promise<void> {
     }
     state.info.material = controls.material;
     state.info.normals = controls.normals;
+    // The shadow map is static (autoUpdate off): a new material casts a new shadow (glass: tinted).
+    refreshShadows();
   }
 
   // Focus: the whole gallery, or one piece.

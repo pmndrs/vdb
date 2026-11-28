@@ -70,6 +70,19 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Added
 
+- `@pmndrs/vdb/three` (G13c): `VDBLevelSetPhysicalMaterial` option `backdrop: 'object'` (type `VDBLevelSetBackdrop`)
+  copies the frame before each draw of the material, so glass sees the glass drawn behind it (three copies once per
+  render; `'render'` stays the default). With `renderer.shadowMap.transmitted = true` the material casts a coloured
+  shadow, the light it lets through (`transmission · color · (1 − F0)² ·` Beer attenuation over `thickness`), as its
+  `castShadowNode` unless one is set; `material.shadowTintNode` holds the colour.
+- `@pmndrs/vdb/three` (G13c): `specularAntialiasing` on both level-set materials (default off): geometric specular
+  antialiasing of the traced normal (Tokuyoshi and Kaplanyan), so low-roughness highlights and clearcoats on sharp
+  creases spread over the pixel instead of hitting a few pixels with extreme values. The materials set `roughnessNode`
+  (and `clearcoatRoughnessNode`) for it.
+- `@pmndrs/vdb/tools` (K3.7c): `vdbLevelSetMesh(image, options)` meshes a level set's zero surface (table-free surface
+  nets over the sparse leaves; world or index space, optional normals, iso value, clip box) for collision and export.
+  Replaces mjurczyk's `LevelSetMesh`.
+
 - `@pmndrs/vdb` (P1.3, P1.4): the `majorant` WGSL profile for delta and ratio tracking. `vdbMajorantInit(g, o, d, tMin,
   tMax)` / `vdbMajorantNext(&it)` walk a piecewise-constant bound of the sampled field along an index-space ray;
   `majorant: 'brick'` (default; a DDA over the grid's brick bounds), `'global'` (one segment, `valueMax`) or `'nodeMax'`

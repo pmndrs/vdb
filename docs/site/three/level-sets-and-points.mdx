@@ -42,15 +42,36 @@ const glass = new VDBLevelSetPhysicalMaterial(renderer, grids, id, {
     thickness: 0.2,
     attenuationColor: 0xbfe3ff,
     attenuationDistance: 0.8,
+    // Copy the frame before this piece draws, so it sees glass drawn before it (one copy per piece).
+    backdrop: 'object',
 });
 scene.add(new Mesh(vdbProxyGeometry(pool.info(id), { pad: 1 }), glass));
+// Coloured shadows: the shadow map carries the light the glass lets through.
+renderer.shadowMap.transmitted = true;
 // Lacquer instead: { clearcoat: 1, clearcoatRoughness: 0.05 } (the clearcoat uses the traced normal).
 ```
 
 Transmission is three's screen-space refraction: the surface shows the frame behind it, bent by the traced normal, as
 `MeshPhysicalMaterial` glass does on a mesh. It starts the refracted ray at the traced hit, not at the proxy box (whose
-back face three's own model would read), and `thickness` is in world units. A glass surface does not see other glass
-surfaces through itself, and it casts an opaque shadow. Anisotropy needs mesh tangents and does not apply.
+back face three's own model would read), and `thickness` is in world units. Anisotropy needs mesh tangents and does not
+apply.
+
+- **Glass behind glass.** three copies the frame once per render, at the first transmissive draw, so by default a glass
+  surface does not see other glass through itself. `backdrop: 'object'` copies the frame (with its mips) before every
+  draw of that material instead: three sorts transparent objects back to front, so each piece sees the glass behind
+  it. It costs one framebuffer copy per glass piece per frame.
+- **Coloured shadows.** With `renderer.shadowMap.transmitted = true` (set it before the first render) the material casts
+  the light it lets through, `transmission · color · (1 − F0)² · attenuation` over `thickness`, instead of black: three's
+  transmitted shadow map, with this tint as the material's `castShadowNode` (set your own `castShadowNode` to override
+  it). The shadow map keeps the nearest caster's colour, so glass in front of an opaque piece tints that piece's
+  shadow instead of leaving it black.
+- **Specular antialiasing.** `specularAntialiasing: true` (off by default) widens the roughness (and the clearcoat
+  roughness) by how much the traced normal turns across the pixel (Tokuyoshi and Kaplanyan's geometric specular
+  antialiasing). three's own term reads the proxy box's flat normal and adds nothing on a traced surface, so a
+  low-roughness highlight on a crease lands on a few pixel centres with extreme values. With it, a clearcoat at
+  roughness 0.04 on the teapot's lid comes 3.4 times closer to a supersampled frame in linear colour and its brightest
+  pixels drop from ~140 to ~2; the tone-mapped image barely moves. The materials set `roughnessNode` for it: a
+  `roughnessNode` of your own replaces it.
 
 ### Quantized level sets
 

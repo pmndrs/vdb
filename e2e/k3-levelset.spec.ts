@@ -134,6 +134,13 @@ test("K3.7 level set: under a rotated, non-uniformly scaled instance the normals
 
 // Fail-before runs: K3_LS_MUTATE=<name> appends `&mutate=<name>` to the G13a / K3.7b queries below (each must fail).
 const MUTATE_QUERY = process.env.K3_LS_MUTATE ? `&mutate=${process.env.K3_LS_MUTATE}` : "";
+// G13c bars (set from the SwiftShader runs recorded in docs/archive/handoffs/G13c-K3-7c-K3-9.md).
+const G13C_TINT_MAX = 0.01;
+const G13C_BEHIND_MEAN = 0.005;
+const G13C_BEHIND_P99 = 0.03;
+const G13C_SPARKLE_RMS = 0.5;
+const G13C_SPARKLE_PEAK = 0.1;
+const G13C_SPARKLE_DISPLAY = 1.1;
 
 test("G13a physical material: transmission + clearcoat trace the same surface; the refraction starts at the hit", async ({ page }) => {
   test.skip(!has("vdb-samples/sphere.vdb"), "fixtures/vdb-samples/sphere.vdb missing (pnpm fixtures:vdb-samples)");
@@ -205,6 +212,61 @@ test("K3.7b level set: a directional light's shadow map traces the surface (orth
   // Every disagreement sits on the CPU shadow's edge (map texels and pixel centres straddle it).
   expect(s.offEdge, detail).toBe(0);
   console.log(`[k3-levelset] shadow map: ${s.gpuShadow} GPU / ${s.cpuShadow} CPU shadow px of ${s.planePixels}, IoU ${s.iou.toFixed(4)}, ${s.mismatched} mismatched (${s.offEdge} off the edge)`);
+});
+
+test("G13c glass shadow: with shadowMap.transmitted a glass level set casts its transmission tint, not black", async ({ page }) => {
+  test.skip(!has("vdb-samples/sphere.vdb"), "fixtures/vdb-samples/sphere.vdb missing (pnpm fixtures:vdb-samples)");
+  test.setTimeout(600_000);
+  const r = await run(page, `?scene=sphere&shadow=1&glass=1${MUTATE_QUERY}`);
+  const detail = detailOf(r);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  save(`g13c-glass-shadow${process.env.K3_LS_MUTATE ? `-${process.env.K3_LS_MUTATE}` : ""}`, r);
+  const s = r.shadow as { cpuShadow: number; iou: number; offEdge: number };
+  const t = r.shadowTint as { expected: number[]; pixels: number; meanRatio: number[]; maxAbsError: number; litPixels: number; litMaxAbsError: number };
+  // The shadow's shape is the opaque one's (the depth map is the same); its colour is the tint.
+  expect(s.iou, detail).toBeGreaterThanOrEqual(0.97);
+  expect(t.pixels, detail).toBeGreaterThan(1_000);
+  expect(t.litPixels, detail).toBeGreaterThan(1_000);
+  expect(t.maxAbsError, detail).toBeLessThan(G13C_TINT_MAX);
+  expect(t.litMaxAbsError, detail).toBeLessThan(G13C_TINT_MAX);
+  console.log(`[k3-levelset] G13c glass shadow: ${t.pixels} px, ratio ${t.meanRatio.map((v) => v.toFixed(4))} vs tint ${t.expected.map((v) => v.toFixed(4))}, max |err| ${t.maxAbsError.toFixed(4)}; lit ${t.litPixels} px max ${t.litMaxAbsError.toFixed(4)}`);
+});
+
+test("G13c glass behind glass: backdrop 'object' lets a glass level set see the glass drawn before it", async ({ page }) => {
+  test.skip(!has("vdb-samples/sphere.vdb"), "fixtures/vdb-samples/sphere.vdb missing (pnpm fixtures:vdb-samples)");
+  test.setTimeout(600_000);
+  const r = await run(page, `?scene=sphere&glassBehind=1${MUTATE_QUERY}`);
+  const detail = detailOf(r);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  save(`g13c-glass-behind${process.env.K3_LS_MUTATE ? `-${process.env.K3_LS_MUTATE}` : ""}`, r);
+  const g = r.glassBehind as { backdrop: string; pixels: number; meanRelError: number; p99RelError: number; maxRelError: number };
+  expect(g.pixels, detail).toBeGreaterThan(500);
+  expect(g.meanRelError, detail).toBeLessThan(G13C_BEHIND_MEAN);
+  expect(g.p99RelError, detail).toBeLessThan(G13C_BEHIND_P99);
+  console.log(`[k3-levelset] G13c glass behind glass (${g.backdrop}): ${g.pixels} px, |R - Rf*Rb|/(Rf*Rb) mean ${g.meanRelError.toFixed(4)}, p99 ${g.p99RelError.toFixed(4)}, max ${g.maxRelError.toFixed(4)}`);
+});
+
+test("G13c specular antialiasing: the clearcoat's 1x linear image is closer to a supersampled one, its extreme pixels gone", async ({ page }) => {
+  test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
+  test.setTimeout(900_000);
+  const r = await run(page, `?scene=teapot&sparkle=4${MUTATE_QUERY}`);
+  const detail = detailOf(r);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  save(`g13c-sparkle${process.env.K3_LS_MUTATE ? `-${process.env.K3_LS_MUTATE}` : ""}`, r);
+  const k = r.sparkle as { pixels: number; flickerOn: number; flickerOff: number; fireflyOn: number; fireflyOff: number; maxFlickerOn: number; maxFlickerOff: number; rmsOn: number; rmsOff: number; dotsOn: number; dotsOff: number; dotsRef: number };
+  console.log(
+    `[k3-levelset] G13c sparkle: ${k.pixels} px, flicker (display-luminance std over 8 sub-pixel offsets) mean ${k.flickerOn.toFixed(4)} (AA) / ${k.flickerOff.toFixed(4)} (none), > 0.1 ${k.fireflyOn} / ${k.fireflyOff}, max linear std ${k.maxFlickerOn.toFixed(3)} / ${k.maxFlickerOff.toFixed(3)}; RMS vs 4x4 SS ${k.rmsOn.toFixed(4)} / ${k.rmsOff.toFixed(4)}; isolated bright pixels ${k.dotsOn} / ${k.dotsOff} (SS ${k.dotsRef})`,
+  );
+  expect(k.pixels, detail).toBeGreaterThan(2_000);
+  // Linear colour: closer to the pixel integral, and no pixel centre catching the near-mirror lobe's peak.
+  expect(k.rmsOn, detail).toBeLessThan(G13C_SPARKLE_RMS * k.rmsOff);
+  expect(k.maxFlickerOn, detail).toBeLessThan(G13C_SPARKLE_PEAK * k.maxFlickerOff);
+  // Tone-mapped: no worse (it barely moves: the residual bright pixels are the supersampled frame's too).
+  expect(k.flickerOn, detail).toBeLessThan(G13C_SPARKLE_DISPLAY * k.flickerOff);
+  expect(k.dotsOn, detail).toBeLessThanOrEqual(k.dotsOff + 2);
 });
 
 test("K3.7b points: a .wvdb points grid streamed LOD by LOD into VDBPoints draws as the whole list at each count", async ({ page }) => {

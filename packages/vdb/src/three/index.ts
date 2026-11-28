@@ -55,7 +55,7 @@ export { VDBLevelSetMaterial, VDB_LEVEL_SET_SAMPLES_CAP } from "./level-set-mate
 export type { VDBLevelSetMaterialParameters } from "./level-set-material.js";
 // G13a: the same trace on three's physical material (glass, clearcoat).
 export { VDBLevelSetPhysicalMaterial } from "./level-set-physical-material.js";
-export type { VDBLevelSetPhysicalMaterialParameters } from "./level-set-physical-material.js";
+export type { VDBLevelSetBackdrop, VDBLevelSetPhysicalMaterialParameters } from "./level-set-physical-material.js";
 export { VDBPoints } from "./points.js";
 export type { VDBPointsData, VDBPointsOptions } from "./points.js";
 

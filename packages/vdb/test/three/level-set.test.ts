@@ -18,6 +18,10 @@ import {
   VDBPoints,
   vdbAttenuatedPointSize,
   vdbPointDiscTexture,
+  vdbLevelSetShadowTint,
+  vdbLevelSetSpecularAaCpu,
+  VDB_SPECULAR_AA_CLAMP,
+  VDB_SPECULAR_AA_VARIANCE,
 } from "../../src/three/internal.js";
 import { fakeRenderer } from "./fake-three.js";
 
@@ -143,6 +147,78 @@ describe("VDBLevelSetPhysicalMaterial (G13a)", () => {
     expect(code(() => new VDBLevelSetPhysicalMaterial(shared, ok, 0, { maxSamplesCap: 0 }))).toBe("VDB_BAD_OPTION");
     expect(code(() => new VDBLevelSetPhysicalMaterial(fakeRenderer().renderer, ok, 0))).toBe("VDB_BAD_OPTION");
     expect(() => new VDBLevelSetPhysicalMaterial(shared, sample, 0)).toThrow(/\]: VDBLevelSetPhysicalMaterial: /);
+  });
+});
+
+describe("level-set glass follow-ups (G13c)", () => {
+  const grids = () => new VDBGridNode(shared, pool(), { profile: "march", helpers: ["levelSet"] });
+
+  it("widens the roughness by the traced normal's variation when specularAntialiasing is on (default off)", () => {
+    const on = new VDBLevelSetPhysicalMaterial(shared, grids(), 0, { clearcoat: 1, specularAntialiasing: true });
+    const off = new VDBLevelSetPhysicalMaterial(shared, grids(), 0, { clearcoat: 1 });
+    const std = new VDBLevelSetMaterial(shared, grids(), 0, { specularAntialiasing: true });
+    expect(new VDBLevelSetMaterial(shared, grids(), 0).specularAntialiasing).toBe(false);
+    expect(on.specularAntialiasing).toBe(true);
+    expect(std.specularAntialiasing).toBe(true);
+    expect(on.roughnessNode).not.toBeNull();
+    expect((on as unknown as { clearcoatRoughnessNode: unknown }).clearcoatRoughnessNode).not.toBeNull();
+    expect(std.roughnessNode).not.toBeNull();
+    expect(off.specularAntialiasing).toBe(false);
+    expect(off.roughnessNode).toBeNull();
+    expect((off as unknown as { clearcoatRoughnessNode: unknown }).clearcoatRoughnessNode).toBeNull();
+    // The option is the material's, not three's: it never reaches three's parameter setter.
+    expect((on as unknown as Record<string, unknown>).backdrop).toBe("render");
+  });
+
+  it("the specular AA twin: no change on a flat normal, roughness^4 + min(2 sigma^2 |dn|^2, kappa) otherwise", () => {
+    expect(vdbLevelSetSpecularAaCpu(0.3, [0, 0, 0], [0, 0, 0])).toBeCloseTo(0.3, 12);
+    // |dn|^2 = 0.02 + 0.02: kernel 2 * 0.25 * 0.04 = 0.02
+    expect(vdbLevelSetSpecularAaCpu(0.04, [0.1, 0.1, 0], [0, 0.1, 0.1])).toBeCloseTo(Math.pow(0.04 ** 4 + 0.02, 0.25), 12);
+    // A silhouette quad (a normal turning by ~180 degrees) is clamped at kappa.
+    expect(vdbLevelSetSpecularAaCpu(0, [2, 0, 0], [0, 2, 0])).toBeCloseTo(Math.pow(VDB_SPECULAR_AA_CLAMP, 0.25), 12);
+    expect(VDB_SPECULAR_AA_VARIANCE).toBe(0.25);
+  });
+
+  it("backdrop 'object' reaches the lighting model; bad values throw", () => {
+    const glass = new VDBLevelSetPhysicalMaterial(shared, grids(), 0, { transmission: 1, backdrop: "object" });
+    expect(glass.backdrop).toBe("object");
+    expect((glass.setupLightingModel() as VDBLevelSetPhysicalLightingModel).backdrop).toBe("object");
+    expect((new VDBLevelSetPhysicalMaterial(shared, grids(), 0, { transmission: 1 }).setupLightingModel() as VDBLevelSetPhysicalLightingModel).backdrop).toBe("render");
+    expect(code(() => new VDBLevelSetPhysicalMaterial(shared, grids(), 0, { backdrop: "frame" as never }))).toBe("VDB_BAD_OPTION");
+  });
+
+  it("casts the transmitted tint only when the renderer's shadow map carries colour, and a user castShadowNode wins", () => {
+    const renderer = shared;
+    const shadowMap = ((renderer as unknown as { shadowMap?: { transmitted?: boolean } }).shadowMap ??= {});
+    const g = new VDBGridNode(renderer, pool(), { profile: "march", helpers: ["levelSet"] });
+    const glass = new VDBLevelSetPhysicalMaterial(renderer, g, 0, { transmission: 1 });
+    shadowMap.transmitted = false;
+    expect(glass.castShadowNode).toBeNull();
+    shadowMap.transmitted = true;
+    const node = glass.castShadowNode as unknown as { isNode?: boolean } | null;
+    expect(node?.isNode).toBe(true);
+    expect(glass.castShadowNode).toBe(node);
+    const mine = new THREE.Vector4() as unknown as never;
+    glass.castShadowNode = mine;
+    expect(glass.castShadowNode).toBe(mine);
+    glass.castShadowNode = null;
+    expect(glass.castShadowNode).toBe(node);
+    shadowMap.transmitted = false;
+  });
+
+  it("the shadow tint: transmission x colour x (1 - F0)^2 x Beer over the thickness; opaque is black", () => {
+    const white = { r: 1, g: 1, b: 1 };
+    const base = { transmission: 1, color: white, ior: 1.5, thickness: 1, attenuationColor: white, attenuationDistance: Infinity };
+    const t = (1 - 0.04) ** 2;
+    expect(vdbLevelSetShadowTint(base)).toEqual([t, t, t].map((v) => expect.closeTo(v, 12)));
+    expect(vdbLevelSetShadowTint({ ...base, transmission: 0 })).toEqual([0, 0, 0]);
+    expect(vdbLevelSetShadowTint({ ...base, ior: 1 })).toEqual([1, 1, 1]);
+    const tinted = vdbLevelSetShadowTint({ ...base, color: { r: 1, g: 0.5, b: 0.25 }, attenuationColor: { r: 0.5, g: 1, b: 1 }, attenuationDistance: 0.5, thickness: 1 });
+    expect(tinted[0]).toBeCloseTo(t * 0.25, 12);
+    expect(tinted[1]).toBeCloseTo(t * 0.5, 12);
+    expect(tinted[2]).toBeCloseTo(t * 0.25, 12);
+    // A zero attenuation distance means no attenuation (three's rule).
+    expect(vdbLevelSetShadowTint({ ...base, attenuationColor: { r: 0, g: 0, b: 0 }, attenuationDistance: 0 })[0]).toBeCloseTo(t, 12);
   });
 });
 

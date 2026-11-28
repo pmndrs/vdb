@@ -106,7 +106,10 @@ isolated) pass the strict bar; ours on hardware is bit-identical to his in 6/7 (
 Done 2026-11-19. Parity against his renderer at 75e7345 on the Apple GPU (Chrome, metal-3): all 48 gating scenes
 (Steps 1, 3, 4, 5, 6) pass the strict bar; 46/48 bit-identical (white smoke max 1/255; two-bunnies 52.6 dB, his
 timer-driven second bunny). Step 7: level-set silhouette IoU 0.994 / 0.996, point count 9,802 = his. Timing gates
-deferred (D25); HDDA off (D30/D31).
+deferred (D25); HDDA off (D30/D31). 2026-11-29 (K3.9, non-timing): named WDAS presets `k3.9-his` / `k3.9-fast`, 1080p
+goldens per lighting mode (SwiftShader, macOS, `e2e/k3-9-wdas.spec.ts`) and the A/B image record
+(`docs/dev/research/k3-9-ab.json`); the ≥ 60 fps 1080p gate waits for a quiet machine (D25). K3.7c: surface-nets mesh
+(`vdbLevelSetMesh`).
 
 Compete on rendering (D18). Bring mjurczyk's renderer (three-openvdb, MIT) in as the basis of our three.js
 renderer, re-based on the sparse core, and lift its engine-independent parts into shared foundations that every

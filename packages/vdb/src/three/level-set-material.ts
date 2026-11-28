@@ -45,7 +45,8 @@ import { getDevice, type VDBThreeRendererLike } from "./device.js";
 import { VDBGridNode, type VDBTslNode } from "./grid-node.js";
 import type { VDBUintUniform } from "./material.js";
 
-const { Fn, code, uint, uniform, vec4, wgslFn, positionLocal, positionView, viewportUV } = TSL as unknown as Record<string, VDBTslNode>;
+const { Fn, code, float, select, uint, uniform, vec3, vec4, wgslFn, positionLocal, positionView, viewportUV } = TSL as unknown as Record<string, VDBTslNode>;
+const { materialRoughness } = TSL as unknown as Record<string, VDBTslNode>;
 const { cameraFar, cameraNear, cameraProjectionMatrix, cameraProjectionMatrixInverse, cameraViewMatrix, cameraWorldMatrix, modelViewMatrix } =
   TSL as unknown as Record<string, VDBTslNode>;
 const { viewZToOrthographicDepth, viewZToPerspectiveDepth } = TSL as unknown as Record<string, VDBTslNode>;
@@ -100,6 +101,8 @@ export interface VDBLevelSetTrace<TGridId extends number | VDBTslNode = number> 
   readonly hitMaskNode: VDBTslNode;
   readonly normalWorldNode: VDBTslNode;
   readonly normalViewNode: VDBTslNode;
+  /** G13c: whether the roughness is widened by the traced normal's screen-space variation (compile time). */
+  readonly specularAntialiasing: boolean;
 }
 
 /** The trace parameters of {@link VDBLevelSetMaterialParameters} (also taken by `VDBLevelSetPhysicalMaterial`). */
@@ -116,6 +119,46 @@ export interface VDBLevelSetTraceParameters {
   maxSamplesCap?: number;
   /** Central-difference step of the normal, in index voxels (live). Default 1. */
   normalStep?: number;
+  /**
+   * G13c: geometric specular antialiasing on the traced normal (Tokuyoshi and Kaplanyan 2019): the roughness grows
+   * with the normal's change across the pixel, so a low-roughness highlight on a sharp crease is spread over the pixel
+   * instead of hitting a few pixel centres with extreme values (on the teapot lid at clearcoat roughness 0.04: linear
+   * RMS error against a 4x4 supersampled frame 0.157 vs 0.541, largest per-pixel flicker 1.7 vs 143). three's own term
+   * (`getGeometryRoughness`) reads the proxy box's flat normal and adds nothing here. Sets `roughnessNode` (and
+   * `clearcoatRoughnessNode` on the physical material); compile time. Default false (no change to the tone-mapped
+   * image measured yet; an owner question in G13c).
+   */
+  specularAntialiasing?: boolean;
+}
+
+/** Screen-space variance of the pixel filter (Tokuyoshi and Kaplanyan 2019: 0.25, a box of one pixel). */
+export const VDB_SPECULAR_AA_VARIANCE = 0.25;
+/** Clamp on the added GGX alpha squared (Tokuyoshi and Kaplanyan's kappa, 0.18): bounds the term at silhouettes. */
+export const VDB_SPECULAR_AA_CLAMP = 0.18;
+
+/**
+ * CPU twin of {@link vdbLevelSetSpecularAa}: the perceptual roughness after adding the kernel's variance to GGX
+ * alpha squared, from the normal's screen-space differences (`dndx`, `dndy`; view space, per pixel).
+ */
+export function vdbLevelSetSpecularAaCpu(roughness: number, dndx: readonly number[], dndy: readonly number[]): number {
+  const dot = (v: readonly number[]) => v[0]! * v[0]! + v[1]! * v[1]! + v[2]! * v[2]!;
+  const kernel = Math.min(2 * VDB_SPECULAR_AA_VARIANCE * (dot(dndx) + dot(dndy)), VDB_SPECULAR_AA_CLAMP);
+  const a2 = Math.min(1, Math.max(0, roughness ** 4 + kernel));
+  return Math.sqrt(Math.sqrt(a2));
+}
+
+/**
+ * G13c: `roughness` widened by the traced view normal's screen-space derivatives (see
+ * {@link VDBLevelSetTraceParameters.specularAntialiasing}). A miss pixel's normal is replaced by +z so its derivative
+ * stays finite; the clamp bounds what a silhouette quad adds.
+ */
+export function vdbLevelSetSpecularAa(roughness: VDBTslNode, trace: Pick<VDBLevelSetTrace<number | VDBTslNode>, "normalViewNode" | "hitMaskNode">): VDBTslNode {
+  const n = select(trace.hitMaskNode, trace.normalViewNode, vec3(0.0, 0.0, 1.0));
+  const dx = n.dFdx();
+  const dy = n.dFdy();
+  const kernel = dx.dot(dx).add(dy.dot(dy)).mul(2 * VDB_SPECULAR_AA_VARIANCE).min(VDB_SPECULAR_AA_CLAMP);
+  const r = float(roughness);
+  return r.mul(r).mul(r.mul(r)).add(kernel).clamp(0.0, 1.0).sqrt().sqrt();
 }
 
 /**
@@ -129,7 +172,7 @@ export function vdbLevelSetTrace<TGridId extends number | VDBTslNode>(
   gridId: TGridId,
   params: VDBLevelSetTraceParameters,
 ): VDBLevelSetTrace<TGridId> {
-  const { sdfToIndex, maxSamples, maxSamplesCap, normalStep } = params;
+  const { sdfToIndex, maxSamples, maxSamplesCap, normalStep, specularAntialiasing } = params;
   if (!(grids instanceof VDBGridNode)) throw bad(owner, "grids must be a VDBGridNode.");
   getDevice(renderer);
   if (grids.renderer !== renderer) {
@@ -195,6 +238,7 @@ export function vdbLevelSetTrace<TGridId extends number | VDBTslNode>(
     hitViewNode: cameraViewMatrix.mul(vec4(hitWorldNode, 1.0)).xyz.toVar("vdbLevelSetHitView"),
     normalWorldNode,
     normalViewNode: cameraViewMatrix.mul(vec4(normalWorldNode, 0.0)).xyz.normalize(),
+    specularAntialiasing: specularAntialiasing ?? false,
   };
 }
 
@@ -217,6 +261,7 @@ export function vdbApplyLevelSetTrace(material: THREE.Material, trace: VDBLevelS
   )();
   m.receivedShadowPositionNode = trace.hitWorldNode;
   m.normalNode = trace.normalViewNode;
+  if (trace.specularAntialiasing) m.roughnessNode = vdbLevelSetSpecularAa(materialRoughness, trace);
 }
 
 /** Lights read `positionView`: the shading point is the hit, not the box face (both materials' `setupLighting`). */
@@ -267,6 +312,8 @@ export class VDBLevelSetMaterial<TGridId extends number | VDBTslNode = number> e
   declare readonly normalWorldNode: VDBTslNode;
   /** View-space unit normal at the hit (the material's `normalNode`). */
   declare readonly normalViewNode: VDBTslNode;
+  /** Whether `roughnessNode` carries the geometric specular antialiasing (G13c; compile time). */
+  declare readonly specularAntialiasing: boolean;
 
   /**
    * @param renderer The initialized `WebGPURenderer` the pool and `grids` live on.
@@ -277,7 +324,7 @@ export class VDBLevelSetMaterial<TGridId extends number | VDBTslNode = number> e
    *   `VDB_UNSUPPORTED_DEVICE` for an uninitialized renderer.
    */
   constructor(renderer: VDBThreeRendererLike, grids: VDBGridNode, gridId: TGridId, params: VDBLevelSetMaterialParameters = {}) {
-    const { sdfToIndex: _s, maxSamples: _m, maxSamplesCap: _c, normalStep: _n, ...standard } = params;
+    const { sdfToIndex: _s, maxSamples: _m, maxSamplesCap: _c, normalStep: _n, specularAntialiasing: _a, ...standard } = params;
     super(standard);
     this.name = "VDBLevelSetMaterial";
     Object.assign(this, vdbLevelSetTrace("VDBLevelSetMaterial", renderer, grids, gridId, params));

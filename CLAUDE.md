@@ -749,3 +749,28 @@ From v1; details in docs/archive/handoffs/.
   −28.9 % with one clamp, −15.3 % per lobe; the isotropic reference row is −12.7 %).
 - K6.Q1c: `vdbFrameAmbientPhaseFactor` needs M⁺ of the PACKED directions (`vdbFrameAmbientDipoleMatrix`): with 1–3 pairs M
   is singular (pseudo-inverse), and a twin that drops a pair (`?mutate=ao-pairs`) must still use the renderer's matrix.
+- three r187 copies the transmission backdrop once per render (`ViewportTextureNode`, `NodeUpdateType.RENDER`, keyed by
+  the texture), at the first transmissive draw: glass never sees glass. `VDBLevelSetPhysicalMaterial` `backdrop: 'object'`
+  copies before each draw (G13c); a bicubic sample reads the texture through several clones, so the per-object copy
+  dedupes on (renderId, object). three sorts transparent objects by the geometry's bounding-sphere centre, so world-space
+  level-set proxies (identity mesh transforms) sort back to front correctly.
+- three r187 `shadowMap.transmitted`: the shadow pass writes `castShadowNode` (else `vec4(0, 0, 0, 1)`) with
+  `NoBlending` and depth test, cleared to `(0, 0, 0, 0)`; receivers read `mix(1, mix(color, 1, depthTest), intensity · a)`.
+  The nearest caster's colour wins: glass in front of an opaque caster tints that caster's shadow. Set `transmitted`
+  before the first render (receivers and the shadow nodes are built and cached per material version).
+- three r187 `getGeometryRoughness` reads `normalViewGeometry` (the proxy box's flat normal): it adds nothing on a
+  traced surface. The level-set materials add their own term (`specularAntialiasing: true`, G13c, default off) through
+  `roughnessNode` / `clearcoatRoughnessNode`: a user `roughnessNode` replaces it. Judge it in the tone-mapped image too:
+  on the teapot lid it cut linear error 3.4x and the brightest flicker 143 → 1.7, but display flicker and isolated bright
+  pixels barely moved (0.0055 / 0.0053, 18 / 20; the 4x4 supersampled frame has 12 itself).
+- `e2e/k3-levelset.spec.ts` passes `K3_LS_MUTATE` through as `&mutate=<value>`: `K3_LS_MUTATE="none&sparkleView=flicker"`
+  adds any harness query to a test (the PNG name gets the suffix).
+- `vdbLevelSetMesh` (K3.7c) visits only leaves: a level set's tiles and background are ±background and never straddle
+  zero, so an `isoValue` outside the band throws `VDB_BAD_OPTION`; a grid whose inactive tiles are not ±background could
+  lose cells. Surface nets leave non-manifold edges at saddle faces (11 on the 1.68 M-vertex teapot; sphere and torus
+  are exact 2-manifolds); a negative-determinant map flips the world winding (the mesher compensates).
+- `pnpm test --testTimeout=…` duplicates the script's own `--testTimeout 30000`: use `npx vitest run --testTimeout 120000`.
+- K3.9 goldens (`e2e/k3-9-wdas.spec.ts-snapshots/`) are macOS arm64 SwiftShader renders under the `-chromium-linux` names;
+  the spec skips without the WDAS fixture (CI). Frame `subSteps` is only a cap (two steps per voxel, at most `subSteps`:
+  16 vs 8 changed nothing on WDAS); 'frame' lighting ignores a volume's `shadowSteps`. A WDAS 1080p reference render
+  takes ~35 min on SwiftShader.

@@ -18,8 +18,12 @@ export function levelSetGlass(renderer: WebGPURenderer, pool: VDBGridPool, id: n
         thickness: 0.2,
         attenuationColor: 0xbfe3ff,
         attenuationDistance: 0.8,
+        // Copy the frame before this piece draws, so it sees glass drawn before it (one copy per piece).
+        backdrop: 'object',
     });
     scene.add(new Mesh(vdbProxyGeometry(pool.info(id), { pad: 1 }), glass));
+    // Coloured shadows: the shadow map carries the light the glass lets through.
+    renderer.shadowMap.transmitted = true;
     // Lacquer instead: { clearcoat: 1, clearcoatRoughness: 0.05 } (the clearcoat uses the traced normal).
     // #endregion
     return glass;
