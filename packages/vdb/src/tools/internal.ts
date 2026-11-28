@@ -235,6 +235,7 @@ export {
   vdbFrameGridDensityVoxel,
   vdbFrameTransmittanceVoxel3d,
   vdbFrameStackShadows,
+  vdbFrameStackTarget,
   vdbFrameEnvironmentGridVoxel3d,
 } from "./frame/stack.js";
 export {
@@ -263,11 +264,14 @@ export {
   vdbFrameEnvironmentDensityTerm,
 } from "./frame/environment-gpu.js";
 export type { VDBFrameEnvRotation, VDBFrameEnvImage, VDBFrameEnvironmentGpuResult, VDBFrameEnvironmentReduceSettings, VDBFrameEnvironmentFlags } from "./frame/environment-gpu.js";
-export type { VDBFrameStackLayout, VDBFrameTexture3d, VDBFrameGridCaster } from "./frame/stack.js";
+export type { VDBFrameStackLayout, VDBFrameTexture3d, VDBFrameGridCaster, VDBFrameTransmittanceTargets3d } from "./frame/stack.js";
 // K6.Q1 shadowed ambient (twins of the core's ambient occlusion)
 export {
   VDB_FRAME_AMBIENT_MAX_PAIRS,
   vdbFrameAmbientDipoleMatrix,
+  vdbFrameAmbientDipole,
+  vdbFrameSpectralAmbientDipole,
+  vdbFrameAmbientPhaseWeight,
   vdbFrameAmbientDirections,
   vdbFrameAmbientPhaseFactor,
   vdbFramePhaseLobes,
@@ -523,7 +527,7 @@ export {
   vdbFrameIntegratePrefixSpectral,
   vdbFrameCompositeSpectral,
 } from "./frame/spectral-stack.js";
-export type { VDBFrameSpectralGridCaster, VDBFrameSpectralGridAt, VDBFrameSpectralSums, VDBFrameSpectralDensityInputs3d, VDBFrameSpectralVolumeFroxel } from "./frame/spectral-stack.js";
+export type { VDBFrameSpectralGridCaster, VDBFrameSpectralGridAt, VDBFrameSpectralSums, VDBFrameSpectralDensityInputs3d, VDBFrameSpectralVolumeFroxel, VDBFrameSpectralTransmittanceTargets3d } from "./frame/spectral-stack.js";
 // K6.R: the reference renderer's scene, random stream, CPU twin and analytic cases (internal only).
 export * from "./reference/index.js";
 // D36: helpers that are not public API (they were exported before 0.2): the byte length of a `.wvdb` LOD prefix (range

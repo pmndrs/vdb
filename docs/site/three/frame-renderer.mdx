@@ -202,17 +202,19 @@ default. Meshes with `castShadow` shadow the volumes through three's shadow maps
 `settings.ambientOcclusion` (**on by default** since 0.2.0, 4 direction pairs: `ambientOcclusionPairs`) attenuates ambient,
 hemisphere and light-probe light by the medium; `false` gives 0.1's unshadowed ambient (about 35 to 148 % too bright in single
 scattering against a path-traced reference). The direction pairs form a fixed ring around the sky direction, also with
-`jitter` and `temporal` (no frame-to-frame change). The shadowing is a solid-angle mean, the same for every view direction:
-in a strongly forward-scattering medium lit mostly by ambient-class light, the parts that face the camera can read up to about
-twice too bright, because the light they scatter toward the camera mostly crossed the medium behind them. A view-dependent
-form weighted by the medium's phase function is being evaluated for `'volume'` lighting (internal for now).
+`jitter` and `temporal` (no frame-to-frame change). In `'volume'` lighting the shadowing is weighted by the medium's phase
+function (a dipole fit of the pairs; the default since 0.2.0): a position scatters toward the camera mostly the light that
+crossed the medium behind it. `'frame'` lighting keeps a solid-angle mean, the same for every view direction, so in a
+strongly forward-scattering medium lit mostly by ambient-class light the parts that face the camera can read up to about
+twice too bright; its phase-weighted form is internal while it is evaluated. With multiple scattering on, the visibilities
+stay unweighted in both lightings.
 
 `'frame'` lighting reads every light through the shadow grid, so its resolution bounds how sharply light falls off into a
 dense medium. The grid's voxels snap to powers of two, so `shadowResolution` 64 puts between 32 and 64 cells across the
 casters. On a large or dense cloud that is too coarse (the WDAS cloud in sun is about 20 % too bright against a path-traced
 reference). `settings.shadowResolutionMax` (default 0, off) grows the grid: above `shadowResolution`, it uses the smallest
 side (a multiple of 16, at most the max) whose cells span at most 16 of a caster's voxels and 2 optical depths at its mean
-density (the WDAS cloud gets 80, a dense bunny 96). A small thin medium keeps `shadowResolution`. The grid costs about 48 bytes per voxel (a 128-voxel side is about 96 MiB,
+density (the WDAS cloud gets 80, a dense bunny 96). A small thin medium keeps `shadowResolution`. The grid costs about 48 bytes per voxel (56 with the internal phase-weighted ambient; a 128-voxel side is about 96 MiB,
 64 is about 12 MiB). Its transmittance pass grows with about the fourth power of the side, and runs only when the lights or
 casters change (every frame with `jitter`). `frameRenderer.core?.shadowGridResolution` reports the side in use.
 

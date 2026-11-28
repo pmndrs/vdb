@@ -36,9 +36,12 @@ export interface VDBFrameClamp {
   readonly reason: VDBFrameClampReason | null;
 }
 
-/** Targets in the transmittance stack: 4 per cascade, 3 per slot group and cascade when spectral (every group counted). */
-export function vdbFrameStackTargets(cascades: number, spectral: boolean): number {
-  return spectral ? 3 * VDB_FRAME_SPECTRAL_GROUPS * cascades : 4 * cascades;
+/**
+ * Targets in the transmittance stack: 4 per cascade, 3 per slot group and cascade when spectral (every group counted).
+ * K6.Q1d `dipole` (`ambientPhaseFrame: 'dipole'`): the pairs' dipole, 1 more per cascade (spectral: 3).
+ */
+export function vdbFrameStackTargets(cascades: number, spectral: boolean, dipole = false): number {
+  return (spectral ? 3 * VDB_FRAME_SPECTRAL_GROUPS * cascades : 4 * cascades) + (dipole ? (spectral ? 3 : 1) * cascades : 0);
 }
 
 /**
@@ -46,8 +49,8 @@ export function vdbFrameStackTargets(cascades: number, spectral: boolean): numbe
  * must tile in `maxTextureDimension3D` and its staging buffer fit `maxBufferSize`; a spectral grid's partials are the
  * shadow stack 3 words deep, which must fit `maxTextureDimension3D` too.
  */
-function gridMisfit(side: number, cascades: number, spectral: boolean, maxDim: number, maxBytes: number): VDBFrameClampReason | null {
-  const targets = vdbFrameStackTargets(cascades, spectral);
+function gridMisfit(side: number, cascades: number, spectral: boolean, maxDim: number, maxBytes: number, dipole: boolean): VDBFrameClampReason | null {
+  const targets = vdbFrameStackTargets(cascades, spectral, dipole);
   const perAxis = Math.floor(maxDim / side);
   if (perAxis < 1 || targets > perAxis ** 3) return "tile";
   const stack = vdbFrameStackLayout(side, targets, maxDim).size;
@@ -61,17 +64,17 @@ function gridMisfit(side: number, cascades: number, spectral: boolean, maxDim: n
  * K6.10a a resolution whose stack did not tile (above 1024 with one cascade, 1024 with 3–4 cascades) threw a
  * `RangeError` from `vdbFrameStackLayout` instead of clamping.
  */
-export function vdbFrameFitGridResolution(resolution: number, cascades: number, spectral: boolean, limits: VDBFrameLimits = {}): VDBFrameClamp {
+export function vdbFrameFitGridResolution(resolution: number, cascades: number, spectral: boolean, limits: VDBFrameLimits = {}, dipole = false): VDBFrameClamp {
   const maxDim = limits.maxTextureDimension3D ?? VDB_FRAME_DEFAULT_LIMITS.maxTextureDimension3D;
   const maxBytes = limits.maxBufferSize ?? VDB_FRAME_DEFAULT_LIMITS.maxBufferSize;
   const start = Math.max(2, Math.floor(resolution));
   let reason: VDBFrameClampReason | null = null;
   // Start at the side the byte budget allows at all (a cube's 8 bytes per texel per target), then step down
-  const targets = vdbFrameStackTargets(cascades, spectral);
+  const targets = vdbFrameStackTargets(cascades, spectral, dipole);
   let r = Math.min(start, maxDim, Math.max(2, Math.floor(Math.cbrt(maxBytes / (8 * targets))) + 1));
-  if (r < start) reason = gridMisfit(start, cascades, spectral, maxDim, maxBytes) ?? "bytes";
+  if (r < start) reason = gridMisfit(start, cascades, spectral, maxDim, maxBytes, dipole) ?? "bytes";
   for (;;) {
-    const misfit = gridMisfit(r, cascades, spectral, maxDim, maxBytes);
+    const misfit = gridMisfit(r, cascades, spectral, maxDim, maxBytes, dipole);
     if (!misfit || r <= 2) break;
     reason ??= misfit;
     r--;

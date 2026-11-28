@@ -394,6 +394,23 @@ describe("K6.10a vdbFrameFitGridResolution (the transmittance stack must tile an
     // a smaller maxTextureDimension3D tiles fewer sub-volumes
     expect(vdbFrameFitGridResolution(300, 1, false, { maxTextureDimension3D: 512, maxBufferSize: 2 ** 40 })).toEqual({ size: 256, reason: "tile" });
   });
+
+  it("K6.Q1d: the dipole targets count (grey 5 per cascade, spectral 15) and the clamp sees them", () => {
+    expect(vdbFrameStackTargets(1, false, true)).toBe(5);
+    expect(vdbFrameStackTargets(4, false, true)).toBe(20);
+    expect(vdbFrameStackTargets(1, true, true)).toBe(15);
+    expect(vdbFrameStackTargets(2, true, true)).toBe(30);
+    for (const [cascades, spectral] of [[1, false], [4, false], [1, true], [4, true]] as const) {
+      const targets = vdbFrameStackTargets(cascades, spectral, true);
+      const fit = vdbFrameFitGridResolution(1024, cascades, spectral, {}, true);
+      expect(stage(fit.size, targets)).toBeLessThanOrEqual(268435456);
+      expect(stage(fit.size + 1, targets)).toBeGreaterThan(268435456);
+      // one more target per cascade never allows a larger side
+      expect(fit.size).toBeLessThanOrEqual(vdbFrameFitGridResolution(1024, cascades, spectral).size);
+    }
+    // grey R 256 with one cascade: 4 targets fit 256 MiB staging (padded), 5 do not
+    expect(vdbFrameFitGridResolution(256, 1, false, {}, true).size).toBeLessThan(256);
+  });
 });
 
 describe("K6.1 settings", () => {

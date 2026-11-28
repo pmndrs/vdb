@@ -130,6 +130,11 @@ export const VDB_FRAME_MAX_CASCADES = 4;
 export const VDB_FRAME_SHADOW_SLOTS = 6;
 /** K6.4: spectral slot groups (his `frameSpectralGroupCount`): group 0 sky + slot 0, group g slots 2g − 1, 2g. */
 export const VDB_FRAME_SPECTRAL_GROUPS = 4;
+/**
+ * K6.Q1d: where the pairs' dipole targets sit in `transmittanceOrigin` (after every slot-group entry): grey cascade c at
+ * [48 + c], spectral channel k of cascade c at [48 + 3c + k]. Allocated only with `ambientPhaseFrame: 'dipole'`.
+ */
+export const VDB_FRAME_DIPOLE_ORIGIN = 3 * VDB_FRAME_SPECTRAL_GROUPS * VDB_FRAME_MAX_CASCADES;
 /** K6.5b: host occluder maps bound per kernel (fixed slots; placeholders fill the empty ones). */
 export const VDB_FRAME_MAX_OCCLUDERS = 4;
 /** K6.5b: layers per occluder map (cascades or a cube's 6 faces). */
@@ -173,8 +178,9 @@ export const VDB_FRAME_UNIFORMS = vdbUniformStruct("VdbFrameUniforms", [
   // texel origin of cascade c in the shadow grid stack (a stacked 3D texture, design §3.2)
   { name: "shadowOrigin", type: "vec4f", count: VDB_FRAME_MAX_CASCADES },
   // texel origin of transmittance target k of cascade c, at [4c + k], in the transmittance stack; K6.4 spectral: target k
-  // of slot group g of cascade c at [3 (g C + c) + k] (C the cascade count)
-  { name: "transmittanceOrigin", type: "vec4f", count: 3 * VDB_FRAME_SPECTRAL_GROUPS * VDB_FRAME_MAX_CASCADES },
+  // of slot group g of cascade c at [3 (g C + c) + k] (C the cascade count); K6.Q1d: the dipole targets from
+  // VDB_FRAME_DIPOLE_ORIGIN (grey [48 + c], spectral [48 + 3c + k])
+  { name: "transmittanceOrigin", type: "vec4f", count: VDB_FRAME_DIPOLE_ORIGIN + 3 * VDB_FRAME_MAX_CASCADES },
   // multiple scattering (1 − g or 0), two-sided (0/1; K6.3), use shadows (0/1), diffusion (0/1)
   { name: "lighting", type: "vec4f" },
   // the renderer's 'frame' phase (forward g, back g, back weight, Lorenz-Mie mode) and its spectrum (red, blue g scale, flag)
@@ -216,7 +222,9 @@ export const VDB_FRAME_LIGHTS = vdbUniformStruct("VdbFrameLights", [
   // vdbFrameAmbientDirections)
   { name: "ambientDirections", type: "vec4f", count: VDB_FRAME_AMBIENT_MAX_PAIRS },
   // K6.Q1c: the rows of M+ / 2 of the pairs' dipole fit (xyz; tools/frame vdbFrameAmbientDipoleMatrix); [0].w the phase
-  // weight's mode (internal `ambientPhase`: 0 'isotropic', 1 'dipole' (not on diffusion totals), 2 'dipole-ms')
+  // weight's mode (internal `ambientPhase`: 0 'isotropic', 1 'dipole' (not on diffusion totals), 2 'dipole-ms'); K6.Q1d:
+  // [1].w the 'frame' mode (internal `ambientPhaseFrame`: 0 'isotropic', 1 'dipole': the transmittance pass stores b,
+  // the gather weights the non-diffusion visibilities)
   { name: "ambientDipole", type: "vec4f", count: 3 },
 ]);
 

@@ -220,6 +220,42 @@ export function vdbFrameAmbientPhaseFactor(
   }) as Vec3;
 }
 
+/**
+ * K6.Q1d: the pairs' dipole b = M⁺/2 Σ_k (T(ω_k) − T(−ω_k)) ω_k of grey totals (`matrix` {@link vdbFrameAmbientDipoleMatrix}
+ * of `directions`): what 'frame' lighting's transmittance pass stores per grid voxel (view-independent; b · r is
+ * {@link vdbFrameAmbientPhaseFactor}'s dipole sum for a ray r).
+ */
+export function vdbFrameAmbientDipole(totals: readonly (readonly [number, number])[], directions: readonly (readonly number[])[], matrix: readonly number[]): Vec3 {
+  const sum: Vec3 = [0, 0, 0];
+  totals.forEach((t, k) => {
+    const w = directions[k]!;
+    for (let i = 0; i < 3; i++) sum[i] = sum[i]! + (t[0] - t[1]) * w[i]!;
+  });
+  return [0, 1, 2].map((i) => matrix[i * 3]! * sum[0] + matrix[i * 3 + 1]! * sum[1] + matrix[i * 3 + 2]! * sum[2]) as Vec3;
+}
+
+/** K6.Q1d: {@link vdbFrameAmbientDipole} of each channel of spectral totals (b of red, green, blue). */
+export function vdbFrameSpectralAmbientDipole(totals: readonly (readonly [Vec3, Vec3])[], directions: readonly (readonly number[])[], matrix: readonly number[]): [Vec3, Vec3, Vec3] {
+  const channel = (c: number) => vdbFrameAmbientDipole(totals.map((t) => [t[0][c]!, t[1][c]!] as [number, number]), directions, matrix);
+  return [channel(0), channel(1), channel(2)];
+}
+
+/**
+ * K6.Q1d: the phase weight of the distant light from the hemispherical visibilities (up, down) and the dipole's b · r
+ * at one position (the WGSL `vdbFrameAmbientPhaseFactor` with one pair): a = (up + down) / 2,
+ * mix(clamp(a + g₁ b·r, 0, 1), clamp(a + g₂ b·r, 0, 1), weight) / a (1 where a ≤ 1e-6); per channel.
+ */
+export function vdbFrameAmbientPhaseWeight(up: number | Vec3, down: number | Vec3, dipoleDotRay: number | Vec3, lobes: VDBFramePhaseLobes): Vec3 {
+  const ch = (v: number | Vec3, c: number) => (typeof v === "number" ? v : v[c]!);
+  return [0, 1, 2].map((c) => {
+    const a = (ch(up, c) + ch(down, c)) / 2;
+    const d = ch(dipoleDotRay, c);
+    const lobe = (g: Vec3) => Math.min(Math.max(a + g[c]! * d, 0), 1);
+    const v = lobe(lobes.g[0]) + (lobe(lobes.g[1]) - lobe(lobes.g[0])) * lobes.weight;
+    return a > 1e-6 ? v / a : 1;
+  }) as Vec3;
+}
+
 /** The distant light of a frame (renderer units: irradiance on a surface facing it, three colour × intensity). */
 export interface VDBFrameDistantLight {
   ambient: Vec3;

@@ -146,6 +146,22 @@ const FRAMES: Frame[] = [
     fields: ["rgba"],
     fixture,
   })),
+  // K6.Q1d: the distant light's phase weight, which skips diffusion totals: multiple scattering off on the smoke + hemisphere
+  // scene, 'volume' at its default (D38 (1): 'dipole'; a pre-K6.Q1d tree draws the isotropic estimate) and 'frame' with the
+  // internal per-voxel dipole (`aoPhase=dipole`; a pre-K6.Q1d tree ignores it for 'frame'). Both move by design against such
+  // a tree; afterwards they gate the weight.
+  ...(
+    [
+      ["volume", ""],
+      ["frame", "&aoPhase=dipole"],
+    ] as const
+  ).map(([lighting, extra]) => ({
+    name: `scene-smoke-hemi-${lighting}-q1d-ms0${extra ? "-dipole" : ""}`,
+    url: `/src/harness/k6-scene.html?scene=smoke-hemi&lighting=${lighting}&w=640&h=360&ms=0${extra}`,
+    global: "__VDB_K6_SCENE__",
+    fields: ["rgba"],
+    fixture: "fixtures/vdb-samples/smoke.vdb",
+  })),
   // K6.Q1c: the AO ring under jitter + temporal (the 8th frame of k6-scene's multi-frame mode), both lightings. D37 (5)
   // fixed the ring: against a pre-K6.Q1c tree (K6.Q1a turned it per frame) these two frames move by design.
   ...(["frame", "volume"] as const).map((lighting) => ({

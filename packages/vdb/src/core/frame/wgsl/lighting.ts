@@ -36,6 +36,7 @@ import { vdbFrameSliceWgsl, vdbFrameSourceFunctionsWgsl } from "./gather.js";
 import { vdbFrameMultiScaleWgsl } from "../../compute/multi-scale.js";
 import { vdbFrameOccluderWgsl } from "./occluders.js";
 import { VDB_FRAME_AMBIENT_MAX_PAIRS } from "../../../tools/frame/ambient.js";
+import { VDB_FRAME_DIPOLE_ORIGIN } from "../uniforms.js";
 
 /** Group-1 bindings of the shadow grid density kernel (K6.4 spectral: the absorption stack beside the extinction one). */
 export const GRID_DENSITY_BINDINGS = { volumes: 0, group: 1, grid: 2, partials: 3, absorption: 4 } as const;
@@ -467,6 +468,8 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
   var t0 = vec4f(1.0);
   var t1 = vec4f(1.0);
   var t2 = vec4f(1.0);
+  // K6.Q1d: group 0's dipole targets, b of each channel (xyz; 0 where empty)
+  var dipole = array<vec4f, 3>(vec4f(0.0), vec4f(0.0), vec4f(0.0));
   let voxel = vdbFrame.gridVoxel[cascade].xyz;
   var near = 0.0;
   for (var i = 0u; i < 8u; i++) {
@@ -529,6 +532,10 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
         let open = vdbFrameSpectralShadowTotal(vec3f(1.0), octaves, albedo);
         var ambientUp = select(vdbFrameSpectralShadowTotal(up.y, octaves, albedo) / open, ax, ms > 0.0);
         var ambientDown = select(vdbFrameSpectralShadowTotal(down.y, octaves, albedo) / open, ay, ms > 0.0);
+        // K6.Q1d: each channel's dipole sum of the pairs' totals (rows: the sum's x, y, z of each channel; pair 0 the sky)
+        let sky0 = vdbFrameLights.ambientDirections[0].xyz;
+        let diff0 = ambientUp - ambientDown;
+        var dipoleSum = array<vec3f, 3>(diff0.x * sky0, diff0.y * sky0, diff0.z * sky0);
         // the other pairs: march 2(k − 1) toward ω_k, 2(k − 1) + 1 away (one march call site)
         var front = vdbFrameSpectralUnmarched();
         for (var m = 0u; m < 2u * (ambientPairs - 1u); m++) {
@@ -538,16 +545,29 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
             front = marched;
             continue;
           }
+          var pairUp = vec3f(0.0);
+          var pairDown = vec3f(0.0);
           if (ms > 0.0) {
-            ambientUp += vdbFrameIsotropicDiffusion3(front.z, marched.z, front.w);
-            ambientDown += vdbFrameIsotropicDiffusion3(marched.z, front.z, marched.w);
+            pairUp = vdbFrameIsotropicDiffusion3(front.z, marched.z, front.w);
+            pairDown = vdbFrameIsotropicDiffusion3(marched.z, front.z, marched.w);
           } else {
-            ambientUp += vdbFrameSpectralShadowTotal(front.y, octaves, albedo) / open;
-            ambientDown += vdbFrameSpectralShadowTotal(marched.y, octaves, albedo) / open;
+            pairUp = vdbFrameSpectralShadowTotal(front.y, octaves, albedo) / open;
+            pairDown = vdbFrameSpectralShadowTotal(marched.y, octaves, albedo) / open;
           }
+          ambientUp += pairUp;
+          ambientDown += pairDown;
+          let diff = pairUp - pairDown;
+          dipoleSum[0] += diff.x * d;
+          dipoleSum[1] += diff.y * d;
+          dipoleSum[2] += diff.z * d;
         }
         ax = ambientUp / f32(ambientPairs);
         ay = ambientDown / f32(ambientPairs);
+        // b = M+ / 2 . the sum, per channel (the renderer's rows)
+        let mp = vdbFrameLights.ambientDipole;
+        for (var k = 0u; k < 3u; k++) {
+          dipole[k] = vec4f(dot(mp[0].xyz, dipoleSum[k]), dot(mp[1].xyz, dipoleSum[k]), dot(mp[2].xyz, dipoleSum[k]), 0.0);
+        }
       }
     }
     let bx = results[1].y;
@@ -560,6 +580,12 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[base].xyz) + cell, t0);
   textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[base + 1u].xyz) + cell, t1);
   textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[base + 2u].xyz) + cell, t2);
+  // K6.Q1d: group 0 writes the dipole of each channel, only with the 'frame' mode set and pairs running
+  if (group == 0u && vdbFrameLights.ambientDipole[1].w > 0.5 && vdbFrameLights.counts.z > 0u) {
+    for (var k = 0u; k < 3u; k++) {
+      textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[${VDB_FRAME_DIPOLE_ORIGIN}u + 3u * cascade + k].xyz) + cell, dipole[k]);
+    }
+  }
 }
 `;
 }
@@ -637,7 +663,7 @@ fn vdbFrameGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, jitter: 
 
 // His transmittance pass at one voxel: 4 targets (sky up total, sky down total, slot 0, 1 total), (slots 2–5
 // total), (slots 0–3 direct), (slots 4–5 direct, K6.Q1 ambient V up, V down (1: off)); 1 where no extinction is within
-// half a voxel.
+// half a voxel. K6.Q1d (ambientPhaseFrame 'dipole'): a fifth target, the pairs' dipole b (xyz; 0 where empty)
 @compute @workgroup_size(4, 4, 4)
 fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
 ${GRID_CELL}
@@ -645,6 +671,7 @@ ${GRID_CELL}
   var t1 = vec4f(1.0);
   var t2 = vec4f(1.0);
   var t3 = vec4f(1.0);
+  var t4 = vec4f(0.0);
   let voxel = vdbFrame.gridVoxel[cascade].xyz;
   var near = 0.0;
   for (var i = 0u; i < 8u; i++) {
@@ -738,20 +765,30 @@ ${slotTerm}      // K6.5b: a host occluder map scales the scene slot's scattered
     if (ambientPairs > 0u) {
       ambientUp = select(vdbFrameShadowTotal(skyUp, vdbFrame.octaves) / vdbFrameShadowTotal(1.0, vdbFrame.octaves), skyUp, ms > 0.0);
       ambientDown = select(vdbFrameShadowTotal(skyDown, vdbFrame.octaves) / vdbFrameShadowTotal(1.0, vdbFrame.octaves), skyDown, ms > 0.0);
+      // K6.Q1d: the dipole sum of the pairs' totals, sum_k (T(w_k) - T(-w_k)) w_k (pair 0: w_0 the sky direction)
+      var dipoleSum = (ambientUp - ambientDown) * vdbFrameLights.ambientDirections[0].xyz;
       for (var k = 1u; k < ambientPairs; k++) {
         let d = vdbFrameLights.ambientDirections[k].xyz;
         let front = vdbFrameGridMarch(world, d, 1e20, jitter).t;
         let back = vdbFrameGridMarch(world, -d, 1e20, jitter).t;
+        var up = 0.0;
+        var down = 0.0;
         if (ms > 0.0) {
-          ambientUp += vdbFrameIsotropicDiffusion(front.z, back.z, front.w);
-          ambientDown += vdbFrameIsotropicDiffusion(back.z, front.z, back.w);
+          up = vdbFrameIsotropicDiffusion(front.z, back.z, front.w);
+          down = vdbFrameIsotropicDiffusion(back.z, front.z, back.w);
         } else {
-          ambientUp += vdbFrameShadowTotal(front.y, vdbFrame.octaves) / vdbFrameShadowTotal(1.0, vdbFrame.octaves);
-          ambientDown += vdbFrameShadowTotal(back.y, vdbFrame.octaves) / vdbFrameShadowTotal(1.0, vdbFrame.octaves);
+          up = vdbFrameShadowTotal(front.y, vdbFrame.octaves) / vdbFrameShadowTotal(1.0, vdbFrame.octaves);
+          down = vdbFrameShadowTotal(back.y, vdbFrame.octaves) / vdbFrameShadowTotal(1.0, vdbFrame.octaves);
         }
+        ambientUp += up;
+        ambientDown += down;
+        dipoleSum += (up - down) * d;
       }
       ambientUp /= f32(ambientPairs);
       ambientDown /= f32(ambientPairs);
+      // b = M+ / 2 . the sum (the renderer's rows)
+      let m = vdbFrameLights.ambientDipole;
+      t4 = vec4f(dot(m[0].xyz, dipoleSum), dot(m[1].xyz, dipoleSum), dot(m[2].xyz, dipoleSum), 0.0);
     }
     t0 = vec4f(skyUp, skyDown, results[0].y, results[1].y);
     t1 = vec4f(results[2].y, results[3].y, results[4].y, results[5].y);
@@ -763,6 +800,10 @@ ${slotTerm}      // K6.5b: a host occluder map scales the scene slot's scattered
   textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[base + 1u].xyz) + cell, t1);
   textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[base + 2u].xyz) + cell, t2);
   textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[base + 3u].xyz) + cell, t3);
+  // K6.Q1d: only with the 'frame' mode set and pairs running (the renderer allocates the target then)
+  if (vdbFrameLights.ambientDipole[1].w > 0.5 && vdbFrameLights.counts.z > 0u) {
+    textureStore(vdbFrameTransmittanceOut, vec3u(vdbFrame.transmittanceOrigin[${VDB_FRAME_DIPOLE_ORIGIN}u + cascade].xyz) + cell, t4);
+  }
 }
 `;
 }
@@ -814,7 +855,7 @@ ${write}
   }
 ${write}`;
 
-  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "shadow", "octaves", "spectral", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
+  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "shadow", "octaves", "spectral", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
 @group(1) @binding(${b.volumes}) var<uniform> vdbFrameVolumes: VdbFrameVolumes;
 @group(1) @binding(${b.group}) var<uniform> vdbFrameGroup: VdbFrameGroup;
 @group(1) @binding(${b.scatter}) var vdbFrameScatter: texture_storage_3d<rgba16float, write>;
@@ -867,6 +908,47 @@ fn vdbFrameSpectralGroupAt(world: vec3f, group: u32) -> array<vec4f, 3> {
   return out;
 }
 
+// K6.Q1d: the pairs' dipole of each channel at a world position (group 0's dipole targets, blended as sampleShadows),
+// 0 outside the grid
+fn vdbFrameSpectralDipoleAt(world: vec3f) -> array<vec3f, 3> {
+  var out = array<vec3f, 3>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+  if (vdbFrame.lighting.z < 0.5) {
+    return out;
+  }
+  let found = vdbFrameFindCascade(world, 0u);
+  if (found < 0) {
+    return out;
+  }
+  let cascade = u32(found);
+  let uvw = vdbFrameGridUvw(cascade, world);
+  for (var k = 0u; k < 3u; k++) {
+    out[k] = vdbFrameStackSample(vdbFrameTransmittanceStack, vdbFrame.transmittanceOrigin[${VDB_FRAME_DIPOLE_ORIGIN}u + 3u * cascade + k].xyz, uvw).xyz;
+  }
+  let side = min(uvw, vec3f(1.0) - uvw);
+  let blend = 1.0 - smoothstep(0.0, 0.1, min(side.x, min(side.y, side.z)));
+  if (blend > 0.0) {
+    let next = vdbFrameFindCascade(world, cascade + 1u);
+    if (next >= 0) {
+      let n = u32(next);
+      let nextUvw = vdbFrameGridUvw(n, world);
+      for (var k = 0u; k < 3u; k++) {
+        out[k] = mix(out[k], vdbFrameStackSample(vdbFrameTransmittanceStack, vdbFrame.transmittanceOrigin[${VDB_FRAME_DIPOLE_ORIGIN}u + 3u * n + k].xyz, nextUvw).xyz, vec3f(blend));
+      }
+    }
+  }
+  return out;
+}
+
+// K6.Q1d: the distant light's phase weight of each channel (the visibilities up, down of each channel), as the grey
+// vdbFrameAmbientWeight
+fn vdbFrameSpectralAmbientWeight(world: vec3f, ray: vec3f, up: vec3f, down: vec3f) -> vec3f {
+  if (vdbFrameLights.ambientDipole[1].w < 0.5 || vdbFrameLights.counts.z == 0u || vdbFrame.lighting.x > 0.0) {
+    return vec3f(1.0);
+  }
+  let b = vdbFrameSpectralDipoleAt(world);
+  return vdbFrameAmbientPhaseFactor(up, down, vec3f(dot(b[0], ray), dot(b[1], ray), dot(b[2], ray)), 1u, vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz);
+}
+
 // frameUnpackSpectralGroup: entry a (sky: x up, y down; a slot: x total, y direct) or b of a group's 3 targets
 fn vdbFrameSpectralEntry(m: array<vec4f, 3>, second: bool) -> VdbFrameSpectralShadow {
   if (second) {
@@ -916,10 +998,12 @@ fn vdbFrameDensitySums(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> VdbFrameSums 
       outward = normalize(vdbFrameMat3(vdbFrame.cameraWorld) * (vdbFrameMat3(vdbFrameVolumes.v[vi].localToView) * local));
     }
     let skyBlend = dot(outward, skyDirection) * 0.5 + 0.5;
-    // K6.Q1a: with the shadowed ambient the entry holds the hemispherical visibilities (totals already)
+    // K6.Q1a: with the shadowed ambient the entry holds the hemispherical visibilities (totals already); K6.Q1d: x the
+    // phase weight of the pairs' dipole
     let ambientOcclusion = vdbFrameLights.counts.z > 0u;
-    let upTotal = select(vdbFrameSpectralShadowTotal(sky.x, octaves, albedo), sky.x, ambientOcclusion);
-    let downTotal = select(vdbFrameSpectralShadowTotal(sky.y, octaves, albedo), sky.y, ambientOcclusion);
+    let phaseWeight = select(vec3f(1.0), vdbFrameSpectralAmbientWeight(world, normalize(vdbFrameMat3(vdbFrame.cameraWorld) * (f.viewFar - f.viewNear)), sky.x, sky.y), ambientOcclusion);
+    let upTotal = select(vdbFrameSpectralShadowTotal(sky.x, octaves, albedo), sky.x * phaseWeight, ambientOcclusion);
+    let downTotal = select(vdbFrameSpectralShadowTotal(sky.y, octaves, albedo), sky.y * phaseWeight, ambientOcclusion);
     let envShadow = mix(downTotal, upTotal, vec3f(skyBlend));
     if (vdbFrame.lighting.w > 0.5) {
       let inward = mix(upTotal, downTotal, vec3f(skyBlend));
@@ -994,8 +1078,10 @@ fn vdbFrameSpectralLightFroxel(sums: VdbFrameSums, f: VdbFrameFroxel) -> VdbFram
   // K6.Q1a shadowed ambient: group 0's sky entry holds the hemispherical visibilities of each channel (the sky totals
   // replaced); ambient x their mean (off: unshadowed, his)
   let ambientOcclusion = vdbFrameLights.counts.z > 0u;
-  let skyUp = select(vdbFrameSpectralShadowTotal(sky.x, octaves, albedo), sky.x, ambientOcclusion) * 0.5;
-  let skyDown = select(vdbFrameSpectralShadowTotal(sky.y, octaves, albedo), sky.y, ambientOcclusion) * 0.5;
+  // K6.Q1d: x the phase weight of the pairs' dipole ('frame' mode 'dipole')
+  let phaseWeight = select(vec3f(1.0), vdbFrameSpectralAmbientWeight(world, ray, sky.x, sky.y), ambientOcclusion);
+  let skyUp = select(vdbFrameSpectralShadowTotal(sky.x, octaves, albedo), sky.x * phaseWeight, ambientOcclusion) * 0.5;
+  let skyDown = select(vdbFrameSpectralShadowTotal(sky.y, octaves, albedo), sky.y * phaseWeight, ambientOcclusion) * 0.5;
   var irradiance = vdbFrameLights.ambient.xyz * select(vec3f(1.0), skyUp + skyDown, ambientOcclusion);
   irradiance += vdbFrameShIrradiance(skyDirection) * skyUp;
   irradiance += vdbFrameShIrradiance(-skyDirection) * skyDown;
@@ -1109,7 +1195,7 @@ export function vdbFrameLightingGatherWgsl(o: { multi: boolean; channels: VDBVol
   }
   textureStore(vdbFrameScatter, cell, out);`;
 
-  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "shadow", "octaves", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
+  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "shadow", "octaves", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
 @group(1) @binding(${b.volumes}) var<uniform> vdbFrameVolumes: VdbFrameVolumes;
 @group(1) @binding(${b.group}) var<uniform> vdbFrameGroup: VdbFrameGroup;
 @group(1) @binding(${b.scatter}) var vdbFrameScatter: texture_storage_3d<rgba16float, write>;
@@ -1157,6 +1243,40 @@ fn vdbFrameShadowsAt(world: vec3f) -> array<vec4f, 4> {
   return out;
 }
 
+// K6.Q1d: the pairs' dipole b at a world position (the fifth target, blended as sampleShadows), 0 outside the grid
+fn vdbFrameDipoleAt(world: vec3f) -> vec3f {
+  if (vdbFrame.lighting.z < 0.5) {
+    return vec3f(0.0);
+  }
+  let found = vdbFrameFindCascade(world, 0u);
+  if (found < 0) {
+    return vec3f(0.0);
+  }
+  let cascade = u32(found);
+  let uvw = vdbFrameGridUvw(cascade, world);
+  var out = vdbFrameStackSample(vdbFrameTransmittanceStack, vdbFrame.transmittanceOrigin[${VDB_FRAME_DIPOLE_ORIGIN}u + cascade].xyz, uvw).xyz;
+  let side = min(uvw, vec3f(1.0) - uvw);
+  let blend = 1.0 - smoothstep(0.0, 0.1, min(side.x, min(side.y, side.z)));
+  if (blend > 0.0) {
+    let next = vdbFrameFindCascade(world, cascade + 1u);
+    if (next >= 0) {
+      let n = u32(next);
+      out = mix(out, vdbFrameStackSample(vdbFrameTransmittanceStack, vdbFrame.transmittanceOrigin[${VDB_FRAME_DIPOLE_ORIGIN}u + n].xyz, vdbFrameGridUvw(n, world)).xyz, vec3f(blend));
+    }
+  }
+  return out;
+}
+
+// K6.Q1d: the distant light's phase weight at a world position along the view ray: the 'frame' mode on, pairs running
+// and no diffusion totals (multiple scattering off or octaves), else 1. Grey: the green channel's factor
+fn vdbFrameAmbientWeight(world: vec3f, ray: vec3f, up: f32, down: f32) -> f32 {
+  if (vdbFrameLights.ambientDipole[1].w < 0.5 || vdbFrameLights.counts.z == 0u || vdbFrame.lighting.x > 0.0) {
+    return 1.0;
+  }
+  let b = vdbFrameDipoleAt(world);
+  return vdbFrameAmbientPhaseFactor(vec3f(up), vec3f(down), vec3f(dot(b, ray)), 1u, vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz).y;
+}
+
 // K6.2b: the environment of his density pass. 0: none (no environment, or only the slot light, which the lighting
 // adds), 1: 'outward' (SH irradiance along the outward direction), 2: the environment grid.
 fn vdbFrameEnvDensityMode() -> u32 {
@@ -1194,10 +1314,12 @@ fn vdbFrameDensitySums(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> VdbFrameSums 
   let octaves = vdbFrame.octaves;
   var skyUp = vdbFrameShadowTotal(shadows[0].x, octaves);
   var skyDown = vdbFrameShadowTotal(shadows[0].y, octaves);
-  // K6.Q1 shadowed ambient: the hemispherical visibilities replace the sky totals (hemisphere, probe, 'outward', ambient)
+  // K6.Q1 shadowed ambient: the hemispherical visibilities replace the sky totals (hemisphere, probe, 'outward', ambient);
+  // K6.Q1d: x the phase weight of the pairs' dipole ('frame' mode 'dipole')
   if (vdbFrameLights.counts.z > 0u) {
-    skyUp = shadows[3].z;
-    skyDown = shadows[3].w;
+    let weight = vdbFrameAmbientWeight(world, normalize(vdbFrameMat3(vdbFrame.cameraWorld) * (f.viewFar - f.viewNear)), shadows[3].z, shadows[3].w);
+    skyUp = shadows[3].z * weight;
+    skyDown = shadows[3].w * weight;
   }
   let envMode = vdbFrameEnvDensityMode();
   if (envMode == 1u) {

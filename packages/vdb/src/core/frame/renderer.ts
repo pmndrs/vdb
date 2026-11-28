@@ -95,6 +95,7 @@ import {
   VDB_FRAME_OCCLUDER_LAYERS,
   VDB_FRAME_SHADOW_SLOTS,
   VDB_FRAME_SPECTRAL_GROUPS,
+  VDB_FRAME_DIPOLE_ORIGIN,
   VDB_FRAME_UNIFORMS,
   VDB_FRAME_VOLUME,
   VDB_FRAME_VOLUME_BYTES,
@@ -249,6 +250,11 @@ interface GridTextures {
   absorption: GPUTexture | null;
   /** K6.4: the slot groups the transmittance stack holds (3 targets each per cascade); 0 when grey (4 targets). */
   groups: number;
+  /**
+   * K6.Q1d (`ambientPhaseFrame: 'dipole'`): the stack also holds the pairs' dipole b after the slot-group targets, 1 per
+   * cascade (spectral: 3, one per channel) from layout index `4C` (spectral `3GC`, G the kept groups).
+   */
+  dipole: boolean;
 }
 
 class FrameRenderer implements VDBFrameRenderer {
@@ -870,13 +876,14 @@ class FrameRenderer implements VDBFrameRenderer {
     });
     const base = Math.max(2, Math.round(s.shadowResolution));
     // K6.Q1b: the size-adaptive grid (`shadowResolutionMax` above `shadowResolution`), from the casters' boxes and media
-    const resolution = this.#gridResolution(s.shadowResolutionMax > base ? this.#adaptiveResolution(casters, boxes, base) : base, cascades, spectral);
+    const dipole = this.#frameDipole();
+    const resolution = this.#gridResolution(s.shadowResolutionMax > base ? this.#adaptiveResolution(casters, boxes, base) : base, cascades, spectral, dipole);
     this.shadowGridResolution = resolution;
     // K6.4: the slot groups in use (his getFrameSpectralGroups over the scene slots and the environment slot, set below)
     const sceneSlotCount = Math.min(lights.sorted.length, VDB_FRAME_SHADOW_SLOTS);
     const envSlotWanted = this.#env.present && this.#env.mode === "directional" && sceneSlotCount < VDB_FRAME_SHADOW_SLOTS && !(!!s.multipleScattering && s.multipleScattering !== "octaves");
     const groups = spectral ? vdbFrameSpectralGroups(sceneSlotCount + (envSlotWanted ? 1 : 0)) : 0;
-    const gt = this.#ensureGrid(resolution, cascades, casterGroups.length > 1, spectral, groups);
+    const gt = this.#ensureGrid(resolution, cascades, casterGroups.length > 1, spectral, groups, dipole);
     const cameraPosition = { x: cameraWorld[12]!, y: cameraWorld[13]!, z: cameraWorld[14]! };
     const count = casters.length > 0 ? vdbFrameGridCascades(boxes, cameraPosition, s.shadowDistance, resolution, cascades, this.#gridMin, this.#gridSize, this.#gridVoxel) : 0;
     vdbFrameUpdateGridSignatures(this.#gridState, count > 0 ? casters : [], count, resolution, false, this.#gridMin, this.#gridSize, (values, r) => {
@@ -913,6 +920,20 @@ class FrameRenderer implements VDBFrameRenderer {
           const slot = U.fields.get("transmittanceOrigin")!;
           const base = (slot.offset + (4 * c + k) * slot.stride) / 4;
           const o = gt.transmittanceLayout.origins[4 * c + k]!;
+          fw.f32[base] = o[0];
+          fw.f32[base + 1] = o[1];
+          fw.f32[base + 2] = o[2];
+        }
+      }
+      // K6.Q1d: the pairs' dipole of cascade c at [VDB_FRAME_DIPOLE_ORIGIN + c] (spectral: + 3c + k, channel k), after
+      // the slot-group targets of the allocated cascades in the layout
+      if (gt.dipole) {
+        const slot = U.fields.get("transmittanceOrigin")!;
+        const perCascade = spectral ? 3 : 1;
+        const first = spectral ? 3 * gt.groups * gt.cascades : 4 * gt.cascades;
+        for (let k = 0; k < perCascade; k++) {
+          const base = (slot.offset + (VDB_FRAME_DIPOLE_ORIGIN + perCascade * c + k) * slot.stride) / 4;
+          const o = gt.transmittanceLayout.origins[first + perCascade * c + k]!;
           fw.f32[base] = o[0];
           fw.f32[base + 1] = o[1];
           fw.f32[base + 2] = o[2];
@@ -978,7 +999,7 @@ class FrameRenderer implements VDBFrameRenderer {
           )
         : { kind: scattering, signature: [] };
     // K6.Q1: the shadowed ambient's pairs and directions
-    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups];
+    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole];
     for (let i = 0; i < shadowSlots; i++) signature.push(...lights.sorted[i]!.slice(0, 4));
     // K6.5b: the slot lights' occluder maps (view, matrices, bias, flags, revision); a map without a revision changes
     // every update
@@ -1037,14 +1058,14 @@ class FrameRenderer implements VDBFrameRenderer {
    * `maxBufferSize` (256 MiB by default: R = 256 with one cascade is 512 MiB) fails the host's submit and the frame is
    * lost. Clamp R so the stack tiles and fits (warned once; `vdbFrameFitGridResolution`).
    */
-  #gridResolution(resolution: number, cascades: number, spectral: boolean): number {
-    const key = `${resolution}-${cascades}-${spectral}`;
+  #gridResolution(resolution: number, cascades: number, spectral: boolean, dipole: boolean): number {
+    const key = `${resolution}-${cascades}-${spectral}-${dipole}`;
     const cached = this.#gridFits.get(key);
     if (cached !== undefined) return cached;
     const limits = this.device.limits ?? {};
-    const fit = vdbFrameFitGridResolution(resolution, cascades, spectral, limits);
+    const fit = vdbFrameFitGridResolution(resolution, cascades, spectral, limits, dipole);
     if (fit.reason) {
-      const targets = vdbFrameStackTargets(cascades, spectral);
+      const targets = vdbFrameStackTargets(cascades, spectral, dipole);
       const maxDim = limits.maxTextureDimension3D ?? VDB_FRAME_DEFAULT_LIMITS.maxTextureDimension3D;
       const maxMiB = Math.round((limits.maxBufferSize ?? VDB_FRAME_DEFAULT_LIMITS.maxBufferSize) / 1048576);
       const why = fit.reason === "tile" ? `its ${targets} stack targets of ${resolution}³ do not tile in maxTextureDimension3D` : `its transmittance stack of ${Math.round((resolution ** 3 * targets * 8) / 1048576)} MiB exceeds maxBufferSize`;
@@ -1055,10 +1076,11 @@ class FrameRenderer implements VDBFrameRenderer {
   }
 
   /** The grid textures for this resolution and cascade count (a change retires the old ones and redraws). */
-  #ensureGrid(resolution: number, cascades: number, multi: boolean, spectral = false, groups = 0): GridTextures {
+  #ensureGrid(resolution: number, cascades: number, multi: boolean, spectral = false, groups = 0, dipole = false): GridTextures {
     const g = this.#grid;
-    // K6.4: spectral grids keep the absorption stack and as many slot groups as were ever used (a growth reallocates)
-    const sameKind = !!g && g.resolution === resolution && g.cascades === cascades && !!g.absorption === spectral && (!spectral || g.groups >= groups);
+    // K6.4: spectral grids keep the absorption stack and as many slot groups as were ever used (a growth reallocates).
+    // K6.Q1d: the dipole targets come and go with the setting (a change reallocates)
+    const sameKind = !!g && g.resolution === resolution && g.cascades === cascades && !!g.absorption === spectral && (!spectral || g.groups >= groups) && g.dipole === dipole;
     // spectral multi-group partials: 3 words per voxel (the stack depth × 3)
     const partialSize = (layout: VDBFrameStackLayout): [number, number, number] => [layout.size[0], layout.size[1], layout.size[2] * (spectral ? VDB_FRAME_SPECTRAL_GRID_WORDS : 1)];
     if (g && sameKind && (!multi || g.partials)) return g;
@@ -1076,7 +1098,8 @@ class FrameRenderer implements VDBFrameRenderer {
     }
     const shadowLayout = vdbFrameStackLayout(resolution, cascades, maxDim);
     const keptGroups = spectral ? Math.min(VDB_FRAME_SPECTRAL_GROUPS, Math.max(groups, g?.groups ?? 0, 1)) : 0;
-    const transmittanceLayout = vdbFrameStackLayout(resolution, spectral ? 3 * keptGroups * cascades : 4 * cascades, maxDim);
+    const dipoleTargets = dipole ? (spectral ? 3 : 1) * cascades : 0;
+    const transmittanceLayout = vdbFrameStackLayout(resolution, (spectral ? 3 * keptGroups * cascades : 4 * cascades) + dipoleTargets, maxDim);
     const next: GridTextures = {
       resolution,
       cascades,
@@ -1088,6 +1111,7 @@ class FrameRenderer implements VDBFrameRenderer {
       environment: createFroxelTexture(this.device, `${this.#label} environment grid`, [resolution, resolution, resolution], "rgba16float"),
       absorption: spectral ? createFroxelTexture(this.device, `${this.#label} shadow grid absorption`, shadowLayout.size, "rgba16float") : null,
       groups: keptGroups,
+      dipole,
     };
     this.#grid = next;
     // A new texture is empty: draw the grid and the transmittance again
@@ -1436,13 +1460,16 @@ class FrameRenderer implements VDBFrameRenderer {
     const aoSteps = Math.max(0, Math.round(s.ambientOcclusionSteps));
     w.set(L, 0, "ambient", [ambient[0]!, ambient[1]!, ambient[2]!, hemi.length]);
     w.set(L, 0, "counts", [used.length, views.length, pairs, aoSteps]);
+    let frameMode = 0;
     if (pairs > 0) {
       w.set(L, 0, "ambientDirections", directions.flatMap((d) => [...d, 0]));
       // K6.Q1c: the dipole fit's M+ / 2 rows and the phase weight's mode (internal `ambientPhase`)
       const phase = (s as VDBFrameInternalSettings).ambientPhase;
       const mode = phase === "dipole" ? 1 : phase === "dipole-ms" ? 2 : 0;
+      // K6.Q1d: [1].w the 'frame' mode (the stack holds the dipole targets only then)
+      frameMode = this.#frameDipole() ? 1 : 0;
       const m = vdbFrameAmbientDipoleMatrix(directions);
-      w.set(L, 0, "ambientDipole", [m[0]!, m[1]!, m[2]!, mode, m[3]!, m[4]!, m[5]!, 0, m[6]!, m[7]!, m[8]!, 0]);
+      w.set(L, 0, "ambientDipole", [m[0]!, m[1]!, m[2]!, mode, m[3]!, m[4]!, m[5]!, frameMode, m[6]!, m[7]!, m[8]!, 0]);
     }
     w.set(L, 0, "probe", probe);
     w.set(L, 0, "hemiSky", hemi.flatMap((h) => [...h.sky, 0]));
@@ -1460,7 +1487,13 @@ class FrameRenderer implements VDBFrameRenderer {
       w.set(L, 0, "occluderMatrix", matrices);
     }
     this.device.queue.writeBuffer(this.#lightsBuffer, 0, w.buffer);
-    return { sorted: used, sky: skyDirection, occluderOf, ambient: [pairs, ...directions.flat()] };
+    return { sorted: used, sky: skyDirection, occluderOf, ambient: [pairs, frameMode, ...directions.flat()] };
+  }
+
+  /** K6.Q1d: 'frame' lighting stores and reads the pairs' dipole (`ambientPhaseFrame: 'dipole'` with `ambientOcclusion`). */
+  #frameDipole(): boolean {
+    const s = this.settings;
+    return s.lighting === "frame" && s.ambientOcclusion && (s as VDBFrameInternalSettings).ambientPhaseFrame === "dipole";
   }
 
   /** The phase fields of a volume after its overrides (V65), or the renderer's own ('frame' lighting) for null. */
@@ -1703,7 +1736,7 @@ export function vdbFrameRendererEmission(r: VDBFrameRenderer): { directions: GPU
 
 /** @internal The 'frame' lighting grid of a renderer (harness probes): stacks, their layouts and the live cascades. */
 export function vdbFrameRendererGrid(r: VDBFrameRenderer): {
-  textures: { resolution: number; cascades: number; shadow: GPUTexture; shadowLayout: VDBFrameStackLayout; transmittance: GPUTexture; transmittanceLayout: VDBFrameStackLayout; partials: GPUTexture | null; environment: GPUTexture; absorption: GPUTexture | null; groups: number };
+  textures: { resolution: number; cascades: number; shadow: GPUTexture; shadowLayout: VDBFrameStackLayout; transmittance: GPUTexture; transmittanceLayout: VDBFrameStackLayout; partials: GPUTexture | null; environment: GPUTexture; absorption: GPUTexture | null; groups: number; dipole: boolean };
   count: number;
   gridMin: number[][];
   gridSize: number[][];
