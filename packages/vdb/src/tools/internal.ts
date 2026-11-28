@@ -110,6 +110,8 @@ export {
   wvdbPendingBricks,
   wvdbDenseResolveTexture,
   wvdbMipAtlasLayout,
+  // G14b: a point data grid as a .wvdb points grid input (vdbToWvdb's points path)
+  wvdbPointsFromVdbGrid,
 } from "./wvdb/index.js";
 export type {
   WvdbBrickInput,

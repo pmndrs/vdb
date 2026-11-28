@@ -11,6 +11,8 @@
  * (`parseNvdbLodName`), the full grid keeps the source name, so a native
  * reader that selects by name (`io::readGrid(file, "density")`) gets the
  * full grid. A reader that takes grid 0 gets the coarsest preview (K4.17).
+ * `segments: 'per-grid'` writes one segment per grid, so native index reads
+ * (`io::readGrid(file, n)`) work too (K7.12).
  */
 
 import { VDBToolsError } from "../errors.js";
@@ -54,6 +56,15 @@ export interface VDBBakeCoarseFirstOptions {
   codec?: "none" | "zip" | "blosc";
   /** zlib level for `codec: 'zip'`. Default 9. */
   zipLevel?: number;
+  /**
+   * Segment layout (K7.12, `writeNvdb`'s `segments`). `'one'` (default): every grid in one segment, so a stream
+   * reader knows the full grid's size, type and voxel size before the preview's data (`vdbStreamCoarseFirst`
+   * reserves the full size at the preview: no pool growth at the swap). `'per-grid'`: one segment per grid, so
+   * native `io::readGrid(file, n)` reads every grid (v14 misreads n >= 1 inside a multi-grid segment, K7.13); a
+   * stream then learns of the full grid only when its segment starts (the swap moves the grid to a larger range,
+   * and the preview's `voxelRatio` / `types` cover only the grids announced so far).
+   */
+  segments?: "one" | "per-grid";
   /** Which float grid of a `VdbFile` to bake. Default: the first float grid. */
   sourceGridName?: string;
   /**
@@ -84,10 +95,10 @@ function pickGrid(file: VdbFile, name: string | undefined): VdbGrid {
 
 /**
  * Bakes a coarse-first `.nvdb`: previews at `previewResolution` (coarsest
- * first), then the full grid, in one segment, as file bytes.
+ * first), then the full grid, in one segment (or one per grid), as file bytes.
  *
  * @param source The full grid: a NanoVDB image, a parsed `.vdb` grid, or a parsed `.vdb` file (its first float grid).
- * @param options Preview resolution(s), filter, quantization and tolerance.
+ * @param options Preview resolution(s), filter, quantization, tolerance, codec and segment layout.
  */
 export function vdbBakeCoarseFirst(source: Uint32Array | VdbGrid | VdbFile, options: VDBBakeCoarseFirstOptions = {}): Uint8Array {
   const resolutions = [options.previewResolution ?? 48].flat();
@@ -132,6 +143,7 @@ export function vdbBakeCoarseFirst(source: Uint32Array | VdbGrid | VdbFile, opti
   const file = writeNvdb([...previews, full], {
     codec: options.codec ?? "zip",
     ...(options.zipLevel === undefined ? {} : { zipLevel: options.zipLevel }),
+    ...(options.segments === undefined ? {} : { segments: options.segments }),
   });
   return new Uint8Array(file);
 }

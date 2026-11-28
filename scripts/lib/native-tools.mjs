@@ -6,10 +6,15 @@
 //
 // Paths are absolute host paths under the repo root; the Docker runner mounts the root at /repo and
 // rewrites them. Programs: nanovdb_print, nanovdb_convert, nanovdb_validate, vdb_print, normalize_vdb,
-// vdb_probe, nvdb_probe, gen_nvdb_blosc, gen_vdb_half, bake_half.
+// vdb_probe, nvdb_probe, gen_nvdb_blosc, gen_vdb_half, blosc_frames, bake_half.
+//
+// `tools.binDir(names)` (K7.C4) gives a directory of executables for scripts that spawn the tools
+// themselves (`NANOVDB_BIN`, `VDB_NATIVE_BLOSC_FRAMES`): the cache's bin, or for Docker one `sh`
+// wrapper per tool that runs it in the image with the repo mounted at its host path (so paths under
+// the repo need no rewriting; keep every file the tools touch under the repo).
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -44,6 +49,7 @@ function localTools() {
   return {
     mode: "local",
     bin,
+    binDir: () => bin,
     run(tool, args, { merged = false, ...options } = {}) {
       const [cmd, argv] = merged ? ["sh", ["-c", MERGED, path.join(bin, tool), ...args]] : [path.join(bin, tool), args];
       const result = spawnSync(cmd, argv, { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"], ...options });
@@ -61,6 +67,19 @@ function dockerTools(docker) {
   return {
     mode: "docker",
     bin: null,
+    binDir(names) {
+      const dir = path.join(ROOT, "fixtures", "parity", ".docker-bin");
+      mkdirSync(dir, { recursive: true });
+      for (const name of names) {
+        const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+        writeFileSync(
+          path.join(dir, name),
+          `#!/bin/sh\nexec ${q(docker)} run --rm -v ${q(`${ROOT}:${ROOT}`)} -w ${q(ROOT)} ${q(IMAGE)} ${name} "$@"\n`,
+          { mode: 0o755 },
+        );
+      }
+      return dir;
+    },
     run(tool, args, { merged = false, ...options } = {}) {
       const command = merged ? ["sh", "-c", MERGED, tool, ...args.map(toContainer)] : [tool, ...args.map(toContainer)];
       const result = spawnSync(docker, ["run", "--rm", "-v", `${ROOT}:/repo`, "-w", "/repo", IMAGE, ...command], {

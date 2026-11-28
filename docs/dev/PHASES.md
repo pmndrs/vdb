@@ -204,6 +204,10 @@ K7.3, K7.5 (reference `PNanoVDB.h` at v14.0.0), K7.6 (upstream watch, not live y
 byte-identical to native) and K7.H1 (Welford stats, Half sources, native root order) done; K7.2 superseded. Open: K7.4
 (issue #1), K7.5a and K7.6a (owner), K7.7, K7.C4.
 
+**Status 2026-11-29 (K7-12-14 branch):** K7.12 (`segments: 'per-grid'`; native index reads verified, default unchanged:
+owner question), K7.14 + K7.C4 (weekly `Native parity` workflow, `blosc` and `stats` sections; not triggered: merging
+turns the schedule on) and K7.13 (two upstream reports drafted with native repros, not filed) done.
+
 Since 0.1 OpenVDB shipped 13.1, 13.2 and 14.0, and mjurczyk/openvdb 0.27–0.29 (research 2026-11-24, TASKS K7). The
 NanoVDB file format and PNanoVDB layout are unchanged, but NanoVDB 13.2 added Half grids, Blosc is on by default in
 NanoVDB builds, and v14 tightened point-attribute checks. His releases fixed volume shadows and post-processing and

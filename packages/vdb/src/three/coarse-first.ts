@@ -14,6 +14,12 @@
  *      FileMetaData before any data, so the full grid's size is known);
  *   2. `pool.replace(id, finer)` for each finer grid, the full grid last.
  *
+ * A file baked with `segments: 'per-grid'` (K7.12) announces each grid only
+ * when its segment starts: the preview is added with its own size (the full
+ * grid's `replace` then moves it to a larger range), and until the full grid's
+ * segment starts `voxelRatio` is 1 and `types` lists only the grids seen.
+ * Make a `VDBGridNode` with every type you bake, or bake the default layout.
+ *
  * The id, its bind-group slot and any instance transform stay. Each image's
  * own Map places it, and a preview covers the full grid's world box, so the
  * world placement is unchanged. Things the caller re-derives after a swap
@@ -129,11 +135,15 @@ export interface VDBCoarseFirstEvent {
   bytesReceived: number;
   /** Expected file size when the grid was shown, or null if unknown (K4.20; see `NvdbProgress.bytesTotal`). */
   bytesTotal: number | null;
-  /** This grid's voxel size over the full grid's (x axis): 1 for the full grid, > 1 for a preview. */
+  /**
+   * This grid's voxel size over the full grid's (x axis): 1 for the full grid, > 1 for a preview. 1 while the full
+   * grid is not announced yet (a `segments: 'per-grid'` file, K7.12).
+   */
   voxelRatio: number;
   /**
-   * G16a: the grid types of the family's grids (the file lists every grid's metadata before any data, so this holds
-   * the full grid's type from the first event on), in `VDB_GRID_TYPE_NAMES` order (`float, fp4, fp8, fp16, fpn, half`, not
+   * G16a: the grid types of the family's grids announced so far (a one-segment file lists every grid's metadata
+   * before any data, so this holds the full grid's type from the first event on; a per-grid-segment file, K7.12, adds
+   * each grid's type when its segment starts), in `VDB_GRID_TYPE_NAMES` order (`float, fp4, fp8, fp16, fpn, half`, not
    * alphabetical), each once. A `VDBGridNode` made with `types: event.types` decodes the
    * preview and the full grid with one module (a baked FpN preview and an Fp8 full grid differ), so a source made
    * with `followImage` swaps without a recompile.

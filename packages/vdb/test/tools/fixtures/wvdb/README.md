@@ -11,6 +11,7 @@ copy from [mjurczyk/openvdb](https://github.com/mjurczyk/openvdb) at commit `75e
 | `cloud_04_variant_0000.wvdb` | 86,879 | `src/docs/examples/public/assets/CloudPackVDB_wvdb/` | CC0 (Cloud Pack, JangaFX EmberGen) |
 | `smoke.wvdb.digest.json` | — | digest of `src/docs/examples/public/assets/smoke.wvdb` (808,752 bytes, not committed) | derived from `smoke.vdb`, an openvdb.org sample (CC BY-SA 4.0) |
 | `utahteapot.wvdb.digest.json` | — | digest of `src/docs/examples/public/assets/utahteapot.wvdb` (40,296 bytes, not committed; K4.13) | derived from `utahteapot.vdb`, an openvdb.org sample (CC BY-SA 4.0) |
+| `sphere_points.wvdb.digest.json` | — | digest of `src/docs/examples/public/assets/sphere_points.wvdb` (42,122 bytes, not committed; G14b), plus the two coordinates our bake stores one code apart (V202) | derived from `sphere_points.vdb`, an openvdb.org sample (CC BY-SA 4.0) |
 
 The JangaFX sets are CC0 1.0 (Public Domain); his repo carries their `LICENSE.txt` / `README.txt` next to the
 files. The `.wvdb` encoding is his MIT-licensed tool's output. The digest records only the header (chunk offsets

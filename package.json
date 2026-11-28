@@ -30,6 +30,7 @@
     "fixtures:bake": "node scripts/bake-fixtures.mjs",
     "fixtures:bake-sequence": "node scripts/bake-vdb-sequence.mjs",
     "fixtures:bake-half": "node scripts/bake-half-fixtures.mjs",
+    "fixtures:points-wvdb": "node scripts/bake-points-wvdb.mjs",
     "wgsl:chunks": "node scripts/extract-wgsl-chunks.mjs",
     "wgsl:variants": "pnpm build && node scripts/check-wgsl-variants.mjs",
     "wgsl:size": "node scripts/wgsl-size.mjs",

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   bakeWvdb,
@@ -15,6 +16,14 @@ import {
   wvdbDensityStats,
   wvdbFinestDimensions,
   wvdbSourceFromNvdb,
+  vdbPointRenderData,
+  wvdbPointLods,
+  wvdbPointsFromVdbGrid,
+  writeWvdb,
+  WvdbStreamReader,
+  type VdbPointDataGrid,
+  type WvdbPointsGrid,
+  type WvdbPointsLevel,
   type WvdbSampleSource,
   type WvdbVolumeGrid,
 } from "../../src/tools/internal.js";
@@ -126,5 +135,123 @@ describe.skipIf(!smokeVdb)("smoke.vdb → .wvdb reproduces his committed smoke.w
     expect(bytesEqual(a.bytes, b.bytes)).toBe(true);
     // default (current) dims are cube texels: 128 on the longest side
     expect(a.header.grids[0]!.lods.at(-1)).toMatchObject({ dimensions: wvdbFinestDimensions(a.header.grids[0]!.bbox, 128) });
+  });
+});
+
+// G14b: point data grids baked as .wvdb points grids (his encodePointGrid), read back in the stored order.
+const spherePointsVdb = vdbSample("sphere_points.vdb");
+
+describe.skipIf(!spherePointsVdb)("vdbToWvdb bakes point data grids (G14b)", () => {
+  const vdbBytes = () => readBytes(spherePointsVdb!);
+
+  const digest = JSON.parse(readFileSync(path.join(WVDB_FIXTURES, "sphere_points.wvdb.digest.json"), "utf8"));
+  const chunkHashes = (r: { bytes: Uint8Array; header: Parameters<typeof wvdbChunks>[0] }) => {
+    const dataStart = 12 + new DataView(r.bytes.buffer, r.bytes.byteOffset).getUint32(8, true);
+    return wvdbChunks(r.header).map((c) => {
+      const raw = r.bytes.subarray(dataStart + c.offset, dataStart + c.offset + c.length);
+      return { inflatedBytes: raw.length, inflatedSha256: createHash("sha256").update(raw).digest("hex") };
+    });
+  };
+
+  it("reproduces his sphere_points.wvdb: the header and every chunk but the one holding two code-boundary points", () => {
+    // His .wvdb was baked from his copy of the .vdb (4 bytes larger, same points): take his source record.
+    const ours = vdbToWvdb(vdbBytes(), { source: digest.headerWithoutOffsets.source, compress: identity });
+    expect(headerWithoutOffsets(ours.header)).toEqual(digest.headerWithoutOffsets);
+    const got = chunkHashes(ours);
+    expect(got.map((c) => c.inflatedBytes)).toEqual(digest.chunks.map((c: { inflatedBytes: number }) => c.inflatedBytes));
+    // Chunks: LOD 0 page, LOD 1 page, LOD 2 page. The two known points are in LOD 2 (V202).
+    expect(got.slice(0, 2)).toEqual(digest.chunks.slice(0, 2));
+    expect(got[2]!.inflatedSha256).not.toBe(digest.chunks[2].inflatedSha256);
+    const level = (readWvdb(vdbToWvdb(vdbBytes()).bytes).grids[0] as WvdbPointsGrid).levels[2]!;
+    const lod2 = wvdbPointLods(level.firstPoint + level.count, 3)[2]!;
+    for (const k of digest.knownDifferences.points) expect(level.positions[lod2.indexOf(k.point) * 3 + k.axis]).toBe(k.ours);
+  });
+
+  it("with his two stored positions, the same pipeline writes his file chunk for chunk", () => {
+    const grid = parseVdb(vdbBytes().slice().buffer).grids[0] as VdbPointDataGrid;
+    const input = wvdbPointsFromVdbGrid(grid);
+    for (const k of digest.knownDifferences.points) input.positions[k.point * 3 + k.axis] = k.his;
+    const header = digest.headerWithoutOffsets;
+    const ours = writeWvdb([input], { source: header.source, compress: identity });
+    expect(headerWithoutOffsets(ours.header)).toEqual(header);
+    expect(chunkHashes(ours)).toEqual(digest.chunks);
+  });
+
+  it("our reader reads the bake back in the stored order: LOD k holds the points that are multiples of 8^(lods-1-k)", () => {
+    const file = parseVdb(vdbBytes().slice().buffer);
+    const source = vdbPointRenderData(file.grids[0] as VdbPointDataGrid);
+    for (const maxPoints of [undefined, 1000]) {
+      const { bytes, header } = vdbToWvdb(vdbBytes(), { fileName: "sphere_points.vdb", ...(maxPoints ? { maxPoints } : {}) });
+      expect(header.version).toBe(2);
+      expect(header.bake.maxPoints).toBe(maxPoints ?? 4_000_000);
+      const g = readWvdb(bytes).grids[0] as WvdbPointsGrid;
+      const stride = maxPoints ? Math.ceil(source.count / maxPoints) : 1;
+      const kept = Math.floor((source.count - 1) / stride) + 1;
+      expect([g.kind, g.name, g.count, g.sourceCount]).toEqual(["points", "points", kept, source.count]);
+      // His spacing: voxel size / cbrt(points per active voxel) * cbrt(stride).
+      expect(g.spacing).toBeCloseTo(Math.fround(source.spacing * Math.cbrt(stride)), 6);
+      const lods = wvdbPointLods(kept, 3);
+      expect(g.levels.map((l) => l.count)).toEqual(lods.map((l) => l.length));
+      let first = 0;
+      g.levels.forEach((level, k) => {
+        expect(level.firstPoint).toBe(first);
+        first += level.count;
+        // Positions are 16-bit codes over the points' box (~2 units): within one code step of the source.
+        let worst = 0;
+        lods[k]!.forEach((q, j) => {
+          for (let a = 0; a < 3; a++) worst = Math.max(worst, Math.abs(level.positions[j * 3 + a]! - source.positions[q * stride * 3 + a]!));
+        });
+        expect(worst).toBeLessThan(2 / 65535);
+      });
+    }
+  });
+
+  it("volume and point grids together: file order, the volume box ignores the points, gridNames selects", () => {
+    // A two-grid file: the parsed point grid after a float grid (a parsed .vdb file object).
+    const points = parseVdb(vdbBytes().slice().buffer);
+    const fog = parseVdb(readBytes(vdbSample("smoke.vdb") ?? spherePointsVdb!).slice().buffer);
+    const floats = fog.grids.filter((g) => g.valueType === "float");
+    if (floats.length === 0) return; // no smoke sample: covered by the single-grid tests
+    const both = { ...points, grids: [floats[0]!, points.grids[0]!] } as typeof points;
+    const { header } = vdbToWvdb(both, { resolution: 16 });
+    expect(header.grids.map((g) => [g.name, g.type ?? "volume"])).toEqual([
+      [floats[0]!.name, "volume"],
+      ["points", "points"],
+    ]);
+    const alone = vdbToWvdb({ ...fog, grids: [floats[0]!] } as typeof fog, { resolution: 16 }).header.grids[0]!;
+    expect(header.grids[0]!.bbox).toEqual(alone.bbox);
+    const onlyPoints = vdbToWvdb(both, { gridNames: ["points"] }).header;
+    expect(onlyPoints.grids.map((g) => g.name)).toEqual(["points"]);
+  });
+});
+
+const boatPoints = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../fixtures/gallery/boat_points.wvdb");
+describe.skipIf(!existsSync(boatPoints))("his boat_points.wvdb (fixtures/gallery): our readers", () => {
+  it("readWvdb and the partial stream reader agree; LODs follow §3.5; every point inside the header box", { timeout: 120_000 }, () => {
+    const bytes = readBytes(boatPoints);
+    const whole = readWvdb(bytes);
+    const g = whole.grids.find((x) => x.kind === "points") as WvdbPointsGrid;
+    expect(g).toBeTruthy();
+    expect(g.levels.map((l) => l.count)).toEqual(wvdbPointLods(g.count, g.levels.length).map((l) => l.length));
+    const [lo, hi] = g.bbox!;
+    let outside = 0;
+    for (const l of g.levels) {
+      for (let i = 0; i < l.count * 3; i++) {
+        const a = i % 3;
+        if (!(l.positions[i]! >= lo[a]! - 1e-4 && l.positions[i]! <= hi[a]! + 1e-4)) outside++;
+      }
+    }
+    expect(outside).toBe(0);
+    const reader = new WvdbStreamReader({ partialLods: true });
+    const gi = whole.grids.indexOf(g);
+    const seen = new Map<number, Float32Array>();
+    for (let at = 0; at < bytes.length; at += 1 << 16) {
+      for (const e of reader.push(bytes.subarray(at, at + (1 << 16)))) {
+        const level = e.levels[gi] as WvdbPointsLevel;
+        if (e.complete) seen.set(level.lod, level.positions.slice());
+      }
+    }
+    reader.end();
+    g.levels.forEach((l) => expect(bytesEqual(seen.get(l.lod)!, l.positions)).toBe(true));
   });
 });

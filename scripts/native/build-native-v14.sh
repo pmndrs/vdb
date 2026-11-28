@@ -5,7 +5,7 @@
 #   ${PMNDRS_VDB_NATIVE:-$HOME/.cache/pmndrs-vdb-native}/v14.0.0/
 #     prefix/bin  nanovdb_print, nanovdb_convert, nanovdb_validate, vdb_print, and ours:
 #                 normalize_vdb, vdb_probe, nvdb_probe, bake_half and the native-v14
-#                 generators (gen_nvdb_blosc, gen_vdb_half)
+#                 generators (gen_nvdb_blosc, gen_vdb_half, blosc_frames)
 #     prefix/lib  libopenvdb, libtbb
 #
 # oneTBB v2022.1.0 and OpenVDB v14.0.0 come from their GitHub tag tarballs
@@ -109,6 +109,11 @@ if stale "$PREFIX/bin/gen_nvdb_blosc" "$GEN/gen_nvdb_blosc.cpp"; then
   echo "• gen_nvdb_blosc" >&2
   $CXX $FLAGS -DNANOVDB_USE_BLOSC -I"$PREFIX/include" -I"$BLOSC_DIR" "$GEN/gen_nvdb_blosc.cpp" \
     "$BUILD/nanovdb_blosc.o" -o "$PREFIX/bin/gen_nvdb_blosc"
+fi
+# blosc_frames (K7.C1, K7.C4): the Blosc frame oracle of test/tools/blosc-write.test.ts.
+if stale "$PREFIX/bin/blosc_frames" "$GEN/blosc_frames.c"; then
+  echo "• blosc_frames" >&2
+  $CC -O1 -I"$BLOSC_DIR" "$GEN/blosc_frames.c" "$BUILD/nanovdb_blosc.o" -o "$PREFIX/bin/blosc_frames"
 fi
 for prog in "$GEN/gen_vdb_half.cpp" "$TOOLS/normalize_vdb.cpp" "$TOOLS/vdb_probe.cpp" "$TOOLS/nvdb_probe.cpp"; do
   name=$(basename "$prog" .cpp)

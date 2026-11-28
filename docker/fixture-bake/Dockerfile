@@ -7,7 +7,7 @@
 #     --build-context generators=packages/vdb/test/tools/fixtures/native-v14/generators docker/fixture-bake
 # Bake the primitives (default command):
 #   docker run --rm -v "$PWD/fixtures:/out" webvdb-fixture-bake
-# Native parity (mounts the repo at /repo):
+# Native parity (mounts the repo at /repo; the blosc section mounts it at its host path):
 #   pnpm build && pnpm parity:native --native=docker
 # Tools:
 #   docker run --rm -v "$PWD/fixtures:/out" webvdb-fixture-bake nanovdb_print -l /out/wdas/wdas_cloud_quarter_fp8.nvdb
@@ -50,11 +50,12 @@ RUN cmake -S openvdb -B build \
 # Our programs (MIT), with the flags of scripts/native/build-native-v14.sh.
 ARG BLOSC=/src/openvdb/ext/blosc/openvdb/ext/blosc
 COPY normalize_vdb.cpp vdb_probe.cpp nvdb_probe.cpp bake_half.cpp bake_primitives.cpp /src/ours/
-COPY --from=generators gen_nvdb_blosc.cpp gen_vdb_half.cpp /src/ours/
+COPY --from=generators gen_nvdb_blosc.cpp gen_vdb_half.cpp blosc_frames.c /src/ours/
 RUN set -e; cd /src/ours \
     && gcc -c -O1 -I"${BLOSC}" "${BLOSC}/nanovdb_blosc.c" -o nanovdb_blosc.o \
     && g++ -std=c++17 -O1 -ffp-contract=off -DNANOVDB_USE_BLOSC -I/usr/local/include -I"${BLOSC}" gen_nvdb_blosc.cpp nanovdb_blosc.o \
          -o /usr/local/bin/gen_nvdb_blosc \
+    && gcc -O1 -I"${BLOSC}" blosc_frames.c nanovdb_blosc.o -o /usr/local/bin/blosc_frames \
     && for p in gen_vdb_half normalize_vdb vdb_probe nvdb_probe; do \
          g++ -std=c++17 -O1 -ffp-contract=off -DNANOVDB_USE_OPENVDB -DNANOVDB_USE_BLOSC -DNANOVDB_USE_ZIP -I/usr/local/include \
            -I"${BLOSC}" "$p.cpp" nanovdb_blosc.o -L/usr/local/lib -lopenvdb -ltbb -lz -o "/usr/local/bin/$p"; \

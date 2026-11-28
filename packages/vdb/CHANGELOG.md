@@ -70,6 +70,25 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Added
 
+- `@pmndrs/vdb/tools` (K7.12): `writeNvdb(images, { segments: 'per-grid' })` and `vdbBakeCoarseFirst(source, { segments:
+  'per-grid' })` write one `.nvdb` segment per grid, as `io::writeGrids` and `nanovdb_convert` with several inputs do, so
+  native NanoVDB v14 `io::readGrid(file, n)` reads every grid (it misreads grid n >= 1 inside a multi-grid segment,
+  K7.13). The default stays `'one'` (one segment: a stream reader knows the full grid's size and type at the preview).
+  `NvdbFile`, `NvdbStreamReader` and `vdbStreamCoarseFirst` read both layouts; with per-grid segments the stream learns
+  of the full grid when its segment starts (the swap moves the grid, and `voxelRatio` is 1 until then).
+- `@pmndrs/vdb/tools` (G14b): `vdbToWvdb` bakes point data grids as `.wvdb` points grids (positions and `Cd`, every n-th
+  point above `maxPoints`, his §3.5 LOD order), in file order beside the float grids, as his `wvdb` CLI does. Our bake of
+  `sphere_points.vdb` equals his `sphere_points.wvdb` in the header and two of three chunks; the third differs in two
+  coordinates by one 16-bit code (our P decode follows native OpenVDB, DIVERGES V202). `pnpm fixtures:points-wvdb` bakes
+  the local point samples (the 157 MB waterfall becomes a 14 MiB `.wvdb` of 3.2 M points).
+- Examples (G14b): demo 14 streams a `.wvdb` points bake LOD by LOD (`?source=wvdb`, `WvdbStreamReader` with partial
+  LODs, `VDBPoints.fromWvdbGrid` / `addWvdbLevel`): every 64th point first, filling in to the full cloud as pages arrive;
+  `?stream=<KiB>` paces the stream per frame.
+- CI (K7.14, K7.C4): a weekly `Native parity` workflow (`.github/workflows/native-parity.yml`) runs `pnpm parity:native`
+  against a cached native OpenVDB / NanoVDB v14 build (or the K7.7 image on `workflow_dispatch`). `parity:native` gains
+  the sections `blosc` (the K7.C1 frame oracle `blosc_frames` and the whole-file checks) and `stats` (Welford node stats
+  equal native); `native-order.test.ts` runs in its `tests` section; the native build and the image build `blosc_frames`.
+
 - `@pmndrs/vdb` (P1.3, P1.4): the `majorant` WGSL profile for delta and ratio tracking. `vdbMajorantInit(g, o, d, tMin,
   tMax)` / `vdbMajorantNext(&it)` walk a piecewise-constant bound of the sampled field along an index-space ray;
   `majorant: 'brick'` (default; a DDA over the grid's brick bounds), `'global'` (one segment, `valueMax`) or `'nodeMax'`

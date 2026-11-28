@@ -1,0 +1,111 @@
+{
+  "about": "Digest of mjurczyk/openvdb src/docs/examples/public/assets/sphere_points.wvdb at commit 75e7345 (MIT repo; sphere_points.vdb is an openvdb.org sample, CC BY-SA 4.0). The .wvdb itself is not committed (42,122 bytes). Header with chunk offsets/lengths zeroed, and the SHA-256 of each inflated chunk in spec section 9 order.",
+  "fileBytes": 42122,
+  "fileSha256": "6d150de515a4c8b327abb5367823968ad194d99a09e472fe97485fbb211565dc",
+  "headerWithoutOffsets": {
+    "version": 2,
+    "source": {
+      "file": "sphere_points.vdb",
+      "sha256": "9fbe3bd6fd94bb8a3bc95b86bde22373527c0b2d8e1c0ddbd3f3b23260be9ef0"
+    },
+    "bake": {
+      "grids": null,
+      "resolution": 128,
+      "lods": 3,
+      "bits": 8,
+      "layout": "sparse",
+      "pageBricks": 1024,
+      "bbox": null,
+      "maxPoints": 4000000
+    },
+    "brickDim": 8,
+    "grids": [
+      {
+        "name": "points",
+        "type": "points",
+        "class": "unknown",
+        "count": 9802,
+        "sourceCount": 9802,
+        "spacing": 0.05808357521891594,
+        "colors": false,
+        "bbox": [
+          [
+            -0.9998753070831299,
+            -1.000001072883606,
+            -0.9998753070831299
+          ],
+          [
+            0.9998735189437866,
+            0.9999992251396179,
+            0.9998735189437866
+          ]
+        ],
+        "lods": [
+          {
+            "points": 154,
+            "pages": [
+              {
+                "offset": 0,
+                "length": 0,
+                "points": 154
+              }
+            ]
+          },
+          {
+            "points": 1072,
+            "pages": [
+              {
+                "offset": 0,
+                "length": 0,
+                "points": 1072
+              }
+            ]
+          },
+          {
+            "points": 8576,
+            "pages": [
+              {
+                "offset": 0,
+                "length": 0,
+                "points": 8576
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "chunks": [
+    {
+      "inflatedBytes": 952,
+      "inflatedSha256": "f5c5616f17f20f7fd2d3be1bfae92cd35e1efca95b00227d0d2da6498c861163"
+    },
+    {
+      "inflatedBytes": 6460,
+      "inflatedSha256": "83416f36affbc781d76b3171152ab308621c2277d306536bbd9662ae39b9e1e7"
+    },
+    {
+      "inflatedBytes": 51484,
+      "inflatedSha256": "4dee9a251f0da9583e71fbe2bc19427ddbc623d32c674ec81c4b6134e76b65b3"
+    }
+  ],
+  "knownDifferences": {
+    "about": "G14b (DIVERGES V202): our .vdb point decode follows native OpenVDB (FixedPointCodec in f32, K4.15); his createPointData decodes P in f64. Two source z values sit on a 16-bit code boundary of the points page, so his file stores the next code there. A bake with these stored positions reproduces every chunk.",
+    "points": [
+      {
+        "lod": 2,
+        "point": 6942,
+        "axis": 2,
+        "his": 0.06241592392325401,
+        "ours": 0.06238541007041931
+      },
+      {
+        "lod": 2,
+        "point": 9722,
+        "axis": 2,
+        "his": 0.06241592392325401,
+        "ours": 0.06238541007041931
+      }
+    ]
+  }
+}

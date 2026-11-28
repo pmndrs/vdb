@@ -16,18 +16,25 @@
 //   points        K4.15: vdb_probe on waterfall_points.vdb (if present) reproduces the sidecar
 //   vec3          K4.15: vdb_probe on explosion.vdb `v` reproduces the sidecar, and nanovdb_convert's
 //                 Vec3f grid equals our buildFromVdb voxel for voxel and node stat for node stat
-//   coarse-first  K4.17: our multi-grid preview .nvdb (codec NONE and ZIP) through nanovdb_print,
-//                 nanovdb_validate, nvdb_probe (io::readGrid by index and by name), nanovdb_convert to
-//                 .vdb (read back by parseVdb); the procedural file reproduces the sidecar, smoke.vdb
-//                 (if present) is reported
-//   tests         vitest on the suites the sidecars and fixtures feed
+//   coarse-first  K4.17: our multi-grid preview .nvdb (codec NONE and ZIP; K7.12: one segment per grid,
+//                 NONE / ZIP / BLOSC) through nanovdb_print, nanovdb_validate, nvdb_probe (io::readGrid by
+//                 index and by name), nanovdb_convert to .vdb (read back by parseVdb); the procedural files
+//                 reproduce the sidecar, smoke.vdb (if present) is reported. Per-grid files must read every
+//                 grid by index (gated); one-segment files record v14's index defect (K7.13)
+//   blosc         K7.C4: our Blosc writer against native nanovdb_blosc. blosc-write.test.ts with
+//                 VDB_NATIVE_BLOSC_FRAMES (9,492 frames byte for byte, native decodes ours) and
+//                 scripts/check-nvdb-blosc-native.mjs with NANOVDB_BIN (whole files vs nanovdb_convert -b,
+//                 nanovdb_validate / nanovdb_print on ours); after `samples` (it reads fixtures/parity)
+//   stats         K7.C4: scripts/ab-stats-accumulation.mjs --check (Welford node stats equal native)
+//   tests         vitest on the suites the sidecars and fixtures feed (native-order.test.ts reads the
+//                 fixtures/parity files `samples` writes)
 //
 // --update rewrites the committed sidecars from the native output instead of comparing.
 // Report: fixtures/parity/report.json. Exit code 1 when a section fails.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -59,7 +66,7 @@ const PROBES = path.join(ROOT, "packages/vdb/test/tools/fixtures/native-probes")
 const argv = process.argv.slice(2);
 const opt = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.split("=")[1];
 const UPDATE = argv.includes("--update");
-const ALL = ["samples", "generators", "half", "bunny", "points", "vec3", "coarse-first", "tests"];
+const ALL = ["samples", "generators", "half", "bunny", "points", "vec3", "coarse-first", "blosc", "stats", "tests"];
 const ONLY = opt("only")?.split(",") ?? ALL;
 for (const s of ONLY) if (!ALL.includes(s)) throw new Error(`unknown section ${s}; sections: ${ALL.join(", ")}`);
 
@@ -499,9 +506,11 @@ async function nativeCoarseFirst(tools, file, probes) {
     probe.byName.every((g, i) => g.name === probe.meta[i].name) &&
     probe.meta.every((m) => m.hasGrid && m.nameKey === m.stringHash) &&
     probe.all.gridCount === nf.grids.length;
-  // io::readGrid(file, n): reported, not gated. v14 reads grid n >= 1 of a multi-grid segment from grid 0's
-  // data (it never seeks past the grids before it): grid 0 again (codec NONE) or a decode error (ZIP, BLOSC).
+  // io::readGrid(file, n): v14 reads grid n >= 1 of a multi-grid segment from grid 0's data (it never seeks
+  // past the grids before it): grid 0 again (codec NONE) or a decode error (ZIP, BLOSC). Gated only for
+  // per-grid-segment files (K7.12), where every index must read its own grid.
   const byIndex = probe.byIndex.map((g) => g.name ?? `error: ${g.error}`);
+  const byIndexOk = byIndex.every((name, i) => name === nf.grids[i].name);
   return {
     summary: {
       bytes: bytes.byteLength,
@@ -519,7 +528,7 @@ async function nativeCoarseFirst(tools, file, probes) {
       nanovdbConvertVdbGridOrder: converted.grids.map((g) => g.name),
     },
     print,
-    checks: { mismatches: mismatches.slice(0, 20), mismatchCount: mismatches.length, nameLookupOk, grid0: probe.grid0.name, byIndex },
+    checks: { mismatches: mismatches.slice(0, 20), mismatchCount: mismatches.length, nameLookupOk, grid0: probe.grid0.name, byIndex, byIndexOk },
     passed: mismatches.length === 0 && nameLookupOk,
   };
 }
@@ -529,12 +538,13 @@ async function sectionCoarseFirst(tools) {
   await mkdir(dir, { recursive: true });
   const files = {};
   const results = {};
-  for (const codec of ["none", "zip"]) {
-    const file = path.join(dir, `procedural-${codec}.nvdb`);
-    await writeFile(file, COARSE.coarseFirstFile(T, codec));
+  for (const [key, [codec, segments]] of Object.entries(COARSE.COARSE_FIRST_FILES)) {
+    const file = path.join(dir, `procedural-${key}.nvdb`);
+    await writeFile(file, COARSE.coarseFirstFile(T, codec, segments));
     const r = await nativeCoarseFirst(tools, file, COARSE.COARSE_FIRST_PROBES);
-    files[codec] = r.summary;
-    results[`procedural-${codec}`] = { ...r.checks, validate: r.summary.validate, passed: r.passed };
+    files[key] = r.summary;
+    const passed = r.passed && (segments === "one" || r.checks.byIndexOk);
+    results[`procedural-${key}`] = { ...r.checks, validate: r.summary.validate, passed };
     log(r.print);
   }
   const fresh = path.join(dir, "coarse-first.json");
@@ -546,21 +556,62 @@ async function sectionCoarseFirst(tools) {
   // The real use case, reported only (openvdb.org smoke, CC BY-SA, not committed).
   const smoke = path.join(SAMPLES_DIR, "smoke.vdb");
   if (existsSync(smoke)) {
-    for (const codec of ["none", "zip"]) {
-      const file = path.join(dir, `smoke-${codec}.nvdb`);
-      await writeFile(file, T.vdbBakeCoarseFirst(T.parseVdb(toBuffer(await readFile(smoke))), { codec }));
+    const vdb = T.parseVdb(toBuffer(await readFile(smoke)));
+    for (const [codec, segments] of [["none", "one"], ["zip", "one"], ["zip", "per-grid"], ["blosc", "per-grid"]]) {
+      const key = segments === "one" ? codec : `per-grid-${codec}`;
+      const file = path.join(dir, `smoke-${key}.nvdb`);
+      await writeFile(file, T.vdbBakeCoarseFirst(vdb, { codec, ...(segments === "one" ? {} : { segments }) }));
       const r = await nativeCoarseFirst(tools, file, [[50, 100, 50], [60, 120, 60], [5, 10, 5], [10, 20, 10]]);
-      results[`smoke-${codec}`] = {
+      results[`smoke-${key}`] = {
         ...r.checks,
         validate: r.summary.validate,
         grid0: r.summary.probe.grid0,
         nanovdbConvertVdbGridOrder: r.summary.nanovdbConvertVdbGridOrder,
-        passed: r.passed,
+        passed: r.passed && (segments === "one" || r.checks.byIndexOk),
       };
       log(r.print);
     }
   }
   return { sidecar: side, results, passed: side.passed && Object.values(results).every((r) => r.passed) };
+}
+
+//* blosc / stats (K7.C4) ========================================================
+
+function node(args, env = {}) {
+  const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 26, env: { ...process.env, ...env } });
+  log((r.stdout ?? "") + (r.stderr ?? ""));
+  return r;
+}
+
+async function sectionBlosc(tools) {
+  const bin = tools.binDir(["blosc_frames", "nanovdb_convert", "nanovdb_print", "nanovdb_validate"]);
+  // The frame test writes its manifest under TMPDIR: keep it inside the repo, where the Docker wrappers mount.
+  const tmp = path.join(OUTPUT, "blosc", "tmp");
+  rmSync(tmp, { recursive: true, force: true });
+  await mkdir(tmp, { recursive: true });
+  const frames = spawnSync("npx", ["vitest", "run", "--testTimeout", "600000", "packages/vdb/test/tools/blosc-write.test.ts"], {
+    cwd: ROOT,
+    stdio: "inherit",
+    env: { ...process.env, VDB_NATIVE_BLOSC_FRAMES: path.join(bin, "blosc_frames"), TMPDIR: tmp },
+  });
+  const sources = existsSync(OUTPUT) ? readdirSync(OUTPUT).filter((f) => f.endsWith(".normalized.vdb")) : [];
+  const files = node(["scripts/check-nvdb-blosc-native.mjs", path.join(OUTPUT, "blosc")], { NANOVDB_BIN: bin });
+  rmSync(tmp, { recursive: true, force: true });
+  const checks = [
+    { check: "blosc-write.test.ts (VDB_NATIVE_BLOSC_FRAMES)", passed: frames.status === 0 },
+    {
+      check: "check-nvdb-blosc-native.mjs (NANOVDB_BIN)",
+      nativeWrites: sources.length,
+      ...(sources.length ? {} : { note: "no fixtures/parity/*.normalized.vdb: run the samples section first" }),
+      passed: files.status === 0 && sources.length > 0,
+    },
+  ];
+  return { checks, passed: checks.every((c) => c.passed) };
+}
+
+function sectionStats() {
+  const r = node(["scripts/ab-stats-accumulation.mjs", "--check"]);
+  return { check: "ab-stats-accumulation.mjs --check", passed: r.status === 0 };
 }
 
 //* tests ======================================================================
@@ -572,6 +623,7 @@ function sectionTests() {
     "packages/vdb/test/tools/nvdb-blosc.test.ts",
     "packages/vdb/test/tools/half-native.test.ts",
     "packages/vdb/test/tools/breadth-first.test.ts",
+    "packages/vdb/test/tools/native-order.test.ts",
   ];
   const r = spawnSync("npx", ["vitest", "run", "--testTimeout", "120000", ...files], { cwd: ROOT, stdio: "inherit" });
   return { files, passed: r.status === 0 };
@@ -590,6 +642,8 @@ const sections = {
   points: sectionPoints,
   vec3: sectionVec3,
   "coarse-first": sectionCoarseFirst,
+  blosc: sectionBlosc,
+  stats: sectionStats,
   tests: sectionTests,
 };
 const result = { generatedAt: new Date().toISOString(), command: "pnpm parity:native", native: tools.mode, openvdb: "v14.0.0", sections: {} };

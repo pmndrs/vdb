@@ -444,3 +444,83 @@ describe("progress: bytesReceived and bytesTotal (K4.20)", () => {
     expect(grids[0]!.bytesTotal).toBe(file.length);
   });
 });
+
+describe("segments: 'per-grid' (K7.12): one segment per grid, as io::writeGrids writes", () => {
+  const cat = (parts: ArrayBuffer[]) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(new Uint8Array(p), at);
+      at += p.byteLength;
+    }
+    return out;
+  };
+
+  for (const codec of ["none", "zip", "blosc"] as const) {
+    it(`codec ${codec}: the file is each grid's single-grid file back to back; NvdbFile and the stream reader read it`, () => {
+      const file = new Uint8Array(writeNvdb([A, B], { codec, segments: "per-grid" }));
+      const expected = cat([writeNvdb([A], { codec }), writeNvdb([B], { codec })]);
+      expect(Buffer.from(file).equals(Buffer.from(expected))).toBe(true);
+      // Two FileHeaders, one grid each: 16 bytes more than the one-segment file.
+      expect(file.length).toBe(writeNvdb([A, B], { codec }).byteLength + 16);
+      const view = dv(file);
+      const first = new Uint8Array(writeNvdb([A], { codec })).length;
+      expect(view.getUint16(12, true)).toBe(1);
+      expect(Buffer.from(file.subarray(first, first + 8)).toString("latin1")).toBe("NanoVDB2");
+      expect(view.getUint16(first + 12, true)).toBe(1);
+      expect(view.getUint16(first + 14, true)).toBe(codec === "none" ? 0 : codec === "zip" ? 1 : 2);
+
+      const parsed = NvdbFile.fromArrayBuffer(file.slice().buffer);
+      expect(parsed.grids.map((g) => g.name)).toEqual(["density.lod8", "density"]);
+      expect(same(parsed.gridImage(0), A) && same(parsed.gridImage(1), B)).toBe(true);
+      for (const step of [1, 7, 176, 4096, file.length]) {
+        const events = pushAll(file, step);
+        expect(events.map((e) => [e.index, e.metadata.name, e.lod])).toEqual([
+          [0, "density.lod8", 8],
+          [1, "density", null],
+        ]);
+        expect(same(events[0]!.image, A) && same(events[1]!.image, B)).toBe(true);
+        // The preview completes at the end of its own segment: no FileMetaData of a later grid before it.
+        expect(events[0]!.bytesReceived).toBe(first);
+        expect(events[0]!.bytesTotal).toBe(first);
+        expect(events[1]!.bytesTotal).toBe(file.length);
+      }
+    });
+  }
+
+  it("the full grid is announced only when its segment starts", () => {
+    const file = new Uint8Array(writeNvdb([A, B], { segments: "per-grid" }));
+    const first = new Uint8Array(writeNvdb([A])).length;
+    const reader = new NvdbStreamReader();
+    expect(reader.push(file.subarray(0, first)).map((g) => g.metadata.name)).toEqual(["density.lod8"]);
+    expect(reader.grids.map((g) => g.name)).toEqual(["density.lod8"]);
+    expect(reader.atBoundary).toBe(true);
+    reader.push(file.subarray(first, first + 16 + 176 + "density\0".length));
+    expect(reader.grids.map((g) => [g.name, g.gridByteSize])).toEqual([
+      ["density.lod8", A.byteLength],
+      ["density", B.byteLength],
+    ]);
+  });
+
+  it("one grid: both layouts are the same bytes; a bad value throws", () => {
+    for (const codec of ["none", "zip"] as const) {
+      expect(Buffer.from(writeNvdb([B], { codec, segments: "per-grid" })).equals(Buffer.from(writeNvdb([B], { codec })))).toBe(true);
+    }
+    expect(() => writeNvdb([A, B], { segments: "two" as never })).toThrow(/unknown segments "two" \(expected "one" or "per-grid"\)/);
+  });
+
+  it("vdbBakeCoarseFirst passes it on: the same images, one segment per grid", () => {
+    const full = ball(40, "density", 0.5);
+    for (const codec of ["none", "zip"] as const) {
+      const one = vdbBakeCoarseFirst(full, { previewResolution: [8, 16], codec });
+      const per = vdbBakeCoarseFirst(full, { previewResolution: [8, 16], codec, segments: "per-grid" });
+      expect(per.length).toBe(one.length + 32);
+      const a = pushAll(one, 999);
+      const b = pushAll(per, 999);
+      expect(b.map((e) => e.metadata.name)).toEqual(["density.lod8", "density.lod16", "density"]);
+      for (let k = 0; k < 3; k++) expect(same(a[k]!.image, b[k]!.image)).toBe(true);
+      // First paint: the preview's segment, without the two later FileMetaData + names.
+      expect(a[0]!.bytesReceived - b[0]!.bytesReceived).toBe(2 * 176 + "density.lod16\0".length + "density\0".length);
+    }
+  });
+});

@@ -95,6 +95,22 @@ describe("vdbStreamCoarseFirst (K4.16)", () => {
     ]);
   });
 
+  it("K7.12 per-grid segments: the preview is added with its own size, the full grid grows it at the swap", async () => {
+    const file = new Uint8Array(writeNvdb([vdbQuantize(LOD8, "fpn"), vdbQuantize(FULL, "fp8")], { codec: "zip", segments: "per-grid" }));
+    const pool = stubPool();
+    const events: VDBCoarseFirstEvent[] = [];
+    await vdbStreamCoarseFirst(pool, chunked(file, 211).stream, { onGrid: (e) => events.push({ ...e }) });
+    const add = pool.calls[0] as Extract<Call, { op: "add" }>;
+    // Only the preview's segment is in when it is added: no full size to reserve, no full type, no voxel ratio.
+    expect(add.capacity).toBe(add.image.byteLength);
+    expect(pool.calls.map((c) => c.op)).toEqual(["add", "replace"]);
+    expect(pool.calls[1]!.image.byteLength).toBeGreaterThan(add.capacity!);
+    expect(events.map((e) => [e.action, e.final, e.voxelRatio, e.types])).toEqual([
+      ["add", false, 1, ["fpn"]],
+      ["replace", true, 1, ["fp8", "fpn"]],
+    ]);
+  });
+
   it("selects a family by name, skips other grids, ignores a coarser grid after a finer one, and stops reading at the full grid", async () => {
     const file = new Uint8Array(writeNvdb([OTHER, LOD16, FULL, LOD8, OTHER], { codec: "none" }));
     const pool = stubPool();
