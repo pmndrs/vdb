@@ -298,6 +298,62 @@ export function vdbFrameMlpInputs(sample: (level: number, world: Vec3) => Vec2, 
   return input;
 }
 
+// --- K7.4a: spectral media (the network once per channel) ------------------------------------------------------------
+
+/**
+ * K7.4a: the spectral `gridMips` kernel at texel `p` (as {@link vdbFrameMlpMipTexel}): the box mean of channels .xyz
+ * (extinction rgb of the extinction stack, or absorption rgb of the absorption stack).
+ */
+export function vdbFrameMlpMipTexelRgb(source: VDBFrameTexture3d, origin: readonly number[], sourceSize: readonly number[], p: Vec3): Vec3 {
+  const sum: Vec3 = [0, 0, 0];
+  for (let i = 0; i < 8; i++) {
+    const q = [p[0] * 2 + (i & 1), p[1] * 2 + ((i >> 1) & 1), p[2] * 2 + ((i >> 2) & 1)].map((v, k) => Math.min(v, sourceSize[k]! - 1) + origin[k]!);
+    const at = (q[0]! + (q[1]! + q[2]! * source.size[1]) * source.size[0]) * source.channels;
+    for (let c = 0; c < 3; c++) sum[c] = sum[c]! + source.data[at + c]!;
+  }
+  return [sum[0] / 8, sum[1] / 8, sum[2] / 8];
+}
+
+/** K7.4a: {@link vdbFrameMlpSampleLevel} of channels .xyz (a spectral stack and its mips); 0 outside. */
+export function vdbFrameMlpSampleLevelRgb(layout: VDBFrameGridLayout, grid: VDBFrameTexture3d, gridOrigin: readonly number[], mips: readonly VDBFrameTexture3d[], level: number, world: Vec3): Vec3 {
+  const cascade = layout.count - 1;
+  const uvw = vdbFrameGridUvw(layout, cascade, world);
+  if (uvw.some((v) => v < 0 || v > 1)) return [0, 0, 0];
+  if (level === 0) {
+    const r = layout.resolution;
+    const s = vdbFrameTrilinear(grid, uvw.map((v, k) => gridOrigin[k]! + Math.min(Math.max(v * r, 0.5), r - 0.5)));
+    return [s[0]!, s[1]!, s[2]!];
+  }
+  const t = mips[Math.min(level - 1, mips.length - 1)]!;
+  const s = vdbFrameTrilinear(t, uvw.map((v, k) => Math.min(Math.max(v * t.size[k]!, 0.5), t.size[k]! - 0.5)));
+  return [s[0]!, s[1]!, s[2]!];
+}
+
+/**
+ * K7.4a: the network's scattered light of each channel of a spectral medium (the spectral transmittance kernel's
+ * `vdbFrameMlpLight3`): one forward pass per channel c on that channel's inputs ({@link vdbFrameMlpInputs} with
+ * extinction c, absorption c and the direct optical depth c). `extinction` / `absorption` sample a feature level of the
+ * extinction and absorption stacks (rgb). On a grey medium the three channels are the grey network's value.
+ */
+export function vdbFrameSpectralMlpLight(
+  mlp: VDBFrameMlp,
+  extinction: (level: number, world: Vec3) => Vec3,
+  absorption: (level: number, world: Vec3) => Vec3,
+  h: number,
+  world: Vec3,
+  direction: Vec3,
+  opticalDepth: Vec3,
+  shift = 0,
+  extra: readonly number[] = [],
+): Vec3 {
+  const out: Vec3 = [0, 0, 0];
+  for (let c = 0; c < 3; c++) {
+    const sample = (level: number, p: Vec3): Vec2 => [extinction(level, p)[c]!, absorption(level, p)[c]!];
+    out[c] = vdbFrameMlpForward(mlp, vdbFrameMlpInputs(sample, mlp.levels, h, world, direction, opticalDepth[c]!, shift, extra));
+  }
+  return out;
+}
+
 // --- K6.Na: the packed layout (pmndrs/denoiser `denoiser-wgsl` conv.ts `packWeights` / `packBias`, one tap) -------------
 // Portions derived from pmndrs/denoiser (MIT, Copyright (c) 2024 Dennis Smolek), commit 3ad5e98:
 //   packages/denoiser-wgsl/src/conv.ts `packWeights` (mat4x4 per (output group, input chunk, tap), column j = input

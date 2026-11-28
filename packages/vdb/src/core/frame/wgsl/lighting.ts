@@ -12,8 +12,9 @@
 // slot, the environment grid, or the 'outward' SH irradiance. K6.3: octaves and 'two-sided' (FrameTransmittanceMaterial
 // L180–214, FrameDensityMaterial L272–294, FrameLightingMaterial L310–325); the grid mips and the network of 'neural'
 // (FrameGridMipMaterial L10–66, frameNeuralChunks.js L14–129) run as a generic MLP evaluator (shapes as uniforms,
-// weights in a storage buffer); K7.3's 'multi-scale' lookup (mjurczyk 4e2d46f). Spectral waits for K6.4. CPU twins:
-// tools/frame (grid.ts, stack.ts, mlp.ts, multi-scale.ts). Divergences: DIVERGES.md.
+// weights in a storage buffer); K7.3's 'multi-scale' lookup (mjurczyk 4e2d46f). K6.4 spectral variants; K7.4a: the
+// network per channel in spectral media (his ran it as diffusion there). CPU twins: tools/frame (grid.ts, stack.ts, mlp.ts,
+// multi-scale.ts, spectral-stack.ts). Divergences: DIVERGES.md.
 // Portions derived from pmndrs/denoiser (MIT, Copyright (c) 2024 Dennis Smolek), commit 3ad5e98:
 //   packages/denoiser-wgsl/src/conv.ts (the mat4x4-per-chunk weight layout and the mat4x4 * vec4 layer math) in the
 //   K6.Na packed MLP evaluator (MLP_PACKED_*), the one-tap case, plain ReLU, one storage buffer (DIVERGES K6.Na rows).
@@ -36,6 +37,7 @@ import { vdbFrameSliceWgsl, vdbFrameSourceFunctionsWgsl } from "./gather.js";
 import { vdbFrameMultiScaleWgsl } from "../../compute/multi-scale.js";
 import { vdbFrameOccluderWgsl } from "./occluders.js";
 import { VDB_FRAME_AMBIENT_MAX_PAIRS } from "../../../tools/frame/ambient.js";
+import { VDB_FRAME_MLP_MAX_LEVELS } from "../../../tools/frame/mlp.js";
 import { VDB_FRAME_DIPOLE_ORIGIN } from "../uniforms.js";
 
 /** Group-1 bindings of the shadow grid density kernel (K6.4 spectral: the absorption stack beside the extinction one). */
@@ -191,8 +193,11 @@ export type VDBFrameScatteringKernel = "none" | "mlp" | "mlp-packed" | "multi-sc
 /** K6.Na: whether a scattered-light kernel runs the MLP (either evaluator: `'mlp'` generic, `'mlp-packed'`). */
 export const vdbFrameScatteringIsMlp = (kind: VDBFrameScatteringKernel): kind is "mlp" | "mlp-packed" => kind === "mlp" || kind === "mlp-packed";
 
-/** K6.3: group-2 bindings of the transmittance kernel's `'mlp'` and `'multi-scale'` variants. */
-export const TRANSMITTANCE_MLP_BINDINGS = { weights: 0, shape: 1, mips: 2 } as const;
+/**
+ * K6.3: group-2 bindings of the transmittance kernel's `'mlp'` and `'multi-scale'` variants. K7.4a spectral `'mlp'`:
+ * `mips` holds the extinction rgb, `absorptionMips` the absorption rgb box mips.
+ */
+export const TRANSMITTANCE_MLP_BINDINGS = { weights: 0, shape: 1, mips: 2, absorptionMips: 3 } as const;
 export const TRANSMITTANCE_MULTI_SCALE_BINDINGS = { params: 0, mips: 1 } as const;
 
 /** Most MLP layers and the widest layer the generic evaluator takes (K6.3, design §3.6). */
@@ -309,6 +314,97 @@ fn vdbFrameMlpLight(world: vec3f, direction: vec3f, opticalDepth: f32, local: ar
 const MLP_WGSL = `${MLP_STRUCT_WGSL}${MLP_WEIGHTS_WGSL}${MLP_BINDINGS_WGSL}${MLP_FORWARD_WGSL}${MLP_FEATURES_WGSL}`;
 
 /**
+ * K7.4a: spectral 'mlp' / 'neural': the same network once per channel. The feature levels of channel c read channel c
+ * of the extinction stack (level 0) or its rgb box mips (`vdbFrameNeuralMips`), the albedo input channel c of the
+ * absorption stack or its mips (`vdbFrameNeuralAbsorptionMips`), and the direct optical depth is channel c's. Each
+ * texture fetch serves the three channels; a grey medium gives the grey network's value in every channel.
+ */
+const MLP_SPECTRAL_BINDINGS_WGSL = `@group(2) @binding(${TRANSMITTANCE_MLP_BINDINGS.shape}) var<uniform> vdbFrameMlp: VdbFrameMlp;
+@group(2) @binding(${TRANSMITTANCE_MLP_BINDINGS.mips}) var vdbFrameNeuralMips: texture_3d<f32>;
+@group(2) @binding(${TRANSMITTANCE_MLP_BINDINGS.absorptionMips}) var vdbFrameNeuralAbsorptionMips: texture_3d<f32>;
+
+`;
+const MLP_SPECTRAL_LEVELS = VDB_FRAME_MLP_MAX_LEVELS;
+const MLP_SPECTRAL_FEATURES_WGSL = `// sampleLevel of each channel: extinction rgb (absorption: false) or absorption rgb of feature level k, 0 outside the
+// last cascade
+fn vdbFrameNeuralSample3(level: u32, world: vec3f, absorption: bool) -> vec3f {
+  let cascade = u32(vdbFrame.gridLayout.x) - 1u;
+  let uvw = vdbFrameGridUvw(cascade, world);
+  if (any(uvw < vec3f(0.0)) || any(uvw > vec3f(1.0))) {
+    return vec3f(0.0);
+  }
+  if (level == 0u) {
+    let origin = vdbFrame.shadowOrigin[cascade].xyz;
+    if (absorption) {
+      return vdbFrameStackSample(vdbFrameAbsorptionGrid, origin, uvw).xyz;
+    }
+    return vdbFrameStackSample(vdbFrameShadowGrid, origin, uvw).xyz;
+  }
+  let mip = min(level - 1u, textureNumLevels(vdbFrameNeuralMips) - 1u);
+  let dims = vec3f(textureDimensions(vdbFrameNeuralMips, mip));
+  let p = clamp(uvw * dims, vec3f(0.5), dims - vec3f(0.5));
+  if (absorption) {
+    return textureSampleLevel(vdbFrameNeuralAbsorptionMips, vdbFrameLinear, p / dims, f32(mip)).xyz;
+  }
+  return textureSampleLevel(vdbFrameNeuralMips, vdbFrameLinear, p / dims, f32(mip)).xyz;
+}
+
+// K6.Nb: the mip level of feature level k: max(k + shift, 0) ('grid' reaches: shift 0)
+fn vdbFrameNeuralLevel(k: u32) -> u32 {
+  return u32(max(i32(k) + i32(vdbFrameMlp.reach.y), 0));
+}
+
+// The light-free inputs of each channel: the voxel's levels [0, L), then (at L_max) the albedo input
+fn vdbFrameMlpLocal3(world: vec3f) -> array<vec3f, ${MLP_SPECTRAL_LEVELS + 1}> {
+  var input: array<vec3f, ${MLP_SPECTRAL_LEVELS + 1}>;
+  let levels = min(vdbFrameMlp.info.y, ${MLP_SPECTRAL_LEVELS}u);
+  let h = vdbFrameMlp.reach.x;
+  for (var k = 0u; k < levels; k++) {
+    let e = vdbFrameNeuralSample3(vdbFrameNeuralLevel(k), world, false);
+    input[k] = log(e * (h * f32(1u << k)) + vec3f(1.0));
+    if (k == 1u) {
+      let a = vdbFrameNeuralSample3(vdbFrameNeuralLevel(k), world, true);
+      input[${MLP_SPECTRAL_LEVELS}] = select(vec3f(0.0), sqrt(clamp(a / max(e, vec3f(1e-20)), vec3f(0.0), vec3f(1.0))), e > vec3f(0.0));
+    }
+  }
+  return input;
+}
+
+// neuralLight of each channel: the network's scattered light (total - direct) of a slot for the unit direction to the
+// light, one forward pass per channel on that channel's inputs
+fn vdbFrameMlpLight3(world: vec3f, direction: vec3f, opticalDepth: vec3f, local: array<vec3f, ${MLP_SPECTRAL_LEVELS + 1}>) -> vec3f {
+  let levels = min(vdbFrameMlp.info.y, ${MLP_SPECTRAL_LEVELS}u);
+  let h = vdbFrameMlp.reach.x;
+  var toward: array<vec3f, ${MLP_SPECTRAL_LEVELS}>;
+  var away: array<vec3f, ${MLP_SPECTRAL_LEVELS}>;
+  for (var k = 0u; k < levels; k++) {
+    let reach = h * f32(1u << k);
+    let level = vdbFrameNeuralLevel(k);
+    toward[k] = log(vdbFrameNeuralSample3(level, world + direction * reach, false) * reach + vec3f(1.0));
+    away[k] = log(vdbFrameNeuralSample3(level, world - direction * reach, false) * reach + vec3f(1.0));
+  }
+  let depth = log(opticalDepth + vec3f(1.0));
+  var light = vec3f(0.0);
+  for (var c = 0u; c < 3u; c++) {
+    var input: array<f32, ${VDB_FRAME_MLP_MAX_WIDTH}>;
+    for (var k = 0u; k < levels; k++) {
+      input[k] = local[k][c];
+      input[levels + k] = toward[k][c];
+      input[2u * levels + k] = away[k][c];
+    }
+    input[3u * levels] = depth[c];
+    input[3u * levels + 1u] = local[${MLP_SPECTRAL_LEVELS}][c];
+    // K6.Nb / K6.Nb2 extra inputs ('g', 'phase'): the green channel's, as grey
+    for (var i = 0u; i < min(u32(vdbFrameMlp.reach.z + 0.5), 4u); i++) {
+      input[3u * levels + 2u + i] = vdbFrameMlp.extra[i];
+    }
+    light[c] = vdbFrameMlpForward(input);
+  }
+  return light;
+}
+`;
+
+/**
  * K6.Na `mlpRuntime: 'packed'`: the same network in the layer layout of the pmndrs neural tooling (pmndrs/denoiser
  * `denoiser-wgsl` conv.ts: a mat4x4 per output group and input chunk, `mat4x4 * vec4` per step, vec4 activations; here
  * the 1 x 1 case, `tools/frame/mlp.ts` `vdbFrameMlpPack`). The weights stay the kernel's one storage buffer (D10): per
@@ -354,6 +450,8 @@ export const GRID_MIP_BINDINGS = { source: 0, out: 1 } as const;
  * K6.3 `gridMips` (his FrameGridMipMaterial, the box branch): texel x of mip k is the mean of the 2 × 2 × 2 texels 2x + i
  * of level k − 1, each clamped to that level's last texel. `vdbFrameGridMipFirstCs` reads the last shadow grid cascade
  * in the stack (level 0), `vdbFrameGridMipCs` a one-mip view of the level before. rgba16float (his RG half float in .xy).
+ * K7.4a: every channel is boxed (grey: (extinction, absorption, 0, 0); spectral: extinction rgb or absorption rgb, the
+ * same kernel on each stack).
  */
 export function vdbFrameGridMipWgsl(): string {
   const b = GRID_MIP_BINDINGS;
@@ -369,7 +467,7 @@ fn vdbFrameMipBox(gid: vec3u, origin: vec3u, size: vec3u) {
     let p = min(gid * 2u + vec3u(i & 1u, (i >> 1u) & 1u, (i >> 2u) & 1u), size - vec3u(1u));
     sum += textureLoad(vdbFrameMipSource, origin + p, 0);
   }
-  textureStore(vdbFrameMipOut, gid, vec4f(sum.xy / 8.0, 0.0, 0.0));
+  textureStore(vdbFrameMipOut, gid, sum / 8.0);
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -388,9 +486,10 @@ fn vdbFrameGridMipCs(@builtin(global_invocation_id) gid: vec3u) {
 /**
  * K6.4: the spectral grid sample and march (his FrameTransmittanceMaterial buildSpectralNodes: gridSample, march): the
  * grey march with the depths of each channel, stopping when every channel is past march depth 6. Needs the
- * `vdbFrameShadowGrid` (extinction rgb) and `vdbFrameAbsorptionGrid` (absorption rgb) stacks.
+ * `vdbFrameShadowGrid` (extinction rgb) and `vdbFrameAbsorptionGrid` (absorption rgb) stacks. K7.4a `depth`: each march
+ * also leaves its direct optical depth of each channel in `vdbFrameSpectralMarchDepth` (the spectral MLP's input).
  */
-const SPECTRAL_GRID_MARCH_WGSL = `struct VdbFrameSpectralSample {
+const spectralGridMarchWgsl = (depth: boolean) => `${depth ? "var<private> vdbFrameSpectralMarchDepth: vec3f;\n" : ""}struct VdbFrameSpectralSample {
   e: vec3f,
   a: vec3f,
 };
@@ -427,7 +526,7 @@ fn vdbFrameSpectralGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, 
     traveled += stepLength;
   }
   let t = vdbFrameSpectralShadowTransmittance(d, ms, octaves);
-  return VdbFrameSpectralMarch(t.x, t.y, d.z, d.y);
+${depth ? "  vdbFrameSpectralMarchDepth = d.x;\n" : ""}  return VdbFrameSpectralMarch(t.x, t.y, d.z, d.y);
 }
 `;
 
@@ -436,15 +535,21 @@ fn vdbFrameSpectralGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, 
  * cascades × the slot groups in use (`VdbFrameUniforms.spectral.y`). Group 0 holds (sky up, sky down) and slot 0, group g
  * slots 2g − 1 and 2g; a slot entry is (total, direct) of each channel, packed into 3 targets per group and cascade at
  * `transmittanceOrigin[3 (g C + c) + k]`. 'two-sided' and the K6.5b occluder maps as the grey kernel, per channel.
+ * K7.4a `scattering` `'mlp'` / `'mlp-packed'`: a slot entry's total of each channel is direct + the network's scattered
+ * light of that channel (`vdbFrameMlpLight3`), after 'two-sided' and before the occluder visibility (the grey order).
  */
-function vdbFrameSpectralTransmittanceWgsl(): string {
+function vdbFrameSpectralTransmittanceWgsl(scattering: VDBFrameScatteringKernel = "none"): string {
   const b = TRANSMITTANCE_BINDINGS;
+  const mlp = vdbFrameScatteringIsMlp(scattering);
+  const extra = !mlp
+    ? ""
+    : `${MLP_STRUCT_WGSL}${scattering === "mlp-packed" ? MLP_PACKED_WEIGHTS_WGSL : MLP_WEIGHTS_WGSL}${MLP_SPECTRAL_BINDINGS_WGSL}${scattering === "mlp-packed" ? MLP_PACKED_FORWARD_WGSL : MLP_FORWARD_WGSL}${MLP_SPECTRAL_FEATURES_WGSL}`;
   return `${frameChunksWgsl(["constants", "noise", "shadow", "spectral", "grid"])}
 @group(1) @binding(${b.grid}) var vdbFrameShadowGrid: texture_3d<f32>;
 @group(1) @binding(${b.absorption}) var vdbFrameAbsorptionGrid: texture_3d<f32>;
 @group(1) @binding(${b.transmittance}) var vdbFrameTransmittanceOut: texture_storage_3d<rgba16float, write>;
-${vdbFrameOccluderWgsl()}
-${SPECTRAL_GRID_MARCH_WGSL}
+${extra}${vdbFrameOccluderWgsl()}
+${spectralGridMarchWgsl(mlp)}
 // The unit direction to light slot i and its march length (w < 0: no slot); slot = scene slots: the environment light
 fn vdbFrameSlotDirection(i: u32, world: vec3f) -> vec4f {
   let slots = u32(vdbFrame.gridLayout.w);
@@ -503,15 +608,15 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
     // marches 0, 1: the entries toward the light (or sky up); 2, 3: away from it (sky down; 'two-sided' backs)
     var directions = array<vec4f, 4>(a, bDir, vec4f(-a.xyz, select(-1.0, 1e20, a.w >= 0.0 && (isSky || twoSided))), vec4f(-bDir.xyz, select(-1.0, 1e20, bDir.w >= 0.0 && twoSided)));
     var results: array<VdbFrameSpectralMarch, 4>;
-    for (var m = 0u; m < 4u; m++) {
+${mlp ? "    // K7.4a: the entries' direct optical depths of each channel (the network's input)\n    var opticalDepths: array<vec3f, 2>;\n" : ""}    for (var m = 0u; m < 4u; m++) {
       results[m] = vdbFrameSpectralUnmarched();
       let d = directions[m];
       if (d.w < 0.0) {
         continue;
       }
       results[m] = vdbFrameSpectralGridMarch(world, d.xyz, d.w, jitter);
-    }
-    // the slot entries: two-sided totals, then (scene slots) the host occluder visibility of the scattered part
+${mlp ? "      if (m < 2u) {\n        opticalDepths[m] = vdbFrameSpectralMarchDepth;\n      }\n" : ""}    }
+${mlp ? "    let local = vdbFrameMlpLocal3(world);\n" : ""}    // the slot entries: two-sided totals, then (scene slots) the host occluder visibility of the scattered part
     for (var e = 0u; e < 2u; e++) {
       if ((e == 0u && isSky) || directions[e].w < 0.0) {
         continue;
@@ -520,7 +625,7 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
       if (twoSided) {
         results[e].y = vdbFrameTwoSidedDiffusion3(results[e].x, results[e].z, results[e].w, results[e + 2u].z);
       }
-      if (slot < u32(vdbFrame.gridLayout.w) && vdbFrame.octaves.x <= 0.0) {
+${mlp ? "      // K7.4a 'mlp' (his 'neural'), per channel: total = direct + the network's scattered light of the channel\n      results[e].y = results[e].x + vdbFrameMlpLight3(world, directions[e].xyz, opticalDepths[e], local);\n" : ""}      if (slot < u32(vdbFrame.gridLayout.w) && vdbFrame.octaves.x <= 0.0) {
         let visibility = vdbFrameOccluderVisibility(world, slot);
         if (visibility < 1.0) {
           results[e].y = results[e].x + (results[e].y - results[e].x) * visibility;
@@ -605,7 +710,8 @@ fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
 
 /** The transmittance kernel (after `vdbFrameUniformsWgsl()`; source-free). K6.3: `scattering` picks the slot term. */
 export function vdbFrameTransmittanceWgsl(o: { scattering?: VDBFrameScatteringKernel; spectral?: boolean } = {}): string {
-  if (o.spectral) return vdbFrameSpectralTransmittanceWgsl();
+  // K7.4a: spectral runs the network per channel; 'multi-scale' stays 1D diffusion there (K7.3's lookup is grey, V133)
+  if (o.spectral) return vdbFrameSpectralTransmittanceWgsl(vdbFrameScatteringIsMlp(o.scattering ?? "none") ? o.scattering : "none");
   const b = TRANSMITTANCE_BINDINGS;
   const scattering = o.scattering ?? "none";
   const msb = TRANSMITTANCE_MULTI_SCALE_BINDINGS;

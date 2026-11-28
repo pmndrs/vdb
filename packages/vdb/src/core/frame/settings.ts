@@ -114,7 +114,9 @@ export interface VDBFrameSettings {
   /**
    * Spectral media (his `spectral`, default false): per-channel extinction (each volume's `extinctionScale` ×
    * (λ / 550)^−`angstromExponent`), per-channel albedo and multiple scattering. 'frame' lighting draws one
-   * transmittance pass per slot group; the froxels get a second texture. `'neural'` / `'mlp'` run as 1D diffusion.
+   * transmittance pass per slot group; the froxels get a second texture. K7.4a: `'neural'` / `'mlp'` run the network
+   * once per channel (his `isNeural` ran them as 1D diffusion; a grey medium renders as with spectral off);
+   * `'multi-scale'` runs as 1D diffusion.
    */
   spectral: boolean;
   /**

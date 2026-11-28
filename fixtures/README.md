@@ -14,6 +14,7 @@ pnpm fixtures:embergen     # EmberGen free packs     → fixtures/embergen/
 pnpm fixtures:vdb-samples  # classic openvdb.org samples → fixtures/vdb-samples/
 pnpm fixtures:cie          # (not in `pnpm fixtures`) CIE 1931 2° CMF table, test-only → fixtures/cie/
 pnpm fixtures:flip         # (not in `pnpm fixtures`) NVIDIA FLIP's LDR test images, test-only → fixtures/flip/
+pnpm fixtures:parity-samples # (not in `pnpm fixtures`) explosion + waterfall_points (232 MB), native parity → fixtures/vdb-samples/
 ```
 
 | Corpus | Source | License | Role |
@@ -25,6 +26,7 @@ pnpm fixtures:flip         # (not in `pnpm fixtures`) NVIDIA FLIP's LDR test ima
 | CIE 1931 2° colour matching functions (`CIE_xyz_1931_2deg.csv`, MD5 `17cca777db64b17170f06f67ce9d3ab7`) | [files.cie.co.at](https://files.cie.co.at/Publications-datasets/CIE_xyz_1931_2deg.csv) | CC BY-SA 4.0 (CIE, DOI 10.25039/CIE.DS.xvudnb9b) | Test-only (D33): measures the package's analytic CMF fit (`packages/vdb/test/tools/cmf.test.ts`) and lets the K3 harness render the explosion parity scenes with his exact colours; never shipped. Absent: those tests skip and those scenes report INFO; `WEBVDB_REQUIRE_FIXTURES` does not require it |
 | NVIDIA FLIP LDR test images (`reference.png`, `test.png`, `correct_ldrflip_cpp.png`, SHA-256 checked) | [NVlabs/flip @ d3ab02a](https://github.com/NVlabs/flip) | BSD 3-Clause, © NVIDIA (THIRD_PARTY.md) | Test-only (K6.R2): validates the LDR-FLIP port `scripts/k6/flip.mjs` against their published test (`packages/vdb/test/scripts/k6-flip.test.mjs`). Absent: that case skips |
 | Classic openvdb.org sample models (`sphere`, `cube`, `smoke`, `utahteapot`) | Pinned commit of [mjurczyk/openvdb](https://github.com/mjurczyk/openvdb) | Assets: CC BY-SA 4.0; hosting repo: MIT | Phase 5 parser/parity corpus; exact sizes and SHA-256 values are enforced |
+| openvdb.org `explosion.vdb` (72 MB) and `waterfall_points.vdb` (149 MB) | [openvdb.org/download](https://www.openvdb.org/download/) links, pinned to openvdb-website commit `a55facf` (`scripts/lib/vdb-samples.mjs`) | CC BY-SA 4.0 | Test-only (K7.14b): the native-parity `vec3` / `points` sections and `native-probes.test.ts`; sizes and SHA-256 enforced. Never shipped (the examples site excludes `waterfall_points.vdb`); not in `pnpm fixtures` |
 
 Stanford `bunny.vdb`/`bunny_cloud.vdb` derivatives have separate
 non-commercial/product-sale restrictions. They are deliberately excluded from

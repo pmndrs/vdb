@@ -119,6 +119,12 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
      * carries `dipole`, its 3 dipole targets (b of each channel, xyz; 0 where no extinction is near). Default none.
      */
     ambientDipole?: readonly number[] | null;
+    /**
+     * K7.4a 'mlp' / 'neural': a slot's total of each channel from its direct transmittance, the voxel's world position,
+     * the unit direction to the light, the direct optical depth of each channel and the march length (e.g. direct +
+     * `vdbFrameSpectralMlpLight(...)`), after 'two-sided' and before the occluder visibility (the grey twin's order).
+     */
+    slotTotal?: ((direct: Vec3, world: Vec3, direction: Vec3, opticalDepth: Vec3, maxDistance: number) => Vec3) | null;
   } = {},
 ): VDBFrameSpectralTransmittanceTargets3d {
   const ones: VDBFrameSpectralTransmittanceTargets3d = [
@@ -143,18 +149,22 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
   }
   if (!(near > 0)) return ones;
   const noise = vdbFrameNoise(jitter, vdbFrameGridFragCoord(grid.resolution, grid.columns, cascade, cell));
-  const march = (dir: Vec3, maxDistance: number) => vdbFrameSpectralGridMarch(sampleAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves);
+  const march = (dir: Vec3, maxDistance: number, out?: { opticalDepth: Vec3 }) => vdbFrameSpectralGridMarch(sampleAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves, out);
   const slot = (i: number): VDBFrameSpectralMarch => {
     if (i >= Math.min(lights.length, 6)) return unmarched();
     const l = lights[i]!;
     const isDirection = l[3] < 1.5;
     const toLight: Vec3 = [l[0] - world[0], l[1] - world[1], l[2] - world[2]];
     const dir = isDirection ? normalize3([l[0], l[1], l[2]]) : normalize3(toLight);
-    const front = march(dir, isDirection ? 1e20 : Math.hypot(...toLight));
+    const maxDistance = isDirection ? 1e20 : Math.hypot(...toLight);
+    const optical = { opticalDepth: [0, 0, 0] as Vec3 };
+    const front = march(dir, maxDistance, optical);
     if (o.twoSided) {
       const back = march([-dir[0], -dir[1], -dir[2]], 1e20);
       front.y = map3((c) => vdbFrameTwoSidedDiffusion(front.x[c]!, front.z[c]!, front.w[c]!, back.z[c]!));
     }
+    // K7.4a 'mlp' / 'neural': the network's total of each channel from the direct transmittance
+    if (o.slotTotal) front.y = o.slotTotal(front.x, world, dir, optical.opticalDepth, maxDistance);
     // K6.5b: the scene slot's scattered part × the voxel's occluder visibility (octaves: the gather occludes)
     if (o.visibility && i < (o.sceneSlots ?? lights.length) && !(octaves[0] > 0)) {
       const v = o.visibility(i, world);

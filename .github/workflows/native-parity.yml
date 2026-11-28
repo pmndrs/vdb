@@ -4,7 +4,11 @@ name: Native parity
 # `pnpm parity:native` (scripts/run-native-parity.mjs) on the fetched openvdb.org samples: samples,
 # generators, half, coarse-first, blosc (the K7.C1 frame oracle and whole-file checks), stats and the
 # native test suites (native-order.test.ts reads the fixtures/parity files the samples section writes).
-# bunny / points / vec3 skip: their samples are never fetched (ATTRIBUTION.md, 149 MB).
+# K7.14b: points / vec3 (and native-probes.test.ts's explosion and waterfall cases) run on the openvdb.org
+# explosion.vdb and waterfall_points.vdb (scripts/fetch-parity-samples.mjs: pinned, SHA-256 checked, 232 MB),
+# cached on their own key and only here: they are test inputs, never part of the shared fixtures cache, CI's
+# other jobs or the Pages build (waterfall_points.vdb is excluded from the examples site). bunny stays local
+# (Stanford terms, ATTRIBUTION.md).
 #
 # Native tools: by default the v14 build of scripts/native/build-native-v14.sh, cached across runs (a
 # miss builds oneTBB and OpenVDB, ~30-60 min on a hosted runner; the cache is saved right after the
@@ -56,10 +60,11 @@ jobs:
       - name: Build packages
         run: pnpm build
 
-      # Same key as ci.yml, so a weekly run usually restores what the push builds cached.
-      - name: Cache fixtures
+      # Same key and paths as ci.yml, so a weekly run usually restores what the push builds cached. Restore and
+      # save are split so the save (on a miss) runs before the parity samples land in fixtures/vdb-samples.
+      - name: Restore fixtures
         id: fixtures-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             fixtures/primitives/*.nvdb
@@ -72,6 +77,39 @@ jobs:
         run: |
           pnpm fixtures:bake
           pnpm fixtures:vdb-samples
+
+      - name: Save fixtures
+        if: steps.fixtures-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            fixtures/primitives/*.nvdb
+            fixtures/vdb-samples
+            fixtures/downloads/openvdb-sparse
+          key: ${{ steps.fixtures-cache.outputs.cache-primary-key }}
+
+      # K7.14b: explosion.vdb (vec3) and waterfall_points.vdb (points), from openvdb.org's pinned download links.
+      - name: Restore native-parity samples
+        id: parity-samples-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            fixtures/vdb-samples/explosion.vdb
+            fixtures/vdb-samples/waterfall_points.vdb
+          key: native-parity-samples-${{ hashFiles('scripts/lib/vdb-samples.mjs', 'scripts/fetch-parity-samples.mjs') }}
+
+      - name: Fetch native-parity samples
+        if: steps.parity-samples-cache.outputs.cache-hit != 'true'
+        run: pnpm fixtures:parity-samples
+
+      - name: Save native-parity samples
+        if: steps.parity-samples-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            fixtures/vdb-samples/explosion.vdb
+            fixtures/vdb-samples/waterfall_points.vdb
+          key: ${{ steps.parity-samples-cache.outputs.cache-primary-key }}
 
       # The build script rebuilds our programs (seconds) whenever their sources are newer than the cached
       # binaries, so only the OpenVDB / oneTBB versions in the script key the cache.

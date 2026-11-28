@@ -16,7 +16,9 @@
  *   `'clamp'`, `multiScaleLevels`; K6.3a `multiScaleSigma: 'paper'` adds one level and the lookup's `levelOffset`),
  *   recorded in its own compute pass after the grid, and the `VdbFrameMultiScale` uniform.
  *
- * Grey 'frame' lighting only; elsewhere these modes run as 1D diffusion (his `isNeural`), as the TSL path.
+ * 'frame' lighting only; elsewhere these modes run as 1D diffusion (his `isNeural`). K7.4a: spectral 'frame' lighting runs
+ * `'mlp'` per channel (a second mip chain of the absorption stack beside the extinction one); spectral `'multi-scale'`
+ * stays 1D diffusion (K7.3's lookup is grey).
  */
 
 import { vdbCreateMultiScaleMips, vdbFrameMultiScaleParams, VDB_FRAME_MULTI_SCALE_PARAMS_BYTES, type VDBMultiScaleMips } from "../compute/multi-scale.js";
@@ -85,6 +87,8 @@ export class VDBFrameScattering {
   #weights: GPUBuffer | null = null;
   #shape: GPUBuffer | null = null;
   #mips: GPUTexture | null = null;
+  /** K7.4a spectral: the absorption rgb box mips (null when grey). */
+  #absorptionMips: GPUTexture | null = null;
   #mipsResolution = 0;
   /** The grid version the feature mips hold (−1: none). */
   #mipsDrawn = -1;
@@ -106,13 +110,13 @@ export class VDBFrameScattering {
   }
 
   /**
-   * The kernel family of this update ('frame' lighting, grey): `'neural'` / `'mlp'` with a valid network → `'mlp'`,
-   * `'multi-scale'` → `'multi-scale'`, else `'none'` (a bad or missing network warns once and runs as 1D diffusion).
+   * The kernel family of this update ('frame' lighting): `'neural'` / `'mlp'` with a valid network → `'mlp'`,
+   * `'multi-scale'` → `'multi-scale'` (grey; spectral: `'none'`), else `'none'` (a bad or missing network warns once and
+   * runs as 1D diffusion). K7.4a: spectral runs the network per channel.
    */
   kind(settings: VDBFrameSettings, mlp: VDBFrameMlp | null): VDBFrameScatteringKernel {
     const mode = settings.multipleScattering;
-    if (settings.spectral) return "none";
-    if (mode === "multi-scale") return "multi-scale";
+    if (mode === "multi-scale") return settings.spectral ? "none" : "multi-scale";
     if (mode !== "neural" && mode !== "mlp") return "none";
     // K6.Na: `mlpRuntime: 'packed'` runs the same network on the packed evaluator (its own weight layout)
     const packed = (settings as VDBFrameInternalSettings).mlpRuntime === "packed";
@@ -137,6 +141,7 @@ export class VDBFrameScattering {
    */
   plan(kind: VDBFrameScatteringKernel, settings: VDBFrameSettings, grid: VDBFrameScatteringGrid, multipleScattering: number, phase: VDBFrameMlpPhase = DEFAULT_PHASE): VDBFrameScatteringPlan {
     if (vdbFrameScatteringIsMlp(kind)) {
+      const spectral = !!settings.spectral;
       const mlp = this.#mlp!;
       if (!this.#weights) {
         // K6.Na: 'mlp-packed' uploads the packed layout (and vec4 offsets in the shape); 'mlp' the flat weights
@@ -155,21 +160,26 @@ export class VDBFrameScattering {
         this.#reach = reach;
         this.#reachExtra = extra;
       }
-      if (!this.#mips || this.#mipsResolution !== grid.resolution) {
+      if (!this.#mips || this.#mipsResolution !== grid.resolution || spectral !== !!this.#absorptionMips) {
         this.#retire.retire(this.#mips);
+        this.#retire.retire(this.#absorptionMips);
         const sizes = vdbFrameMlpMipSizes(grid.resolution);
-        this.#mips = this.#device.createTexture({
-          label: `${this.#label} mlp feature mips`,
-          size: [sizes[0]!, sizes[0]!, sizes[0]!],
-          dimension: "3d",
-          format: "rgba16float",
-          mipLevelCount: sizes.length,
-          usage: TEXTURE_USAGE.STORAGE_BINDING | TEXTURE_USAGE.TEXTURE_BINDING | TEXTURE_USAGE.COPY_SRC,
-        });
+        const mips = (label: string) =>
+          this.#device.createTexture({
+            label: `${this.#label} ${label}`,
+            size: [sizes[0]!, sizes[0]!, sizes[0]!],
+            dimension: "3d",
+            format: "rgba16float",
+            mipLevelCount: sizes.length,
+            usage: TEXTURE_USAGE.STORAGE_BINDING | TEXTURE_USAGE.TEXTURE_BINDING | TEXTURE_USAGE.COPY_SRC,
+          });
+        this.#mips = mips("mlp feature mips");
+        // K7.4a spectral: the absorption rgb chain (the extinction chain holds the extinction rgb)
+        this.#absorptionMips = spectral ? mips("mlp absorption feature mips") : null;
         this.#mipsResolution = grid.resolution;
         this.#mipsDrawn = -1;
       }
-      return { kind, signature: [kind, this.#mlpVersion, this.#mips, reach.unit, reach.shift, ...extra] };
+      return { kind, signature: [kind, this.#mlpVersion, this.#mips, this.#absorptionMips, reach.unit, reach.shift, ...extra] };
     }
     if (kind === "multi-scale") {
       const levels = Math.min(8, Math.max(2, Math.round(settings.multiScaleLevels)));
@@ -214,9 +224,17 @@ export class VDBFrameScattering {
     return false;
   }
 
-  /** `'mlp'`: records the feature mip chain (one dispatch per mip) into `pass` from the shadow grid `stack`. */
-  recordMips(pass: GPUComputePassEncoder, group0: GPUBindGroup, stack: GPUTexture, gridVersion: number): void {
-    const mips = this.#mips!;
+  /**
+   * `'mlp'`: records the feature mip chain (one dispatch per mip) into `pass` from the shadow grid `stack`; K7.4a
+   * spectral: also the absorption chain from the `absorption` stack.
+   */
+  recordMips(pass: GPUComputePassEncoder, group0: GPUBindGroup, stack: GPUTexture, gridVersion: number, absorption: GPUTexture | null = null): void {
+    this.#recordChain(pass, group0, stack, this.#mips!, "feature");
+    if (this.#absorptionMips && absorption) this.#recordChain(pass, group0, absorption, this.#absorptionMips, "absorption");
+    this.#mipsDrawn = gridVersion;
+  }
+
+  #recordChain(pass: GPUComputePassEncoder, group0: GPUBindGroup, stack: GPUTexture, mips: GPUTexture, name: string): void {
     const b = GRID_MIP_BINDINGS;
     for (let level = 0; level < mips.mipLevelCount; level++) {
       const built = computePipeline(this.#device, vdbFrameGridMipSpec({ first: level === 0 }));
@@ -227,7 +245,7 @@ export class VDBFrameScattering {
       pass.setBindGroup(
         1,
         this.#device.createBindGroup({
-          label: `${this.#label} grid mip ${level + 1} group 1`,
+          label: `${this.#label} grid ${name} mip ${level + 1} group 1`,
           layout: built.layouts[1]!,
           entries: [
             { binding: b.source, resource: source },
@@ -238,7 +256,6 @@ export class VDBFrameScattering {
       const side = Math.max(1, mips.width >> level);
       pass.dispatchWorkgroups(Math.ceil(side / 4), Math.ceil(side / 4), Math.ceil(side / 4));
     }
-    this.#mipsDrawn = gridVersion;
   }
 
   /** `'multi-scale'`: records K7.3's mip build (its own compute pass) into `encoder` from the last cascade. */
@@ -259,6 +276,8 @@ export class VDBFrameScattering {
           { binding: m.weights, resource: { buffer: this.#weights! } },
           { binding: m.shape, resource: { buffer: this.#shape! } },
           { binding: m.mips, resource: this.#mips!.createView({ dimension: "3d" }) },
+          // K7.4a spectral: the absorption rgb chain
+          ...(this.#absorptionMips ? [{ binding: m.absorptionMips, resource: this.#absorptionMips.createView({ dimension: "3d" }) }] : []),
         ],
       });
     }
@@ -277,20 +296,22 @@ export class VDBFrameScattering {
   }
 
   /** @internal (harness probes) the feature mips texture and the multi-scale chain. */
-  get debug(): { mips: GPUTexture | null; multiScale: VDBMultiScaleMips | null; mlp: VDBFrameMlp | null; reach: VDBFrameMlpReach | null } {
-    return { mips: this.#mips, multiScale: this.#ms, mlp: this.#mlpValid ? this.#mlp : null, reach: this.#reach };
+  get debug(): { mips: GPUTexture | null; absorptionMips: GPUTexture | null; multiScale: VDBMultiScaleMips | null; mlp: VDBFrameMlp | null; reach: VDBFrameMlpReach | null } {
+    return { mips: this.#mips, absorptionMips: this.#absorptionMips, multiScale: this.#ms, mlp: this.#mlpValid ? this.#mlp : null, reach: this.#reach };
   }
 
   dispose(): void {
     this.#weights?.destroy();
     this.#shape?.destroy();
     this.#mips?.destroy();
+    this.#absorptionMips?.destroy();
     this.#ms?.destroy();
     this.#msParams?.destroy();
     this.#weights = this.#shape = this.#msParams = null;
     this.#reach = null;
     this.#reachExtra = [];
     this.#mips = null;
+    this.#absorptionMips = null;
     this.#ms = null;
   }
 }

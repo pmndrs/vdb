@@ -61,7 +61,9 @@ If the owner prefers none, replace it with a digest of the same JSON.
 samples `explosion.vdb` and `waterfall_points.vdb` (CC BY-SA 4.0): ~200 probe
 values and node stats, and 128 sampled points with per-attribute hashes and
 sums. No grid or point arrays are committed; credit: OpenVDB sample models,
-<https://www.openvdb.org/download/>.
+<https://www.openvdb.org/download/>. `pnpm fixtures:parity-samples` fetches the two
+files (pinned, SHA-256 checked) for the native-parity workflow and local runs:
+test inputs only, never shipped or packaged (K7.14b).
 
 ## Walt Disney Animation Studios cloud
 

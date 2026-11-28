@@ -198,6 +198,12 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Changed
 
+- Core (K7.4a): with `settings.spectral` on, `multipleScattering: 'neural'` (the default) and `'mlp'` run the network
+  once per colour channel in `'frame'` lighting, on that channel's extinction, albedo and optical depth (his renderer and
+  ours ran them as 1D diffusion when spectral). A grey medium now renders the same with `spectral` on or off (before,
+  spectral 'neural' was the diffusion frame: 11–57 % darker on the K7.4 report scenes). Spectral `'frame'` frames with
+  `'neural'` / `'mlp'` change; grey frames, `'volume'` lighting and spectral `'multi-scale'` (still 1D diffusion) do not.
+  The spectral 'mlp' keeps a second feature mip chain (the absorption rgb) beside the first.
 - Core (K4.22a): the dense source's `vdbSrcMaxIn` returns `1.0`, the bound of its `r8unorm` texels, instead of
   `stats.max` baked into the WGSL; a `replace` whose max moved (every page of a streamed `.wvdb` LOD) rebuilt every frame
   kernel. `source.stats.max` is unchanged. No frame kernel reads `vdbSrcMaxIn`: frames are byte-identical.
@@ -257,6 +263,9 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Fixed
 
+- Tools (K7.17): `parseVdb` reads grid names and `string` metadata as UTF-8, with a one-char-per-byte (latin1)
+  fallback for bytes that are not valid UTF-8 (his VDB-173). It decoded latin1 before, so a non-ASCII grid name such as
+  `dichte_ü` came out as `dichte_Ã¼` and `buildFromVdb` → `writeNvdb` wrote it double-encoded.
 - Tools (K3.7b): `vdbQuantize` kept no inactive tiles, so a quantized (Fp8, FpN, …) level set's interior read as the
   background and traced in the wrong place. Inactive tiles whose value differs from the fill are kept, and a level set
   keeps its root background.

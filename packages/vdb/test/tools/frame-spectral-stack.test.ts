@@ -28,6 +28,11 @@ import {
   vdbFrameShadowMarch,
   vdbFrameSpectralShadowMarch,
   vdbFrameOctavesOff,
+  vdbFrameMlpForward,
+  vdbFrameMlpFromNeural,
+  vdbFrameMlpInputs,
+  vdbFrameNeuralWeights,
+  vdbFrameSpectralMlpLight,
   type VDBFrameGridLayout,
 } from "../../src/tools/internal.js";
 
@@ -291,5 +296,72 @@ describe("K6.Q1d dipole targets of the transmittance twins", () => {
         expect(vdbFrameSpectralTransmittanceVoxel3d(spectralAt, grid, 0, cell, lights, [0, 1, 0], ms, -1, 1, { ambientDirections: directions, ambientDipole: matrix }).dipole).toBeUndefined();
       }
     }
+  });
+});
+
+// K7.4a: spectral 'mlp' / 'neural' runs the network once per channel. Twin-level gates: on a grey medium every channel is
+// the grey network's total; on a coloured medium channel c is the grey network run on channel c's medium alone.
+describe("K7.4a spectral 'mlp' slot totals (the network per channel)", () => {
+  const net = vdbFrameMlpFromNeural(vdbFrameNeuralWeights);
+  const h = 0.25;
+  // a level-independent smooth field stands in for the feature levels (the twins read the same sampler)
+  const uvwOf = (p: V3): V3 => [(p[0] + 1) / 2, (p[1] + 1) / 2, (p[2] + 1) / 2];
+  const greyField = (scale: number) => (p: V3): [number, number] => {
+    const uvw = uvwOf(p);
+    if (uvw.some((v) => v < 0 || v > 1)) return [0, 0];
+    const [e, a] = blob(uvw);
+    return [e * scale, a * scale];
+  };
+  const greyTotal = (scale: number) => (direct: number, world: V3, direction: V3, opticalDepth: number) =>
+    direct + vdbFrameMlpForward(net, vdbFrameMlpInputs((_l, p) => greyField(scale)(p), net.levels, h, world, direction, opticalDepth));
+  const spectralTotal = (scales: V3) => (direct: V3, world: V3, direction: V3, opticalDepth: V3): V3 => {
+    const e = (_l: number, p: V3): V3 => [0, 1, 2].map((c) => greyField(scales[c]!)(p)[0]) as V3;
+    const a = (_l: number, p: V3): V3 => [0, 1, 2].map((c) => greyField(scales[c]!)(p)[1]) as V3;
+    const light = vdbFrameSpectralMlpLight(net, e, a, h, world, direction, opticalDepth);
+    return [direct[0] + light[0], direct[1] + light[1], direct[2] + light[2]];
+  };
+  const spectralAt = (scales: V3) => (_c: number, uvw: V3) => {
+    const [e, a] = blob(uvw);
+    return { extinction: scales.map((s) => e * s) as V3, absorption: scales.map((s) => a * s) as V3 };
+  };
+  const slotOf = (t: ReturnType<typeof vdbFrameSpectralTransmittanceVoxel3d>[], i: number) => {
+    const groups = t.map((g) => vdbFrameUnpackSpectralGroup(g[0], g[1], g[2]));
+    return i === 0 ? groups[0]!.b : i === 1 ? groups[1]!.a : groups[1]!.b;
+  };
+
+  it("a grey medium: every channel's slot total is the grey network's (f64, 1e-12)", () => {
+    let moved = 0;
+    for (let i = 0; i < 40; i++) {
+      const cell: V3 = [Math.floor(rand() * 8), Math.floor(rand() * 8), Math.floor(rand() * 8)];
+      const grey = vdbFrameTransmittanceVoxel3d((_c, uvw) => blob(uvw), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, null, { slotTotal: greyTotal(1) });
+      const plain = vdbFrameTransmittanceVoxel3d((_c, uvw) => blob(uvw), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, null);
+      const t = [0, 1].map((g) => vdbFrameSpectralTransmittanceVoxel3d(spectralAt([1, 1, 1]), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, g, { slotTotal: spectralTotal([1, 1, 1]) }));
+      const greyTotals = [grey[0][2], grey[0][3], grey[1][0]];
+      for (let s = 0; s < 3; s++) {
+        for (let c = 0; c < 3; c++) expect(slotOf(t, s).x[c]).toBeCloseTo(greyTotals[s]!, 12);
+        if (Math.abs(greyTotals[s]! - [plain[0][2], plain[0][3], plain[1][0]][s]!) > 1e-6) moved++;
+      }
+    }
+    // the network moved the totals off diffusion (the test sees the MLP, not only the march)
+    expect(moved).toBeGreaterThan(20);
+  });
+
+  it("a coloured medium: channel c is the grey network on channel c's medium; a grey network (green features) differs", () => {
+    const scales: V3 = [1.6, 1, 0.45];
+    let differs = 0;
+    for (let i = 0; i < 30; i++) {
+      const cell: V3 = [Math.floor(rand() * 8), Math.floor(rand() * 8), Math.floor(rand() * 8)];
+      const t = [0, 1].map((g) => vdbFrameSpectralTransmittanceVoxel3d(spectralAt(scales), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, g, { slotTotal: spectralTotal(scales) }));
+      for (let c = 0; c < 3; c++) {
+        const s = scales[c]!;
+        const grey = vdbFrameTransmittanceVoxel3d((_c, uvw) => greyField(s)([uvw[0] * 2 - 1, uvw[1] * 2 - 1, uvw[2] * 2 - 1]), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, null, { slotTotal: greyTotal(s) });
+        expect(slotOf(t, 0).x[c]).toBeCloseTo(grey[0][2], 10);
+        expect(slotOf(t, 1).x[c]).toBeCloseTo(grey[0][3], 10);
+        expect(slotOf(t, 2).x[c]).toBeCloseTo(grey[1][0], 10);
+        expect(slotOf(t, 0).y[c]).toBeCloseTo(grey[2][0], 10);
+      }
+      if (Math.abs(slotOf(t, 0).x[0] - slotOf(t, 0).x[1]) > 1e-4) differs++;
+    }
+    expect(differs).toBeGreaterThan(10);
   });
 });

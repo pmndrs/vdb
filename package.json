@@ -26,6 +26,7 @@
     "fixtures:wdas": "node scripts/fetch-wdas-cloud.mjs",
     "fixtures:embergen": "node scripts/fetch-embergen-pack.mjs",
     "fixtures:vdb-samples": "node scripts/fetch-vdb-samples.mjs",
+    "fixtures:parity-samples": "node scripts/fetch-parity-samples.mjs",
     "fixtures:cie": "node scripts/fetch-cie-cmf.mjs",
     "fixtures:flip": "node scripts/fetch-flip-test-images.mjs",
     "fixtures:bake": "node scripts/bake-fixtures.mjs",
