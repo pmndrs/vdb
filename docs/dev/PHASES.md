@@ -109,7 +109,8 @@ timer-driven second bunny). Step 7: level-set silhouette IoU 0.994 / 0.996, poin
 deferred (D25); HDDA off (D30/D31). K3.2f (2026-11-29): the sparse brick cache is built and proven (f32 bit-identical, f16
 bounded) as an internal option; its default waits for the K6.T timing (K3.2f-a). 2026-11-29 (K3.9, non-timing): named WDAS presets `k3.9-his` / `k3.9-fast`, 1080p
 goldens per lighting mode (SwiftShader, macOS, `e2e/k3-9-wdas.spec.ts`) and the A/B image record
-(`docs/dev/research/k3-9-ab.json`); the ≥ 60 fps 1080p gate waits for a quiet machine (D25). K3.7c: surface-nets mesh
+(`docs/dev/research/k3-9-ab.json`); the ≥ 60 fps 1080p gate waits for a quiet machine (D25). K3.9-a (misc-1129): the
+'frame' gap to the reference is the 64³ shadow grid (30.84 dB alone) far more than froxels and steps (38.24 dB). K3.7c: surface-nets mesh
 (`vdbLevelSetMesh`).
 
 Compete on rendering (D18). Bring mjurczyk's renderer (three-openvdb, MIT) in as the basis of our three.js
@@ -181,7 +182,8 @@ gate review); the owner's defaults are set ('neural' with our K6.N weights, `amb
 K6.Q1a, K6.8a, K6.11, K6.11a, K6.S done. Open follow-ups: K6.Q1b, K6.11b, K6.Na, K6.S2, K6.Sa. **2026-11-29:** K6.Q1d done (D38 (1): `ambientPhase` 'dipole' the 'volume' default; 'frame' lighting's per-voxel dipole behind the internal `ambientPhaseFrame`, its default an owner question, K6.Q1d-a). **2026-11-29:** K6.Nb
 done ('neural' features at side-64 reaches on any grid, `mlpReach: 'world'`; trainer A/Bs found no better network; D38 (3)'s
 WDAS fine-tune research); follow-ups K6.Nb-a/b/c. K6.R2 done (environment NEE + MIS in the reference, converged env / Mie references, LDR-FLIP in the report,
-every group rerun after K6.3); follow-ups K6.R2-a (owner) … K6.R2-c.
+every group rerun after K6.3); follow-ups K6.R2-a (owner) … K6.R2-c; K6.R2-c done (misc-1129: FLIP (rect) is the V80
+column, the band only in report.json; `--fromSaved` re-reports a run).
 Timing A/Bs are deferred to K6.T (no quiet machine); nothing in K6 gates on speed. Issue #2 (stochastic density
 lookups): step 1 in the reference renderer done (K6.S, ≈ 2× to equal error); step 2, the froxel slice march, built behind an A/B setting
 (K6.S2; its Jensen bias measures +0.01 % (WDAS) to +0.08 % (smoke) of the image mean and temporal accumulation takes
@@ -215,7 +217,8 @@ byte-identical to native) and K7.H1 (Welford stats, Half sources, native root or
 **Status 2026-11-29 (K7.4):** his v0.30 defaults measured as setting changes against our reference (owner decides K7.4,
 [handoff](../archive/handoffs/K7-4.md)); his releases to v0.32.0 reviewed and the four mjurczyk pins bumped to v0.32.0 / 0.32.0
 (follow-ups K7.15–K7.17); K7.8 (his PR #112) closed as research. He added an MIT LICENSE file (v0.32.0). Open: K7.4 (owner),
-K7.4a–c, K7.12a, K7.13a, K7.14a, K7.14b, K7.15–K7.17.
+K7.4a–c, K7.12a, K7.13a, K7.14a, K7.14b, K7.15–K7.17. **2026-11-29 (misc-1129):** K7.17 (`.vdb` strings as UTF-8) and
+K7.14b (the native-parity workflow fetches openvdb.org's explosion / waterfall, own cache) done.
 **Status 2026-11-29 (K7-12-14 branch):** K7.12 (`segments: 'per-grid'`; native index reads verified, default unchanged:
 owner question), K7.14 + K7.C4 (`Native parity` workflow, `blosc` and `stats` sections; merged manual-only, the weekly
 schedule waits for the owner, K7.14a) and K7.13 (two upstream reports drafted with native repros, not filed) done.
@@ -243,7 +246,8 @@ grids at one binding. Open on our side: the lean reader's timing A/B (P1.5a, own
 builder (`pool.buildMajorant`, bit-equal to `vdbBrickMajorant` on every fixture, rebuilt on `replace`), and P1.12, the
 optional B path (`vdbBrickAtlas`, bit-identical to its `buildBrickAtlas` on `vdb-smoke` and cloud256). The handoff carries
 a step-by-step guide for the pathtracer rows (P1.7–P1.9, P1.11, P1.13) against its main `06488fa`. Open on our side:
-P1.5a and P1.15b (timing), P1.15a (a hardware parity run).
+P1.5a and P1.15b (timing). P1.15a done (misc-1129): on Metal the Fp8 / FpN bounds land 1 ulp low (fused decode), gated
+at 1 ulp off SwiftShader; everything else bit-equal.
 
 Owner-led on the pathtracer side (D19); our side builds what it needs in the core. Inputs read from pmndrs/pathtracer
 on 2026-11-24 (`docs/internal/design/volumes-plan.md`, its V244/V308): its volume phase (V0–V6) is closing; it

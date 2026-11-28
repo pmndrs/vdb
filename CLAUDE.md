@@ -884,3 +884,10 @@ From v1; details in docs/archive/handoffs/.
   (3 × budget + 1 h); before K6.R2 a fixed 1 h wait killed long references.
 - Vite's dev server answers `HEAD` without a `content-length`: size a served fixture with a GET (`page.request.get`)
   in e2e, not `head()` (`Number(undefined)` is NaN).
+- openvdb.org samples (K7.14b): the artifacts.aswf.io `1.0.0` zips are not our bytes (their `explosion.vdb` is file
+  version 220, which OpenVDB v14 refuses: "VDB file version < 221 … no longer supported"). Our local `explosion.vdb` /
+  `waterfall_points.vdb` are the openvdb.org download links' files (openvdb-website LFS media; the LFS etag is the
+  sha256): `pnpm fixtures:parity-samples`. His repo never held them.
+- P1 parity on Metal (P1.15a): Fp8 / FpN brick-majorant bounds land 1 ulp below the CPU twin's (the fused decode, V214);
+  `p1-parity.ts` allows 1 ulp on Fp grids' bound words off SwiftShader only (SwiftShader stays bit-exact). Run it on
+  installed Chrome with a `channel: 'chrome'` Playwright launch against a frozen copy, under the GPU lock.
