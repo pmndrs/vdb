@@ -93,9 +93,13 @@ describe("K6.N neural trainer (scripts/k6/neural)", () => {
     for (let i = 0; i < data.length; i += 2) data[i] = sigma;
     const light = [0.3, 0.5, 0.8].map((v, _, a) => v / Math.hypot(a[0]!, a[1]!, a[2]!));
     const scene = trace.createTraceScene(grid, data, light, 1);
-    const centre = [0, 1, 2].map((k) => grid.min[k] + grid.size[k] * [0.5, 0.45, 0.55][k]!);
-    const g = 0.8;
-    const hg = (c: number) => (1 - g * g) / (4 * Math.PI * Math.pow(1 + g * g - 2 * g * c, 1.5));
+    const centre0 = [0, 1, 2].map((k) => grid.min[k] + grid.size[k] * [0.5, 0.45, 0.55][k]!);
+    // K6.Nb2: a point near the lit side, where a forward lobe sees short paths toward the light and a back lobe long ones
+    const lit = [0, 1, 2].map((k) => grid.min[k] + grid.size[k] * [0.5, 0.5, 0.97][k]!);
+    const hgOf = (g: number) => (c: number) => (1 - g * g) / (4 * Math.PI * Math.pow(1 + g * g - 2 * g * c, 1.5));
+    // K6.Nb2: a dual-lobe phase (1 − w) HG(g1) + w HG(g2) as the trainer's `{ g1, g2, w }` (the report scenes' 0.8, −0.3, 0.2)
+    const dual = { g1: 0.8, g2: -0.3, w: 0.2 };
+    const dualPhase = (c: number) => (1 - dual.w) * hgOf(dual.g1)(c) + dual.w * hgOf(dual.g2)(c);
     const exitDistance = (p: number[], d: number[]) => {
       let t = Infinity;
       for (let k = 0; k < 3; k++) {
@@ -104,7 +108,8 @@ describe("K6.N neural trainer (scripts/k6/neural)", () => {
       }
       return t;
     };
-    // 4π · mean over directions of ∫ σ e^{−σ s} HG(l·ω) e^{−σ d_light(q)} ds
+    // 4π · mean over directions of ∫ σ e^{−σ s} p(l·ω) e^{−σ d_light(q)} ds
+    const quadrature = (phase: (c: number) => number, centre = centre0) => {
     const n = 1200;
     let sum = 0;
     for (let i = 0; i < n; i++) {
@@ -120,11 +125,12 @@ describe("K6.N neural trainer (scripts/k6/neural)", () => {
         const q = centre.map((c, k) => c + w[k]! * t);
         line += sigma * Math.exp(-sigma * t) * Math.exp(-sigma * exitDistance(q, light)) * ds;
       }
-      sum += hg(light[0]! * w[0]! + light[1]! * w[1]! + light[2]! * w[2]!) * line;
+      sum += phase(light[0]! * w[0]! + light[1]! * w[1]! + light[2]! * w[2]!) * line;
     }
-    const expected = 4 * Math.PI * (sum / n);
-    const voxelPoint = centre.map((c, k) => (c - grid.min[k]!) / grid.voxel[k]!);
-    const estimate = (nee: string) => {
+    return 4 * Math.PI * (sum / n);
+    };
+    const estimate = (nee: string, g: number | typeof dual = 0.8, centre = centre0) => {
+      const voxelPoint = centre.map((c, k) => (c - grid.min[k]!) / grid.voxel[k]!);
       const random = features.createRandom(99);
       let total = 0;
       let var2 = 0;
@@ -136,10 +142,39 @@ describe("K6.N neural trainer (scripts/k6/neural)", () => {
       }
       return { mean: total / batches, error: Math.sqrt(var2) / batches };
     };
+    const expected = quadrature(hgOf(0.8));
     const byGrid = estimate("grid");
     const byRatio = estimate("ratio");
     expect(Math.abs(byGrid.mean - expected)).toBeLessThan(4 * byGrid.error + 0.01 * expected);
     expect(Math.abs(byRatio.mean - expected)).toBeLessThan(4 * byRatio.error + 0.01 * expected);
+    // K6.Nb2: the dual-lobe phase against its own quadrature near the lit side; fail-before: its main lobe alone (HG 0.8,
+    // what the shipped network was trained on) is resolved apart there
+    const expectedDual = quadrature(dualPhase, lit);
+    const byDual = estimate("ratio", dual, lit);
+    expect(Math.abs(byDual.mean - expectedDual)).toBeLessThan(4 * byDual.error + 0.01 * expectedDual);
+    expect(trace.phaseMeanCosine(dual)).toBeCloseTo(0.58, 12);
+    expect(Math.abs(quadrature(hgOf(0.8), lit) - expectedDual)).toBeGreaterThan(8 * byDual.error + 0.01 * expectedDual);
+  });
+
+  it("K6.Nb2: its phase sampling has the phase's mean cosine (dual-lobe and HG; E[w] = 1, E[w cos θ] = g)", async () => {
+    const features = await load("features.mjs");
+    const trace = await load("trace.mjs");
+    const random = features.createRandom(7);
+    const d = [0.36, -0.48, 0.8];
+    const out = [0, 0, 0];
+    const mean = (lobes: { g1: number; g2: number; w: number }) => {
+      let sum = 0;
+      const n = 200000;
+      for (let i = 0; i < n; i++) {
+        trace.samplePhase(d, lobes, random, out);
+        sum += out[0]! * d[0]! + out[1]! * d[1]! + out[2]! * d[2]!;
+      }
+      return sum / n;
+    };
+    // the standard error of a mean cosine over 2e5 samples is below 2e-3
+    expect(mean({ g1: 0.8, g2: -0.3, w: 0.2 })).toBeCloseTo(0.58, 2);
+    expect(mean({ g1: 0.8, g2: 0.8, w: 0 })).toBeCloseTo(0.8, 2);
+    expect(mean({ g1: 0.3, g2: -0.6, w: 0.5 })).toBeCloseTo(-0.15, 2);
   });
 
   it("makes media from seeds alone: deterministic, in [0, 1], and its sources read no asset", async () => {

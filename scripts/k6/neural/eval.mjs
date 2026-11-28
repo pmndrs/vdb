@@ -5,6 +5,8 @@
 // K6.Nb: --features=grid|world (the inputs the --weights / --his modules read: his grid reaches or the 'world' reaches of a
 // K6.Nb dataset), --net=<label>=<json> (repeatable: a train.mjs --json network with its own input spec), --by=kind|g
 // (rows per medium kind, or per g bin of a --g=random dataset), --json-out=<path> (the table as JSON), --scenes=<n> (scenes < n only).
+// K6.Nb2: --by=albedo (rows per albedo input bin, dense: level-1 local input log(1 + σ 2h) > log 2), --by=phase (HG or
+// dual-lobe by the back weight w of a --phase=dual-random dataset; the report scenes' (0.8, −0.3, 0.2) has its own row).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createNetwork, neuralHidden, neuralInputs, readNetworkModule, runNetwork } from './features.mjs';
@@ -62,8 +64,27 @@ for (const entry of options('net')) {
 }
 
 const gBins = [-0.5, 0, 0.3, 0.6, 0.75, 0.85, 0.96];
-const rowNames = by === 'g' ? gBins.slice(0, -1).map((g, i) => `g ${g}..${gBins[i + 1]}`) : mediumKinds;
+// K6.Nb2: albedo bins (from the albedo input a = 1 − x², x = √(absorption / extinction) at level 1) × dense or not
+const albedoBins = [0, 0.4, 0.6, 0.8, 0.97, 1.01];
+const albedoNames = albedoBins.slice(0, -1).flatMap((a, i) => [`a ${a}..${Math.min(albedoBins[i + 1], 1)} dense`, `a ${a}..${Math.min(albedoBins[i + 1], 1)} thin`]);
+const phaseNames = ['HG g < 0.6', 'HG g >= 0.6', 'dual w < 0.15', 'dual w 0.15..0.3', 'dual w >= 0.3', 'dual ~(0.8, -0.3, 0.2)'];
+const rowNames = by === 'g' ? gBins.slice(0, -1).map((g, i) => `g ${g}..${gBins[i + 1]}`) : by === 'albedo' ? albedoNames : by === 'phase' ? phaseNames : mediumKinds;
 const rowOf = (offset) => {
+  if (by === 'albedo') {
+    const x = data[offset + 3 * 6 + 1];
+    const albedo = 1 - x * x;
+    const bin = Math.max(0, albedoBins.findIndex((edge, i) => albedo >= edge && albedo < albedoBins[i + 1]));
+
+    return 2 * bin + (data[offset + 1] > Math.LN2 ? 0 : 1);
+  }
+  if (by === 'phase') {
+    if (floats < neuralInputs + 7 + 3 + neuralInputs + 3) return data[offset + neuralInputs + 7] < 0.6 ? 0 : 1;
+    const at = offset + neuralInputs + 7 + 3 + neuralInputs;
+    const [g1, g2, w] = [data[at], data[at + 1], data[at + 2]];
+    if (!(w > 0)) return g1 < 0.6 ? 0 : 1;
+    if (Math.abs(g1 - 0.8) < 0.1 && Math.abs(g2 + 0.3) < 0.15 && Math.abs(w - 0.2) < 0.08) return 5;
+    return w < 0.15 ? 2 : w < 0.3 ? 3 : 4;
+  }
   if (by !== 'g') return data[offset + neuralInputs + 6];
   const g = data[offset + neuralInputs + 7];
 
@@ -89,7 +110,7 @@ for (let i = 0; i < count; i++) {
 
   for (const [label, { network, spec }] of Object.entries(networks)) {
     if (spec.features === 'world' && floats <= neuralInputs + 7) throw new Error(`${label}: 'world' inputs need a K6.Nb dataset`);
-    values[label] = Math.exp(Math.min(runNetwork(network, loadSampleInputs(data, offset, spec, raw), cache), 4));
+    values[label] = Math.exp(Math.min(runNetwork(network, loadSampleInputs(data, offset, spec, raw, floats), cache), 4));
   }
 
   for (const row of [rows[rowOf(offset)], rows[rows.length - 1]]) {
@@ -113,7 +134,7 @@ console.log(`${all ? 'all scenes' : 'held-out scenes (index % 10 = 0)'} of ${dat
 
   if (row.count) {
     console.log(
-      `${name.padEnd(12)} ${String(row.count).padStart(6)}  ${modes.map((m) => `${m} ${cell(row, m)}`).join('   ')}   noise ${((100 * row.noise) / row.target).toFixed(1)}%`,
+      `${name.padEnd(by === 'albedo' || by === 'phase' ? 24 : 12)} ${String(row.count).padStart(6)}  ${modes.map((m) => `${m} ${cell(row, m)}`).join('   ')}   noise ${((100 * row.noise) / row.target).toFixed(1)}%`,
     );
     table[name] = Object.fromEntries(modes.map((m) => [m, { error: row.err[m] / row.target, bias: row.bias[m] / row.target }]));
     table[name].count = row.count;

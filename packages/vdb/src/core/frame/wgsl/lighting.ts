@@ -214,8 +214,10 @@ const MLP_STRUCT_WGSL = `struct VdbFrameMlp {
   // per layer: inputs, outputs, activation (0 linear, 1 ReLU), weight offset (outputs x inputs row-major, then the biases)
   layers: array<vec4u, ${VDB_FRAME_MLP_MAX_LAYERS}>,
   // K6.Nb: the reach unit (world length of feature level 0), the level shift (feature level k reads mip level k + shift),
-  // the extra input count after the 3 L + 2 features and the 'g' input (the phase's mean cosine)
+  // the extra input count after the 3 L + 2 features (K6.Nb2: at most 4), 0
   reach: vec4f,
+  // K6.Nb2: the extra inputs' values ('g': the phase's mean cosine; 'phase': its lobes g1, g2, w)
+  extra: vec4f,
 };
 `;
 const MLP_WEIGHTS_WGSL = `@group(2) @binding(${TRANSMITTANCE_MLP_BINDINGS.weights}) var<storage, read> vdbFrameMlpWeights: array<f32>;
@@ -296,9 +298,10 @@ fn vdbFrameMlpLight(world: vec3f, direction: vec3f, opticalDepth: f32, local: ar
     input[2u * levels + k] = log(vdbFrameNeuralSample(level, world - direction * reach).x * reach + 1.0);
   }
   input[3u * levels] = log(opticalDepth + 1.0);
-  // K6.Nb extra 'g': the anisotropy input
-  if (vdbFrameMlp.reach.z > 0.5) {
-    input[3u * levels + 2u] = vdbFrameMlp.reach.w;
+  // K6.Nb / K6.Nb2: the extra (anisotropy) inputs
+  let extraCount = min(u32(vdbFrameMlp.reach.z + 0.5), 4u);
+  for (var i = 0u; i < extraCount; i++) {
+    input[3u * levels + 2u + i] = vdbFrameMlp.extra[i];
   }
   return vdbFrameMlpForward(input);
 }

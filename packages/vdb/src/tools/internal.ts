@@ -373,6 +373,9 @@ export {
   vdbFrameMlpReachUniform,
   vdbFrameMlpExtraInputs,
   vdbFrameMlpPhaseG,
+  vdbFrameMlpPhaseInputs,
+  vdbFrameMlpExtraValues,
+  VDB_FRAME_MLP_MAX_EXTRA,
   type VDBFrameMlpReach,
   // K6.Na: the packed layout (pmndrs/denoiser's layer packing, one tap) of the core's `mlpRuntime: 'packed'`
   vdbFrameMlpPack,

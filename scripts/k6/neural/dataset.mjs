@@ -12,6 +12,11 @@
 // scattered fluence: K6-Nc §6), --target-side=<n> (trace the target in the same medium on an n³ grid, finer than the
 // features' grid: a target closer to the medium itself). Defaults give the K6.N dataset (the first 27 floats of a sample
 // are the same numbers). --first=<n>: start at scene n (parts of one dataset concatenate).
+// K6.Nb2 options: --phase=dual-random (a random phase per scene: a quarter Henyey-Greenstein with g in [-0.3, 0.95], the
+// rest dual-lobe (1 − w) HG(g1) + w HG(g2), g1 in [0.4, 0.95], g2 in [-0.6, 0.3], w in [0, 0.5]; the target traces that phase,
+// the march uses 1 − its mean cosine as the core's; --phase=g1,g2,w: one fixed phase), --absorbing=<p> (the share of scenes with albedo in [0.2, 0.97],
+// default 0.4), --dense=<q> (the share whose voxel optical depth is log-uniform in [1, 15], default 0.5; the rest
+// [0.03, 30]). The defaults draw the same numbers as before. Every sample now ends with the phase (g1, g2, w): 53 floats.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,13 +39,15 @@ import { createMedium, buildMediumGrid, mediumKinds } from './media.mjs';
 import { createTraceScene, estimateScatteredFluence, traceWork } from './trace.mjs';
 
 // NOTE Floats of one sample: inputs, target, target variance, diffusion, octaves, direct, scene, kind (27, K6.N), then
-// (K6.Nb) the phase g, the grid side, the 'world' level shift and the 'world' inputs (neuralInputs).
+// (K6.Nb) the phase g, the grid side, the 'world' level shift and the 'world' inputs (neuralInputs), then (K6.Nb2) the
+// phase lobes g1, g2, w (an HG phase: g, g, 0). The g at extraOffset is the phase's mean cosine.
 export const baseFloats = neuralInputs + 7;
 export const extraOffset = baseFloats;
 export const worldOffset = baseFloats + 3;
-export const sampleFloats = worldOffset + neuralInputs;
+export const phaseOffset = worldOffset + neuralInputs;
+export const sampleFloats = phaseOffset + 3;
 
-const defaults = { points: 1000, minPaths: 16, maxPaths: 128, targetRelativeError: 0.15, side: '64', g: String(trainingPhaseG), bootstrap: null, targetSide: 0 };
+const defaults = { points: 1000, minPaths: 16, maxPaths: 128, targetRelativeError: 0.15, side: '64', g: String(trainingPhaseG), bootstrap: null, targetSide: 0, phase: 'none', absorbing: 0.4, dense: 0.5 };
 const sides = [32, 64, 96, 128];
 // NOTE Kind weights: cumulus, wisps, layer, shape, blobs, plume, puffs (media.mjs: all procedural)
 const kindWeights = [0.2, 0.12, 0.08, 0.12, 0.18, 0.18, 0.12];
@@ -175,18 +182,43 @@ const sceneExtras = (sceneIndex, seed, options) => {
   const side = options.side === 'mixed' ? sides[Math.floor(extra() * sides.length)] : Number(options.side);
   const g = options.g === 'random' ? -0.5 + 1.45 * extra() : Number(options.g);
 
-  return { side, g };
+  // K6.Nb2 --phase=dual-random: the phase's lobes (drawn after the side and g, so those streams are unchanged)
+  if (options.phase === 'dual-random') {
+    if (extra() < 0.25) {
+      const hg = -0.3 + 1.25 * extra();
+
+      return { side, phase: { g1: hg, g2: hg, w: 0 } };
+    }
+
+    return { side, phase: { g1: 0.4 + 0.55 * extra(), g2: -0.6 + 0.9 * extra(), w: 0.5 * extra() } };
+  }
+
+  // --phase=g1,g2,w: one fixed phase (e.g. the report scenes' dual-lobe 0.8,-0.3,0.2)
+  if (options.phase.includes(',')) {
+    const [g1, g2, w] = options.phase.split(',').map(Number);
+
+    return { side, phase: { g1, g2, w } };
+  }
+
+  return { side, phase: { g1: g, g2: g, w: 0 } };
 };
+
+// K6.Nb2: the phase's mean cosine (the core's `vdbFramePhaseAsymmetry`: the march's 1 − g and the 'g' input)
+export const phaseMeanCosine = ({ g1, g2, w }) => (1 - w) * g1 + w * g2;
 
 // NOTE Medium, grid, mips, light and sample voxels of a scene. The same for the same scene index and seed.
 export const makeSceneSetup = (sceneIndex, seed, options = defaults) => {
-  const { side, g } = sceneExtras(sceneIndex, seed, { ...defaults, ...options });
+  const merged = { ...defaults, ...options };
+  const { side, phase } = sceneExtras(sceneIndex, seed, merged);
+  const g = phaseMeanCosine(phase);
   const random = createRandom(seed * 104729 + sceneIndex * 31 + 7);
   const kind = pickKind(random);
   const medium = createMedium(mediumKinds[kind], sceneIndex + seed * 100000);
-  const voxelDepth = random() < 0.5 ? logUniform(random, 1, 15) : logUniform(random, 0.03, 30);
+  // K6.Nb2 --dense, --absorbing: the same draws, other thresholds (defaults 0.5 and 0.4: the K6.N numbers)
+  const voxelDepth = random() < merged.dense ? logUniform(random, 1, 15) : logUniform(random, 0.03, 30);
   const albedoRoll = random();
-  const albedo = albedoRoll < 0.45 ? 1 : albedoRoll < 0.6 ? 0.97 + random() * 0.03 : 0.2 + random() * 0.77;
+  const notAbsorbing = 1 - merged.absorbing;
+  const albedo = albedoRoll < notAbsorbing * 0.75 ? 1 : albedoRoll < notAbsorbing ? 0.97 + random() * 0.03 : 0.2 + random() * 0.77;
   const extent = Math.max(...medium.boxMax.map((value, axis) => value - medium.boxMin[axis]));
   const offset = [0, 1, 2].map(() => (random() - 0.5) * extent * 0.1);
   const { grid, data, boxMin, boxMax } = buildMediumGrid(medium, { voxelDepth, albedo, offset, resolution: side });
@@ -198,7 +230,7 @@ export const makeSceneSetup = (sceneIndex, seed, options = defaults) => {
   // K6.Nb --target-side: the medium on a finer grid for the target only (the extinction scale is the 64 grid's, as above)
   const fine = options.targetSide > 0 ? buildMediumGrid(medium, { voxelDepth, albedo, offset, resolution: options.targetSide }) : null;
 
-  return { random, kind, albedo, grid, data, levels, lightDirection, points, side, g, reach, fine };
+  return { random, kind, albedo, grid, data, levels, lightDirection, points, side, g, phase, reach, fine };
 };
 
 // K6.Nb: a network's scattered fluence at a voxel-space point of a scene (the bootstrap of the target)
@@ -217,7 +249,7 @@ const networkFluence = (network, grid, levels, lightDirection, g) => {
 };
 
 const makeScene = (sceneIndex, seed, nee, options = defaults) => {
-  const { random, kind, albedo, grid, data, levels, lightDirection, points, side, g, reach, fine } = makeSceneSetup(sceneIndex, seed, options);
+  const { random, kind, albedo, grid, data, levels, lightDirection, points, side, g, phase, reach, fine } = makeSceneSetup(sceneIndex, seed, options);
   const scene = fine ? createTraceScene(fine.grid, fine.data, lightDirection, albedo) : createTraceScene(grid, data, lightDirection, albedo);
   // the voxel-space point of the trace scene at a feature voxel's centre
   const tracePoint = (position, voxel) => (fine ? position.map((w, axis) => (w - fine.grid.min[axis]) / fine.grid.voxel[axis]) : voxel.map((v) => v + 0.5));
@@ -245,7 +277,8 @@ const makeScene = (sceneIndex, seed, nee, options = defaults) => {
     let paths = 0;
 
     while (paths < maxPaths) {
-      const batch = estimateScatteredFluence(scene, tracePoint(position, [x, y, z]), minPaths, random, g, { nee, bootstrap });
+      // K6.Nb2: the scene's phase (an HG phase traces exactly as before)
+      const batch = estimateScatteredFluence(scene, tracePoint(position, [x, y, z]), minPaths, random, phase.w > 0 ? phase : g, { nee, bootstrap });
 
       sum += batch.mean * minPaths;
       sumVariance += batch.variance * minPaths * minPaths;
@@ -265,6 +298,9 @@ const makeScene = (sceneIndex, seed, nee, options = defaults) => {
     samples[offsetFloats + extraOffset + 1] = side;
     samples[offsetFloats + extraOffset + 2] = reach.shift;
     samples.set(world, offsetFloats + worldOffset);
+    samples[offsetFloats + phaseOffset] = phase.g1;
+    samples[offsetFloats + phaseOffset + 1] = phase.g2;
+    samples[offsetFloats + phaseOffset + 2] = phase.w;
     samples[offsetFloats + neuralInputs] = sum / paths;
     samples[offsetFloats + neuralInputs + 1] = sumVariance / (paths * paths);
     samples[offsetFloats + neuralInputs + 2] = getDiffusionIndirect(depths);
@@ -300,6 +336,9 @@ if (isMainThread && isScript) {
     bootstrap: bootstrapPath || null,
     bootstrapAt: Number(bootstrapAt || 1),
     targetSide: Number(option('target-side', 0)),
+    phase: option('phase', defaults.phase),
+    absorbing: Number(option('absorbing', defaults.absorbing)),
+    dense: Number(option('dense', defaults.dense)),
   };
   const started = Date.now();
   // K6.Nb: work of the whole run: tracer lookups, feature lookups, network evaluations

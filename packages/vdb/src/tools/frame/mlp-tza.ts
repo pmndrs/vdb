@@ -14,7 +14,7 @@
 
 import { VDBToolsError } from "../errors.js";
 import { vdbFloatToHalf, vdbHalfToFloat } from "../nanovdb/half.js";
-import type { VDBFrameMlp, VDBFrameMlpLayer } from "./mlp.js";
+import { vdbFrameMlpExtraInputs, type VDBFrameMlp, type VDBFrameMlpLayer } from "./mlp.js";
 
 const MAGIC = 0x41d7;
 const MAJOR_VERSION = 2;
@@ -183,6 +183,6 @@ export function vdbFrameMlpFromTza(bytes: ArrayBuffer | Uint8Array, o: { name?: 
     at += p.length;
   }
   // K6.Nb: an `extra: 'g'` network has one input after the 3 L + 2 features (the container has no attributes: an option)
-  const levels = o.levels ?? (layers[0]!.inputs - 2 - (o.extra === "g" ? 1 : 0)) / 3;
+  const levels = o.levels ?? (layers[0]!.inputs - 2 - vdbFrameMlpExtraInputs(o)) / 3;
   return { name: o.name ?? "tza", levels, layers, output: o.output ?? "exp", weights, ...(o.extra ? { extra: o.extra } : {}) };
 }

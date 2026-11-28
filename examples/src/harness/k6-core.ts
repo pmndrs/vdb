@@ -130,7 +130,7 @@ import {
   vdbFrameMlpForward,
   vdbFrameMlpInputs,
   vdbFrameMlpReach,
-  vdbFrameMlpPhaseG,
+  vdbFrameMlpExtraValues,
   vdbUnitBoxBounds,
   vdbFrameMlpMipTexel,
   vdbFrameMlpSampleLevel,
@@ -248,8 +248,9 @@ interface Result {
   mipStats?: Stats;
   // K6.Nb: the MLP feature reach of the twin and of the renderer (`?mlpReach=`)
   mlpReach?: { twin: unknown; renderer: unknown };
-  /** K6.Nb `?mlpExtra=g`: the twin's anisotropy input. */
+  /** K6.Nb `?mlpExtra=g`: the twin's anisotropy input; K6.Nb2 `?mlpExtra=phase`: its three (g1, g2, w). */
   mlpG?: number;
+  mlpExtra?: number[];
   /** `?probe=frame`: live cascades, redraw counters after a second identical update. */
   frame?: { cascades: number; redraw: unknown };
   /** K6.4 `&spectral=1`: the slot groups the twin expects and the groups the renderer's stack holds. */
@@ -301,18 +302,21 @@ const MS_SETTINGS = { multipleScattering: MS_MODE, ...OCTAVE_SETTINGS, multiScal
 // (the K6.3 rows as they were; the renderer's default is 'world' since K6.Nb, probed by the `mlpReach=world` rows).
 // K6.Nb `?mlpExtra=g`: an `extra: 'g'` network (the default network with a 21st input column, 0.4 sin(1.7 j) for hidden unit
 // j): the kernel feeds it the phase's mean cosine (`vdbFrameMlpPhaseG`), the twin the same from the probe's phase fields.
-const MLP_EXTRA_G = params.get("mlpExtra") === "g";
-const withG = (m: VDBFrameMlp): VDBFrameMlp => {
+// K6.Nb2 `?mlpExtra=phase`: an `extra: 'phase'` network (three columns, 0.4 sin(1.7 j + c) for input c): the phase's lobes
+// (`vdbFrameMlpPhaseInputs`).
+const MLP_EXTRA = params.get("mlpExtra") === "g" ? "g" : params.get("mlpExtra") === "phase" ? "phase" : null;
+const withExtra = (m: VDBFrameMlp, extra: "g" | "phase"): VDBFrameMlp => {
   const n = m.layers[0]!.inputs;
   const h = m.layers[0]!.outputs;
+  const e = extra === "g" ? 1 : 3;
   const rest = m.weights.subarray(h * n);
-  const w = new Float32Array(m.weights.length + h);
+  const w = new Float32Array(m.weights.length + e * h);
   for (let j = 0; j < h; j++) {
-    w.set(m.weights.subarray(j * n, (j + 1) * n), j * (n + 1));
-    w[j * (n + 1) + n] = 0.4 * Math.sin(1.7 * j);
+    w.set(m.weights.subarray(j * n, (j + 1) * n), j * (n + e));
+    for (let c = 0; c < e; c++) w[j * (n + e) + n + c] = 0.4 * Math.sin(1.7 * j + c);
   }
-  w.set(rest, h * (n + 1));
-  return { ...m, name: `${m.name ?? "mlp"} + g`, extra: "g", layers: [{ ...m.layers[0]!, inputs: n + 1 }, ...m.layers.slice(1)], weights: w };
+  w.set(rest, h * (n + e));
+  return { ...m, name: `${m.name ?? "mlp"} + ${extra}`, extra, layers: [{ ...m.layers[0]!, inputs: n + e }, ...m.layers.slice(1)], weights: w };
 };
 // K6.Na `?mlpRuntime=packed`: the packed MLP evaluator (pmndrs/denoiser's layer layout); the twin is the same f64 forward
 const MS_OCTAVES = vdbFrameScatteringOctaves(MS_SETTINGS) as VDBFrameVec4;
@@ -809,8 +813,9 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-mlp-packed": ["vdbFrameMlpWeights[at + 3u]) * a[k];", "vdbFrameMlpWeights[at + 3u]) * a[k].yzwx;"],
   // K6.Nb (?mlpReach=world): the level shift dropped in the kernel (the reach unit kept)
   "wgsl-mlp-reach": ["return u32(max(i32(k) + i32(vdbFrameMlp.reach.y), 0));", "return k;"],
-  // K6.Nb (?mlpExtra=g): the anisotropy input left at 0 in the kernel
-  "wgsl-mlp-g": ["input[3u * levels + 2u] = vdbFrameMlp.reach.w;", "input[3u * levels + 2u] = 0.0;"],
+  // K6.Nb (?mlpExtra=g): the anisotropy inputs left at 0 in the kernel; K6.Nb2 (?mlpExtra=phase): the third (w) only
+  "wgsl-mlp-g": ["input[3u * levels + 2u + i] = vdbFrameMlp.extra[i];", "input[3u * levels + 2u + i] = 0.0;"],
+  "wgsl-mlp-phase": ["input[3u * levels + 2u + i] = vdbFrameMlp.extra[i];", "input[3u * levels + 2u + i] = select(vdbFrameMlp.extra[i], 0.0, i == 2u);"],
   // issue #2 step 2 (`&density=stochastic`): the swapped voxel pick; one key per volume; the seed off by one
   "wgsl-stochastic-pick": ["select(vec3i(0), vec3i(1), xi < p - b);", "select(vec3i(0), vec3i(1), xi >= p - b);"],
   "wgsl-stochastic-key": ["vdbFrameRand3(f.fragCoord, (vi << 16u) | i)", "vdbFrameRand3(f.fragCoord, vi << 16u)"],
@@ -1197,8 +1202,8 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const b = renderer.addVolume(scene.slots[1]!, pB);
   const c = renderer.addVolume(scene.slots[2]!, pC);
   c.visible = false;
-  // K6.Nb `?mlpExtra=g`: the default network with a g input column
-  if (MLP_EXTRA_G && renderer.mlp) renderer.mlp = withG(renderer.mlp);
+  // K6.Nb `?mlpExtra=g`: the default network with a g input column; K6.Nb2 `?mlpExtra=phase`: three lobe columns
+  if (MLP_EXTRA && renderer.mlp) renderer.mlp = withExtra(renderer.mlp, MLP_EXTRA);
   if (frameEmissionColorKind === "hook") await renderer.prepare(); // a hook draws white until it validated
   const eyeWorld = lookAt([3.2, 1.6, 4.4], [0.2, 0, 0]);
   const view = vdbMat4Invert(eyeWorld);
@@ -1327,9 +1332,11 @@ async function probeFrame(device: GPUDevice): Promise<void> {
     result.mlpReach = { twin: reach, renderer: sc.reach };
     if (MUTATE !== "mlp-reach" && (sc.reach?.unit !== reach.unit || sc.reach?.shift !== reach.shift)) result.warnings.push(`mlp reach: the renderer wrote ${JSON.stringify(sc.reach)}, the twin computes ${JSON.stringify(reach)}`);
     const sample = (level: number, world: VDBFrameVec3) => vdbFrameMlpSampleLevel(layout, shadowStack, lastOrigin, mlpMips, level, world);
-    // K6.Nb: the anisotropy input of an `extra: 'g'` network (f32, as the renderer writes it)
-    const gInput = net.extra === "g" ? [Math.fround(vdbFrameMlpPhaseG(vdbFramePhaseVector(phaseFields) as VDBFrameVec4, vdbFramePhaseSpectrum(phaseFields) as VDBFrameVec3)) + (MUTATE === "mlp-g" ? 0.3 : 0)] : [];
+    // K6.Nb / K6.Nb2: the anisotropy inputs of an `extra` network (f32, as the renderer writes them); 'mlp-g' moves the first
+    // (the mean cosine, or g1), 'mlp-phase' the second (g2)
+    const gInput = vdbFrameMlpExtraValues(net, vdbFramePhaseVector(phaseFields) as VDBFrameVec4, vdbFramePhaseSpectrum(phaseFields) as VDBFrameVec3).map((v, i) => Math.fround(v) + (MUTATE === "mlp-g" && i === 0 ? 0.3 : MUTATE === "mlp-phase" && i === 1 ? 0.3 : 0));
     if (gInput.length > 0) result.mlpG = gInput[0]!;
+    if (gInput.length > 1) result.mlpExtra = gInput;
     slotTotal = (direct, world, direction, opticalDepth) => direct + vdbFrameMlpForward(net, vdbFrameMlpInputs(sample, net.levels, reach.unit, world, direction, MUTATE === "mlp-depth" ? 0 : opticalDepth, reach.shift, gInput));
   }
   if (msMips.length > 0) {

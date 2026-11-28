@@ -8,6 +8,9 @@ import {
   vdbFrameMlpReach,
   vdbFrameMlpReachUniform,
   vdbFrameMlpPhaseG,
+  vdbFrameMlpPhaseInputs,
+  vdbFrameMlpExtraValues,
+  vdbFrameMlpExtraInputs,
   vdbFrameMlpFromTza,
   vdbFrameMlpToTza,
   vdbFrameMlpShape,
@@ -80,7 +83,7 @@ describe("K6.3 generic MLP (tools/frame/mlp.ts)", () => {
     expect(vdbFrameMlpReach("world", extent, voxelAt(64))).toEqual(vdbFrameMlpReach("grid", extent, voxelAt(64)));
     expect(vdbFrameMlpReach("world", extent, voxelAt(16)).shift).toBe(-2);
     expect(vdbFrameMlpReach("world", extent, voxelAt(128)).shift).toBe(1);
-    expect(Array.from(vdbFrameMlpReachUniform({ unit: 0.25, shift: -2 }))).toEqual([0.25, -2, 0, 0]);
+    expect(Array.from(vdbFrameMlpReachUniform({ unit: 0.25, shift: -2 }))).toEqual([0.25, -2, 0, 0, 0, 0, 0, 0]);
     expect(VDB_FRAME_MLP_REACH_OFFSET).toBe(144);
     // a shifted reach reads feature level k at level k + shift (0 at least) with the same world reach
     const calls: number[][] = [];
@@ -110,7 +113,7 @@ describe("K6.3 generic MLP (tools/frame/mlp.ts)", () => {
     expect(vdbFrameMlpCheck({ ...g, extra: undefined })).toMatch(/3 × levels \+ 2/);
     expect(vdbFrameMlpCheck({ ...base, extra: "g" })).toMatch(/extra 'g'/);
     expect(vdbFrameMlpShape(g)[3]).toBe(21);
-    expect(Array.from(vdbFrameMlpReachUniform({ unit: 0.5, shift: 1 }, { inputs: 1, g: 0.58 }))).toEqual([0.5, 1, 1, Math.fround(0.58)]);
+    expect(Array.from(vdbFrameMlpReachUniform({ unit: 0.5, shift: 1 }, [0.58]))).toEqual([0.5, 1, 1, 0, Math.fround(0.58), 0, 0, 0]);
     // the input sits at 3 L + 2; with g = 0 the network is the base network (the column multiplies 0)
     const sample = (k: number, p: [number, number, number]): [number, number] => [Math.abs(Math.sin(p[0] * 3 + k)) * 2, 0.3];
     const x = vdbFrameMlpInputs(sample, 6, 0.1, [0.2, 0.3, 0.4], [0, 1, 0], 1.5, 0, [0.58]);
@@ -128,6 +131,65 @@ describe("K6.3 generic MLP (tools/frame/mlp.ts)", () => {
     const back = vdbFrameMlpFromTza(vdbFrameMlpToTza(g), { extra: "g" });
     expect(back.levels).toBe(6);
     expect(vdbFrameMlpCheck(back)).toBeNull();
+  });
+
+  it("K6.Nb2: an `extra: 'phase'` network takes the phase's canonical lobes (g1, g2, w) after its 3 L + 2 features", async () => {
+    const base = vdbFrameMlpFromNeural(vdbFrameNeuralWeights);
+    const n = 20;
+    const h = 32;
+    const w = new Float32Array(base.weights.length + 3 * h);
+    for (let j = 0; j < h; j++) {
+      w.set(base.weights.subarray(j * n, (j + 1) * n), j * (n + 3));
+      for (let c = 0; c < 3; c++) w[j * (n + 3) + n + c] = 0.4 * Math.sin(1.7 * j + c);
+    }
+    w.set(base.weights.subarray(h * n), h * (n + 3));
+    const p: VDBFrameMlp = { ...base, extra: "phase", layers: [{ ...base.layers[0]!, inputs: 23 }, ...base.layers.slice(1)], weights: w };
+    expect(vdbFrameMlpCheck(p)).toBeNull();
+    expect(vdbFrameMlpExtraInputs(p)).toBe(3);
+    expect(vdbFrameMlpCheck({ ...p, extra: "g" })).toMatch(/extra 'g'/);
+    expect(vdbFrameMlpCheck({ ...base, extra: "phase" })).toMatch(/\+ 3 \(extra 'phase'\) = 23/);
+    expect(vdbFrameMlpShape(p)[3]).toBe(23);
+    expect(Array.from(vdbFrameMlpReachUniform({ unit: 0.5, shift: 0 }, [0.8, -0.3, 0.2]))).toEqual([0.5, 0, 3, 0, Math.fround(0.8), Math.fround(-0.3), Math.fround(0.2), 0]);
+    // the lobes: dual-lobe as given (main lobe first), HG (g, g, 0), a back-heavy dual-lobe swapped, equal lobes one lobe,
+    // isotropic (0, 0, 0), Lorenz-Mie its asymmetry as one lobe; a spectral phase reads the green channel
+    expect(vdbFrameMlpPhaseInputs([0.8, -0.3, 0.2, 0], [1, 1, 0])).toEqual([0.8, -0.3, 0.2]);
+    expect(vdbFrameMlpPhaseInputs([0.8, 0, 0, 0], [1, 1, 0])).toEqual([0.8, 0.8, 0]);
+    const swapped = vdbFrameMlpPhaseInputs([0.8, -0.3, 0.7, 0], [1, 1, 0]);
+    expect(swapped[0]).toBe(-0.3);
+    expect(swapped[1]).toBe(0.8);
+    expect(swapped[2]).toBeCloseTo(0.3, 12);
+    expect(vdbFrameMlpPhaseInputs([0.5, 0.5, 0.4, 0], [1, 1, 0])).toEqual([0.5, 0.5, 0]);
+    expect(vdbFrameMlpPhaseInputs([0, 0, 0, 0], [1, 1, 0])).toEqual([0, 0, 0]);
+    const mie = vdbFrameMlpPhaseInputs([0, 0, 0, 1], [1, 1, 0]);
+    expect(mie[0]).toBeCloseTo(0.8526, 3);
+    expect(mie[1]).toBe(mie[0]);
+    expect(mie[2]).toBe(0);
+    expect(vdbFrameMlpPhaseInputs([0.8, -0.3, 0.2, 0], [0.5, 2, 1])).toEqual([0.8, -0.3, 0.2]);
+    expect(vdbFrameMlpExtraValues(p, [0.8, -0.3, 0.2, 0], [1, 1, 0])).toEqual([0.8, -0.3, 0.2]);
+    expect(vdbFrameMlpExtraValues({ extra: "g" }, [0.8, -0.3, 0.2, 0], [1, 1, 0])[0]).toBeCloseTo(0.58, 12);
+    expect(vdbFrameMlpExtraValues(base, [0.8, -0.3, 0.2, 0], [1, 1, 0])).toEqual([]);
+    // the trainer's canonical rule (scripts/k6/neural/inputs.mjs) is the core's
+    const inputs = await import(/* @vite-ignore */ new URL("../../../../scripts/k6/neural/inputs.mjs", import.meta.url).href);
+    for (const phase of [[0.8, -0.3, 0.2], [0.8, 0, 0], [0.8, -0.3, 0.7], [0.5, 0.5, 0.4], [0.9, 0.1, 0.5], [-0.2, 0.6, 0.45]] as const) {
+      const core = vdbFrameMlpPhaseInputs([phase[0], phase[1], phase[2], 0], [1, 1, 0]);
+      const mine = inputs.canonicalPhase(phase[0], phase[2] > 0 ? phase[1] : phase[0], phase[2]) as number[];
+      mine.forEach((v, i) => expect(v).toBeCloseTo(core[i]!, 12));
+    }
+    // each lobe input moves the output; the inputs sit at 3 L + 2 .. 3 L + 4
+    const sample = (k: number, q: [number, number, number]): [number, number] => [Math.abs(Math.sin(q[0] * 3 + k)) * 2, 0.3];
+    const x = vdbFrameMlpInputs(sample, 6, 0.1, [0.2, 0.3, 0.4], [0, 1, 0], 1.5, 0, [0.8, -0.3, 0.2]);
+    expect(x.slice(20)).toEqual([0.8, -0.3, 0.2]);
+    for (let c = 0; c < 3; c++) {
+      const moved = x.slice();
+      moved[20 + c]! += 0.3;
+      expect(Math.abs(vdbFrameMlpForward(p, moved) - vdbFrameMlpForward(p, x))).toBeGreaterThan(1e-4);
+    }
+    // .tza: `extra: 'phase'` is an option, the levels follow from it
+    const back = vdbFrameMlpFromTza(vdbFrameMlpToTza(p), { extra: "phase" });
+    expect(back.levels).toBe(6);
+    expect(back.extra).toBe("phase");
+    expect(vdbFrameMlpCheck(back)).toBeNull();
+    expect(Array.from(back.weights)).toEqual(Array.from(p.weights));
   });
 
   it("checks shapes and packs the shape uniform", () => {
