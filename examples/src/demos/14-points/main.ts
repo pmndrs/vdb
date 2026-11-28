@@ -10,18 +10,24 @@
  * (every 64th point) shows first and fills in to the full cloud. `?stream=<KiB>` feeds the reader that many KiB per
  * frame (a slow network on a local server).
  *
+ * G14b-a: without a `.wvdb` file (the hosted site ships `sphere_points.vdb` but never a bake) the page bakes the sphere
+ * itself: `bake-worker.ts` runs `vdbToWvdb` on the `.vdb` (the bake script's defaults, so the same bytes) and the page
+ * streams the result through the same reader. `?bake=1` bakes in the page even when the file exists (a test of that
+ * path). The waterfall is never baked in the page.
+ *
  * Query (with the shell's `presentation`, `still`, `panel`, `gallery`): `?model=sphere|waterfall`, `?source=vdb|wvdb`,
  * `?color=cd|velocity|height|uniform`, `?density=10|50|100`, `?size=<multiplier>`, `?glow=1`, `?view=x,y,z` (camera
- * direction), `?stream=<KiB per frame>`. The waterfall is never fetched until it is picked (or asked for with
+ * direction), `?stream=<KiB per frame>`, `?bake=1`. The waterfall is never fetched until it is picked (or asked for with
  * `?model=waterfall`).
  */
 import "../webgpu-gate.js";
-import { fixtureUrl } from "../assets.js";
+import { fixtureUrl, HOSTED } from "../assets.js";
 import * as THREE from "three/webgpu";
 import * as TSL from "three/tsl";
 import { VDBPoints, type VDBTslNode } from "@pmndrs/vdb/three";
 import { WvdbStreamReader, type WvdbPointsGridHeader, type WvdbPointsLevel } from "@pmndrs/vdb/tools";
 import { MiB, createViewer, errorText, mountShowcase, params, probe } from "../showcase-shell.js";
+import type { BakeMessage } from "./bake-worker.js";
 import type { DecodeMessage, DecodedPoints } from "./decode-worker.js";
 
 const ui = mountShowcase({
@@ -39,6 +45,8 @@ interface ModelDef {
   url: string;
   /** The `.wvdb` bake of the same file (G14b; local only, `pnpm fixtures:points-wvdb`). */
   wvdb: string;
+  /** Without that file, bake the `.vdb` to `.wvdb` in a worker (G14b-a; the light sphere only). */
+  bakeInPage: boolean;
   mb: number;
   /** Longest side in scene units. */
   size: number;
@@ -49,6 +57,7 @@ const MODELS: ModelDef[] = [
     label: "sphere_points (9.8 K)",
     url: fixtureUrl("vdb-samples/sphere_points.vdb"),
     wvdb: fixtureUrl("generated/sphere_points.wvdb"),
+    bakeInPage: true,
     mb: 0.14,
     size: 4,
   },
@@ -57,6 +66,7 @@ const MODELS: ModelDef[] = [
     label: "waterfall (9.5 M, 157 MB)",
     url: fixtureUrl("vdb-samples/waterfall_points.vdb"),
     wvdb: fixtureUrl("generated/waterfall_points.wvdb"),
+    bakeInPage: false,
     mb: 157,
     size: 10,
   },
@@ -123,6 +133,27 @@ function decode(url: string, progress: (text: string, f: number | null) => void)
   });
 }
 
+/** Bakes the `.vdb` at `url` to `.wvdb` bytes in a worker (G14b-a). */
+function bake(url: string, fileName: string, progress: (text: string, f: number | null) => void): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./bake-worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (e: MessageEvent<BakeMessage>) => {
+      const m = e.data;
+      if (m.type === "progress") progress(m.stage === "download" ? "downloading the .vdb…" : "baking .wvdb in a worker (vdbToWvdb)…", null);
+      else {
+        worker.terminate();
+        if (m.type === "done") resolve(m.bytes);
+        else reject(new Error(m.message));
+      }
+    };
+    worker.onerror = (e) => {
+      worker.terminate();
+      reject(new Error(`bake worker: ${e.message}`));
+    };
+    worker.postMessage({ url, fileName });
+  });
+}
+
 /** Feeds `body` in pieces of at most `kib` KiB, one per rendered frame (0: as the network delivers). */
 async function* paced(body: ReadableStream<Uint8Array>, kib: number, nextFrame: () => Promise<void>): AsyncGenerator<Uint8Array> {
   const reader = body.getReader();
@@ -142,9 +173,18 @@ async function* paced(body: ReadableStream<Uint8Array>, kib: number, nextFrame: 
 }
 
 async function run(): Promise<void> {
-  const probed = await Promise.all(MODELS.map(async (m) => ({ m, vdb: await probe(m.url), wvdb: await probe(m.wvdb) })));
+  // The hosted site never ships a `.wvdb` bake (examples/assets.manifest.json excludes generated/): don't probe for one.
+  const forceBake = params.get("bake") === "1";
+  const probed = await Promise.all(
+    MODELS.map(async (m) => {
+      const vdb = await probe(m.url);
+      const wvdbFile = !HOSTED && !forceBake && (await probe(m.wvdb));
+      return { m, vdb, wvdbFile, wvdb: wvdbFile || (vdb && m.bakeInPage) };
+    }),
+  );
   const available = probed.filter((p) => p.vdb || p.wvdb).map((p) => p.m);
   const hasSource = (m: ModelDef, s: Source): boolean => probed.some((p) => p.m === m && p[s]);
+  const hasWvdbFile = (m: ModelDef): boolean => probed.some((p) => p.m === m && p.wvdbFile);
   if (available.length === 0) throw new Error("No point fixtures found: fixtures/vdb-samples/sphere_points.vdb (from a mjurczyk/openvdb clone) or waterfall_points.vdb (pnpm fixtures:vdb-samples).");
   const missing = MODELS.filter((m) => !available.includes(m));
   if (missing.length) ui.note(`Not shown (fixture missing): ${missing.map((m) => m.url.split("/").pop()).join(", ")}.`);
@@ -294,12 +334,29 @@ async function run(): Promise<void> {
 
   /** The `.wvdb` path (G14b): stream, decode page by page, draw what has arrived. */
   async function streamModel(def: ModelDef, gen: number): Promise<void> {
-    ui.status(`${def.label.split(" ")[0]}: connecting…`, null);
-    const res = await fetch(def.wvdb);
-    if (!res.ok || !res.body) throw new Error(`fetch ${def.wvdb}: ${res.status}`);
-    const total = Number(res.headers.get("content-length")) || null;
+    const name = def.label.split(" ")[0];
+    let body: ReadableStream<Uint8Array>;
+    let total: number | null;
+    let fnv1a: number | null = null;
+    // G14b-a: the bake's file when there is one, else bake the `.vdb` in a worker and stream those bytes.
+    const from: "file" | "page-bake" = hasWvdbFile(def) ? "file" : "page-bake";
+    if (from === "file") {
+      ui.status(`${name}: connecting…`, null);
+      const res = await fetch(def.wvdb);
+      if (!res.ok || !res.body) throw new Error(`fetch ${def.wvdb}: ${res.status}`);
+      body = res.body;
+      total = Number(res.headers.get("content-length")) || null;
+    } else {
+      const bytes = await bake(def.url, `${def.url.split("/").pop()}`, (t, f) => ui.status(`${name}: ${t}`, f));
+      if (gen !== generation) return;
+      body = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+      total = bytes.byteLength;
+      // FNV-1a of the baked bytes: the e2e test compares them with the bake script's file.
+      fnv1a = 0x811c9dc5;
+      for (const b of bytes) fnv1a = Math.imul(fnv1a ^ b, 0x01000193) >>> 0;
+    }
     const reader = new WvdbStreamReader({ partialLods: true });
-    const stream = { total, received: 0, events: 0, firstDraw: null as { bytes: number; points: number } | null, framesBeforeEnd: 0, lods: [] as number[], done: false };
+    const stream = { from, fnv1a, total, received: 0, events: 0, firstDraw: null as { bytes: number; points: number } | null, framesBeforeEnd: 0, lods: [] as number[], done: false };
     state.info.stream = stream;
     let s: Streamed | null = null;
     let gridIndex = -1;
@@ -316,7 +373,7 @@ async function run(): Promise<void> {
         requestAnimationFrame(poll);
       });
     let drawnFrom = -1;
-    for await (const piece of paced(res.body, controls.stream, nextFrame)) {
+    for await (const piece of paced(body, controls.stream, nextFrame)) {
       if (gen !== generation) return; // another model or source was picked
       // Frames presented with some points while bytes were still to come: the coarse LOD showed before the download ended.
       if (drawnFrom >= 0) stream.framesBeforeEnd = state.frames - drawnFrom;
@@ -370,7 +427,7 @@ async function run(): Promise<void> {
     state.info.streamMs = Math.round(performance.now() - t0);
     ui.status("");
     const p = ui.card.querySelector("p");
-    if (p) p.textContent = `OpenVDB point grids streamed from a .wvdb bake: ${s?.grid.count.toLocaleString("en-US") ?? 0} points arrive coarse first (every 64th, then every 8th, then all) and draw as they decode.`;
+    if (p) p.textContent = `OpenVDB point grids streamed from a .wvdb bake${from === "page-bake" ? " (baked in this page by a worker)" : ""}: ${s?.grid.count.toLocaleString("en-US") ?? 0} points arrive coarse first (every 64th, then every 8th, then all) and draw as they decode.`;
     markReady();
   }
 
@@ -435,7 +492,10 @@ async function run(): Promise<void> {
     loadModel(v).catch((err: unknown) => ui.fail(errorText(err)));
   });
   const SOURCE_LABEL: Record<Source, string> = { vdb: ".vdb (decode in a worker)", wvdb: ".wvdb (stream LODs)" };
-  const sourceOptions = (m: ModelDef) => (["vdb", "wvdb"] as Source[]).filter((s) => hasSource(m, s)).map((s) => ({ value: s, label: SOURCE_LABEL[s] }));
+  const sourceOptions = (m: ModelDef) =>
+    (["vdb", "wvdb"] as Source[])
+      .filter((s) => hasSource(m, s))
+      .map((s) => ({ value: s, label: s === "wvdb" && !hasWvdbFile(m) ? ".wvdb (bake in a worker, stream LODs)" : SOURCE_LABEL[s] }));
   const sourceRow = panel.select<Source>("source", "source", sourceOptions(available.find((m) => m.id === controls.model)!), controls.source, (v) => {
     controls.source = v;
     loadModel(controls.model).catch((err: unknown) => ui.fail(errorText(err)));

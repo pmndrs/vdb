@@ -882,3 +882,5 @@ From v1; details in docs/archive/handoffs/.
   reference at 3 % takes ~2 h even at 8 spp per dispatch: keep it with `--reuse`, and run the other groups in parallel
   with `--out=<another dir>` (merge by copying the `reference-*.json` and a `--reuse` pass). The page wait follows the cap
   (3 × budget + 1 h); before K6.R2 a fixed 1 h wait killed long references.
+- Vite's dev server answers `HEAD` without a `content-length`: size a served fixture with a GET (`page.request.get`)
+  in e2e, not `head()` (`Number(undefined)` is NaN).

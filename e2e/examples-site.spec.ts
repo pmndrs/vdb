@@ -132,6 +132,29 @@ test.describe("examples site", () => {
     });
   }
 
+  // G14b-a: the hosted site ships sphere_points.vdb but no .wvdb bake; ?source=wvdb bakes it in a worker.
+  test("demo 14 ?source=wvdb bakes sphere_points in the page and streams it", async ({ page }) => {
+    const seen = watch(page);
+    await page.goto(`${SITE}/src/demos/14-points/index.html?presentation=readback&still=1&source=wvdb`);
+    await page.waitForFunction(
+      () => {
+        const s = (window as unknown as { __DEMO14__?: { error?: unknown; ready?: boolean } }).__DEMO14__;
+        return !!s && ((s.error !== undefined && s.error !== null && s.error !== "") || s.ready === true);
+      },
+      undefined,
+      { timeout: Number(process.env["WEBVDB_SMOKE_TIMEOUT_MS"] ?? 900_000) },
+    );
+    const state = await page.evaluate(() => (window as unknown as { __DEMO14__: { error?: unknown; info: Record<string, unknown> } }).__DEMO14__);
+    const detail = JSON.stringify({ error: state.error, info: state.info, errors: seen.errors, outside: seen.outside }, null, 2);
+    expect(state.error ?? null, detail).toBeFalsy();
+    expect(seen.errors, detail).toEqual([]);
+    expect(seen.outside, detail).toEqual([]);
+    expect(state.info["source"], detail).toBe("wvdb");
+    expect((state.info["stream"] as { from: string; lods: number[] }).from, detail).toBe("page-bake");
+    expect((state.info["stream"] as { from: string; lods: number[] }).lods, detail).toEqual([154, 1_072, 8_576]);
+    expect(state.info["drawn"], detail).toBe(9_802);
+  });
+
   for (const demo of [DEMOS[0]!, DEMOS[10]!, DEMOS[15]!]) {
     test(`demo ${demo.n} shows the no-WebGPU card without navigator.gpu`, async ({ page }) => {
       await page.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true }));
