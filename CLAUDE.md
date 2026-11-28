@@ -633,6 +633,18 @@ From v1; details in docs/archive/handoffs/.
   barely moves our trained network (2 / 16384 values over the bar, need > 16): a mutation on a hidden weight depends on the data.
 - K6.11a: `wvdbPrefixLength`, `nvdbResponseLength` and `vdbMakeFpNLeafCodec` are tools internals (D36): tests and scripts import
   them from `src/tools/internal.ts` / `dist/tools/internal.js`; `./three` imports `nvdbResponseLength` from `../tools/nvdb-stream.js`.
+- K3.2f brick cache (`vdbSparseSource` internal `brickCache: 'f32' | 'f16'`): a page the sampler reads in frame k is
+  resident from about frame k + 3 (the marks are copied out at the next update, mapped at the one after, applied at the
+  third), and a miss reads the tree. A harness that must sample bricks draws warm frames first and settles the core source
+  between them (`?brickWarm=N` in k3-frame, k3-timing, k6-scene, k3-frame-shadows): give the cache-off comparison the same
+  `brickWarm` (temporal history and AO move with extra frames). Its `fillsLast` / `misses` counters describe the last
+  APPLIED observation, which can predate the samples you just changed (`warm()` in `k3-brick.ts` waits for `misses` 0).
+- The brick cache adds two storage buffers to the sparse group 2 (pages read-only, marks read_write) when on: three in a
+  frame kernel with the pool's. D10's one-buffer rule is the VDB module's; off, group 2 is the K6.7 layout byte for byte.
+- macOS has no `timeout` command: a background `timeout 1500 npx playwright …` exits 127 at once (the log says
+  "command not found"); run Playwright without it.
+- Port 5354 was held by another agent's Vite (K6.Nb `refrun`) during K3.2f; `lsof -a -p <pid> -d cwd` showed whose.
+  Check right before each run, not once per task.
 - Issue #2: the reference kernel is deterministic per seed: pooling two runs of one `?seed=` counts the same paths twice and
   understates the error you compute. Give each round its own seed
   (`scripts/k6/stochastic-ab.mjs`). On this machine paired ratios hold within a session but absolute batch rates drift

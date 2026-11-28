@@ -6,6 +6,7 @@
 //
 //   node scripts/k3/time-hardware.mjs                 # starts its own Vite server
 //   node scripts/k3/time-hardware.mjs --only=hdda     # one group: hdda | gap | pyramid | k3frame | bench, sampling (K3.2d, opt-in)
+//   node scripts/k3/time-hardware.mjs --only=brick --quiet   # K3.2f: the brick cache A/B (tree vs brick f32 vs brick f16, opt-in)
 //   options: --frames=30 --warmup=10 --port=5443 --base=http://127.0.0.1:5173 (reuse a server)
 //            --quiet (you assert nothing else is using the GPU: drops the 'provisional' label)
 //            --note="..." (recorded with the results) --allow-swiftshader --small (debug the script itself
@@ -68,15 +69,19 @@ if (group("k3frame") && fixture("k3/bunny_cloud.wvdb")) {
     runs.push({ group: "k3frame", key: `step3-default-dir-isolated/${source}`, page: "k3-frame", state: "__VDB_K3_FRAME__", query: `scene=step3-default-dir-isolated&source=${source}&timing=1&${SMALL ? "w=320&h=180&froxels=64x64x16" : "w=1920&h=1080"}&timingFrames=${FRAMES}&timingWarmup=${WARMUP}` });
   }
 }
-if (group("sampling") && ONLY) {
+// K3.2d / K3.2f sampling variants: `brick32` / `brick16` are the K3.2f brick cache (f32: bit-identical; f16: one filtered
+// fetch) on the K3.2d defaults; k3-timing's warmup frames fill it, and the result records its counters (misses left).
+const SAMPLING_Q = { base: "fast=0&cache=0", fast: "fast=1&cache=0", cache: "fast=0&cache=1", fastcache: "fast=1&cache=1", brick32: "fast=1&cache=1&brick=f32", brick16: "fast=1&cache=1&brick=f16" };
+for (const g of ["sampling", "brick"]) {
+  if (!group(g) || !ONLY) continue;
   // K3.2d: the sparse level-0 sampling candidates (fastTrilinear, cacheAccessor) in the real passes, HDDA off, vs dense.
-  // Opt-in (--only=sampling); --sampling-assets= limits the assets, --sampling-variants= the variants (base,fast,cache,fastcache).
+  // Opt-in (--only=sampling); --sampling-assets= limits the assets, --sampling-variants= the variants (base,fast,cache,fastcache,
+  // brick32,brick16). K3.2f: --only=brick is the same with the variants fastcache,brick32,brick16 (the brick cache A/B, K6.T).
   const sa = String(arg("sampling-assets", "")).split(",").filter(Boolean);
-  const sv = String(arg("sampling-variants", "base,fast,cache,fastcache")).split(",").filter(Boolean);
-  const Q = { base: "fast=0&cache=0", fast: "fast=1&cache=0", cache: "fast=0&cache=1", fastcache: "fast=1&cache=1" };
+  const sv = String(arg("sampling-variants", g === "brick" ? "fastcache,brick32,brick16" : "base,fast,cache,fastcache")).split(",").filter(Boolean);
   for (const asset of sa.length ? sa : assets) for (const lighting of ["frame", "volume"]) {
     runs.push({ group: "sampling", key: `${asset}/${lighting}/dense`, page: "k3-timing", query: `asset=${asset}&source=dense&lod=pyramid&hdda=0&lighting=${lighting}&${HD}` });
-    for (const v of sv) runs.push({ group: "sampling", key: `${asset}/${lighting}/${v}`, page: "k3-timing", query: `asset=${asset}&source=sparse&lod=pyramid&hdda=0&lighting=${lighting}&${Q[v]}&${HD}` });
+    for (const v of sv) runs.push({ group: "sampling", key: `${asset}/${lighting}/${v}`, page: "k3-timing", query: `asset=${asset}&source=sparse&lod=pyramid&hdda=0&lighting=${lighting}&${SAMPLING_Q[v]}&${HD}` });
   }
 }
 if (group("custom") && ONLY) {
@@ -235,7 +240,9 @@ function markdown(report) {
       lines.push(`| ${asset} | ${lighting} | ${variants.map((v) => f2(pass(v))).join(" | ")} | ${variants.map((v) => f2(res(v).frameWallMs)).join(" | ")} |`);
     }
     lines.push("", "Per-pass medians (ms):", "");
-    for (const r of sampling) lines.push(`- ${r.key}: ${JSON.stringify(r.result?.passesMs ?? {})}${r.result?.error ? ` ERROR ${r.result.error.split("\n")[0]}` : ""}`);
+    // K3.2f: a brick-cache run records its counters (misses / overflow at the measured frames: 0 = every level-0 read hit).
+    const brick = (r) => (r.result?.brick ? ` brick ${JSON.stringify({ resident: r.result.brick.resident, misses: r.result.brick.misses, overflow: r.result.brick.overflow, fills: r.result.brick.fills, atlasMiB: +(r.result.brick.bytes.atlas / 2 ** 20).toFixed(1) })}` : "");
+    for (const r of sampling) lines.push(`- ${r.key}: ${JSON.stringify(r.result?.passesMs ?? {})}${brick(r)}${r.result?.error ? ` ERROR ${r.result.error.split("\n")[0]}` : ""}`);
     lines.push("");
   }
   const custom = by("custom");

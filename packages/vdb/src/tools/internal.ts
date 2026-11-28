@@ -180,6 +180,23 @@ export {
 } from "./frame/sparse.js";
 export type { VDBFloatMipAtlas, VDBBoxPyramidOptions, VDBBoxPyramid, VDBSparseChannelCpu, VDBSparseVolumeCpu, VDBSparseSampleCpu } from "./frame/sparse.js";
 export { vdbBoxPyramidLayout, vdbPyramidLevelSize, vdbPackPyramidBlocks } from "./frame/pyramid-layout.js";
+export {
+  VDB_BRICK_BLOCK,
+  VDB_BRICK_NO_PAGES,
+  VDB_BRICK_SIDE,
+  VDB_BRICK_TEXELS,
+  VDBBrickResidency,
+  vdbBrickFillCpu,
+  vdbBrickFromHalf,
+  vdbBrickHalfBound,
+  vdbBrickOrigin,
+  vdbBrickPageCpu,
+  vdbBrickPageLayout,
+  vdbBrickSampleCpu,
+  vdbBrickTaps,
+  vdbBrickToHalf,
+} from "./frame/brick-cache.js";
+export type { VDBBrickObservation, VDBBrickPageLayout } from "./frame/brick-cache.js";
 export type { VDBBoxPyramidLayout, VDBPyramidAtlasLevel, VDBPyramidPacking } from "./frame/pyramid-layout.js";
 export {
   vdbFrameGridCascades,

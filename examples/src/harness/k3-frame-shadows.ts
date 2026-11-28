@@ -30,6 +30,7 @@ import { readWvdb, wvdbDenseToNvdb, wvdbDenseVolume, writeWvdb, vdbSrgbOetf, typ
 import { readAtlas } from "./k3-frame-lighting.js";
 import cloudUrl from "../../../packages/vdb/test/tools/fixtures/wvdb/cloud_04_variant_0000.wvdb?url";
 import explosionUrl from "../../../packages/vdb/test/tools/fixtures/wvdb/ground_explosion_0010.wvdb?url";
+import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
 
 type V3 = [number, number, number];
 
@@ -38,6 +39,8 @@ interface Result {
   error?: string;
   adapter?: string;
   case?: string;
+  /** K3.2f (`?brick=`, sparse): the brick cache's counters after the `?brickWarm=` frames. */
+  brick?: ReturnType<typeof brickCounters>;
   width?: number;
   height?: number;
   rgba?: string;
@@ -188,6 +191,7 @@ async function makeSource(renderer: WebGPURenderer, device: GPUDevice, dense: Wv
     ...(flames ? { auxIndexBoxes: { emission: flames.textureIndexBox } } : {}),
     stats: { meanNonZero: dense.meanDensity, max: dense.maxDensity, activeVoxels: dense.activeTexels },
     ...(dense.bbox ? { bbox: dense.bbox as [V3, V3] } : {}),
+    ...brickOptions(),
   });
 }
 
@@ -292,6 +296,9 @@ async function runShadow(renderer: WebGPURenderer, device: GPUDevice): Promise<v
     return readLinear(renderer, rt);
   };
 
+  // K3.2f: `?brickWarm=N` frames first (the brick cache fills; a cache-off comparison draws the same frames)
+  await brickWarm(frame, fr, [volume]);
+  result.brick = brickCounters(fr, [volume]);
   // The first frame puts the filter on the light (in the proxy's onBeforeRender, after the ground drew); the receivers
   // build with it on the next frame, whose first receiver draws the maps (budget 1: one piece per render).
   for (let i = 0; i < 2 + CASCADES; i++) await frame();
@@ -645,6 +652,9 @@ async function runEmission(renderer: WebGPURenderer, device: GPUDevice): Promise
     return readLinear(renderer, rt);
   };
 
+  // K3.2f: `?brickWarm=N` frames first (the brick cache fills; a cache-off comparison draws the same frames)
+  await brickWarm(frame, fr, [volume]);
+  result.brick = brickCounters(fr, [volume]);
   await frame();
   const on = await frame();
   const onAgain = await frame();

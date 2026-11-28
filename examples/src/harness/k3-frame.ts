@@ -77,6 +77,7 @@ import {
   type VDBFrameVec3,
 } from "../../../packages/vdb/src/tools/internal.js";
 import cloudWvdbUrl from "../../../packages/vdb/test/tools/fixtures/wvdb/cloud_04_variant_0000.wvdb?url";
+import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
 
 
 interface SceneDef {
@@ -301,6 +302,8 @@ const HIS_SCENES: Record<string, SceneDef> = {
 interface Result {
   done: boolean;
   error?: string;
+  /** K3.2f: the brick cache's counters after the `?brickWarm=` frames (`?brick=`). */
+  brick?: ReturnType<typeof brickCounters>;
   /** K6.Q1b: the 'frame' shadow grid side the core used (`shadowResolution`, or the size-adaptive side). */
   shadowGridResolution?: number;
   adapter?: string;
@@ -814,6 +817,7 @@ async function main(): Promise<void> {
       indexBox: grid.textureIndexBox,
       stats: { meanNonZero: dense.meanDensity, max: dense.maxDensity, activeVoxels: dense.activeTexels },
       ...(dense.bbox ? { bbox: dense.bbox as [[number, number, number], [number, number, number]] } : {}),
+      ...brickOptions(),
     });
   } else {
     source = vdbDenseTextures(dense);
@@ -1042,6 +1046,10 @@ async function main(): Promise<void> {
     if (frames++ === 0) result.firstFrameMs = performance.now() - t0;
     return out;
   }
+
+  // K3.2f: `?brickWarm=N` frames first (the brick cache fills; the cache-off comparison draws the same frames)
+  await brickWarm(frame, frameRenderer, volumes);
+  result.brick = brickCounters(frameRenderer, volumes);
 
   // K6.2b: the core reduces the environment on the GPU (no readback): its lights exist in the first frame; read the
   // environment buffer once for the report
