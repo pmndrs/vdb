@@ -112,6 +112,8 @@ Build the bricks for the same `outside` as the module. Outside the walk's box th
 `pool.buildMajorant(id, options)` builds the same bounds on the GPU instead (same options; recorded by the next
 `pool.update(encoder)`, rebuilt after each `replace`), for a host that rebuilds bricks per frame.
 
+Live: [path-traced cloud](https://pmndrs.github.io/vdb/examples/src/demos/18-path-traced-cloud/index.html) (demo 18, source in `examples/src/demos/18-path-traced-cloud`) is a complete delta / ratio tracker on this profile.
+
 ## The lean reader
 
 `reader: 'lean'` swaps the audited PNanoVDB accessor for a compact descent with a one-leaf cache: `read` for Float is
