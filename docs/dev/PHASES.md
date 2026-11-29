@@ -107,7 +107,9 @@ Done 2026-11-19. Parity against his renderer at 75e7345 on the Apple GPU (Chrome
 (Steps 1, 3, 4, 5, 6) pass the strict bar; 46/48 bit-identical (white smoke max 1/255; two-bunnies 52.6 dB, his
 timer-driven second bunny). Step 7: level-set silhouette IoU 0.994 / 0.996, point count 9,802 = his. Timing gates
 deferred (D25); HDDA off (D30/D31). K3.2f (2026-11-29): the sparse brick cache is built and proven (f32 bit-identical, f16
-bounded) as an internal option; its default waits for the K6.T timing (K3.2f-a), which also times a moving camera (k3-timing `?orbit=`, K3.2f-c). 2026-11-29 (K3.9, non-timing): named WDAS presets `k3.9-his` / `k3.9-fast`, 1080p
+bounded) as an internal option; its default waits for the K6.T timing (K3.2f-a), which also times a moving camera (k3-timing `?orbit=`, K3.2f-c). K3.2f-e (2026-11-29): its working set is the gather's level-0 reads
+alone (the grid density pass reads the pyramid); the 64 MiB default fits the medium clouds, WDAS overflows any atlas the
+device allows. 2026-11-29 (K3.9, non-timing): named WDAS presets `k3.9-his` / `k3.9-fast`, 1080p
 goldens per lighting mode (SwiftShader, macOS, `e2e/k3-9-wdas.spec.ts`) and the A/B image record
 (`docs/dev/research/k3-9-ab.json`); the ≥ 60 fps 1080p gate waits for a quiet machine (D25). K3.9-a (misc-1129): the
 'frame' gap to the reference is the 64³ shadow grid (30.84 dB alone) far more than froxels and steps (38.24 dB). K3.7c: surface-nets mesh

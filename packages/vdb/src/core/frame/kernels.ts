@@ -11,6 +11,8 @@
 import { VDBError } from "../errors.js";
 import type { VDBSlot } from "../types.js";
 import type { VDBVolumeSource } from "../source/types.js";
+import type { VDBSparseSourceWgslInternalOptions } from "../source/sparse.js";
+import type { VDBBrickKernel } from "../../tools/frame/brick-cache.js";
 import { frameChunksWgsl } from "./wgsl/chunks.js";
 import { GATHER_BINDINGS, vdbFrameGatherWgsl } from "./wgsl/gather.js";
 import {
@@ -92,8 +94,11 @@ export interface VDBFrameGatherKey {
   readonly stochastic?: boolean;
 }
 
-/** The source's VDB module (sparse, K6.7) and its `vdbSrc*` WGSL at group 2, then the frame uniforms. */
-function sourcePrelude(source: VDBVolumeSource, maxVolumes: number | undefined, environment = false, stochastic = false): string {
+/**
+ * The source's VDB module (sparse, K6.7) and its `vdbSrc*` WGSL at group 2, then the frame uniforms. K3.2f-e: `kernel`
+ * names the kernel for the sparse source's brick cache (which kernels mark; a dense source ignores it).
+ */
+function sourcePrelude(source: VDBVolumeSource, maxVolumes: number | undefined, kernel: VDBBrickKernel, environment = false, stochastic = false): string {
   // One VDB module per shader (design §5.1): a sparse source (K6.7) gives it; a dense source has none.
   const withModule = source as VDBVolumeSource & { moduleWgsl?: (slot: VDBSlot) => string };
   if (source.kind !== "dense" && typeof withModule.moduleWgsl !== "function") {
@@ -101,9 +106,14 @@ function sourcePrelude(source: VDBVolumeSource, maxVolumes: number | undefined, 
   }
   return [
     ...(typeof withModule.moduleWgsl === "function" ? [withModule.moduleWgsl(SOURCE_SLOT)] : []),
-    source.wgsl({ slot: SOURCE_SLOT, profile: "march", ...(stochastic ? { stochastic: true } : {}) }),
+    source.wgsl(sourceWgslOptions(kernel, stochastic)),
     vdbFrameUniformsWgsl(maxVolumes ?? VDB_FRAME_MAX_VOLUMES, { environment }),
   ].join("\n");
+}
+
+/** The `source.wgsl()` options of a frame kernel (K3.2f-e: with the brick cache's kernel name). */
+function sourceWgslOptions(kernel: VDBBrickKernel, stochastic: boolean): VDBSparseSourceWgslInternalOptions {
+  return { slot: SOURCE_SLOT, profile: "march", ...(stochastic ? { stochastic: true } : {}), brickKernel: kernel };
 }
 
 /** The gather kernel's WGSL for `source` (its `vdbSrc*` at group 2). */
@@ -113,7 +123,7 @@ export function vdbFrameGatherKernelWgsl(source: VDBVolumeSource, key: VDBFrameG
     key.lighting === "frame"
       ? vdbFrameLightingGatherWgsl({ multi: key.multi, channels: source.channels, hook, spectral: !!key.spectral, stochastic: !!key.stochastic })
       : vdbFrameGatherWgsl({ multi: key.multi, channels: source.channels, hook, spectral: !!key.spectral, stochastic: !!key.stochastic });
-  return `${sourcePrelude(source, key.maxVolumes, true, !!key.stochastic)}\n${body}`;
+  return `${sourcePrelude(source, key.maxVolumes, "gather", true, !!key.stochastic)}\n${body}`;
 }
 
 /** The source layout part of a label: its kind, channels and LOD levels. */
@@ -169,7 +179,7 @@ export function vdbFrameGridDensitySpec(source: VDBVolumeSource, key: VDBFrameGr
   if (key.spectral) group1.push({ binding: b.absorption, visibility: STAGE.COMPUTE, storageTexture: { access: "write-only", format: "rgba16float", viewDimension: "3d" } });
   return {
     label: `vdb frame grid density${key.multi ? " (multi-group)" : ""}${key.spectral ? " (spectral)" : ""}; ${sourceChannels(source)}`,
-    code: `${sourcePrelude(source, key.maxVolumes)}\n${vdbFrameGridDensityWgsl({ multi: key.multi, channels: source.channels, spectral: !!key.spectral })}`,
+    code: `${sourcePrelude(source, key.maxVolumes, "grid")}\n${vdbFrameGridDensityWgsl({ multi: key.multi, channels: source.channels, spectral: !!key.spectral })}`,
     entryPoint: "vdbFrameGridDensityCs",
     groups: [GROUP0_LAYOUT, { entries: group1 }, { entries: source.layoutEntries(SOURCE_SLOT, STAGE.COMPUTE) }],
   };
@@ -359,7 +369,7 @@ export function vdbFrameEmissionDirectionSpec(source: VDBVolumeSource, key: { ma
   if (!source.channels.emission) throw new VDBError("VDB_BAD_OPTION", "vdbFrameEmissionDirectionSpec: the source has no emission channel.");
   const b = EMISSION_DIRECTION_BINDINGS;
   const hook = key.hook ?? null;
-  const code = `${sourcePrelude(source, key.maxVolumes)}
+  const code = `${sourcePrelude(source, key.maxVolumes, "emission")}
 ${frameChunksWgsl(["constants", "froxel", "box", "lod"])}
 @group(1) @binding(${b.volumes}) var<uniform> vdbFrameVolumes: VdbFrameVolumes;
 ${vdbFrameSourceFunctionsWgsl(source.channels, { lutBinding: b.lut, hook })}

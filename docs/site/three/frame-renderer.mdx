@@ -101,7 +101,9 @@ sources ignore it.
 A sparse source's level-0 samples walk the tree (8 lower-node lookups per trilinear sample), which is most of the gap
 to a dense source. An experimental brick cache that reads the touched leaves from a dense atlas instead (bit-identical
 in f32, one filtered fetch in f16) exists as an internal option until it is timed on a quiet machine; it is not part of
-the public API yet.
+the public API yet. Its working set is the level-0 blocks the froxels read: a medium cloud fits its default 64 MiB
+atlas, a very large one seen up close (the WDAS cloud at 512 × 512 froxels) does not, and then most samples still walk
+the tree.
 
 ### Dense sequences and sparse copies
 

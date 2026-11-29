@@ -292,6 +292,7 @@ export class VDBFrameRenderer {
       auxBoxes?: Record<"mask" | "albedo" | "emission", VDBIndexBox | null>;
       pyramidOptions?: { pyramidMax?: number };
       brickCache?: "off" | "f32" | "f16";
+      brickOptions?: Record<string, unknown>;
     };
     const pool = three.grids.pool as unknown as VDBGridPool;
     const types = (three.grids.options as { types?: readonly VDBGridTypeName[] }).types;
@@ -304,7 +305,7 @@ export class VDBFrameRenderer {
       ...(three.pyramidOptions?.pyramidMax !== undefined ? { pyramidMax: three.pyramidOptions.pyramidMax } : {}),
       ...(types ? { types } : {}),
       // K3.2f (internal): the brick cache; absent when off, so the key (and the source) is the one without it
-      ...(three.brickCache && three.brickCache !== "off" ? { brickCache: three.brickCache } : {}),
+      ...(three.brickCache && three.brickCache !== "off" ? { brickCache: three.brickCache, ...three.brickOptions } : {}),
     };
     const key = JSON.stringify(options);
     let byKey = this.#sparseSources.get(pool);

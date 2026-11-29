@@ -1008,3 +1008,12 @@ From v1; details in docs/archive/handoffs/.
 - dipole-oracle.mjs's single-scattering share equals the report reference's to 0.1 point on the bunnies (59.3 / 59.2 %
   dual-lobe, 45.6 / 45.5 % HG): its frame-bias columns compare directly with report rows of the same scene and camera.
   `--positions` writes each sample's collision point beside the records.
+- K3.2f-e: a sparse 'coarse-pyramid' source's brick working set is the GATHER's: a froxel below the pyramid base L₀ reads
+  level 0 (blended toward the base), so at his froxel density WDAS (L₀ 3) marks 210k of its 213k pages. The 'frame' grid
+  density pass reads its cells at their lod, which at `shadowResolution` 64 is ≥ L₀ (the pyramid): it marks no page, and it
+  runs only when the grid is redrawn (`jitter` redraws it every frame); the emission direction pass marks only on probe
+  redraws. Count per kernel with `?brickStats=1` (`kernelMarks`); a redraw-only pass shows in `markedPeak`, not `marked`
+  (the last applied window). `scripts/k3/brick-working-set.mjs` prints the rows.
+- `brickKernels` (internal) changes which kernels mark, not the values: a page is resident only with the current image's
+  brick, so a kernel reading it without marking reads the same values, and a miss reads the tree. A test of a non-marking
+  kernel must look at the residency and the marks (k3-brick `?phase=kernels`), never only at the image.

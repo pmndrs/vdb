@@ -145,6 +145,19 @@ export interface VDBSparseSourceOptions {
 export interface VDBThreeSparseSourceInternalOptions extends VDBSparseSourceOptions {
   /** `'off'` (default), `'f32'` (bit-identical to the tree) or `'f16'` (one filtered fetch, bounded). */
   brickCache?: "off" | "f32" | "f16";
+  /** K3.2f-e: the core source's `brickKernels`, `brickMarkStats`, `brickCapacity` and `brickBudget` (with `brickCache`). */
+  brickKernels?: "all" | "gather-marks" | "gather-only";
+  brickMarkStats?: boolean;
+  brickCapacity?: number;
+  brickBudget?: number;
+}
+
+/** K3.2f-e: the brick cache options a three source passes to its core source (absent ones keep the core defaults). */
+export interface VDBThreeBrickOptions {
+  readonly brickKernels?: "all" | "gather-marks" | "gather-only";
+  readonly brickMarkStats?: boolean;
+  readonly brickCapacity?: number;
+  readonly brickBudget?: number;
 }
 
 /** What the source needs from a pool: `info` and the ids' grids (a `VDBGridPool`). */
@@ -270,6 +283,8 @@ class SparseSource implements VDBThreeSparseSource {
   readonly pyramidOptions: { readonly pyramidMax?: number };
   /** K3.2f (internal): the core source's brick cache. */
   readonly brickCache: "off" | "f32" | "f16";
+  /** K3.2f-e (internal): the core source's other brick options (validated by the core source). */
+  readonly brickOptions: VDBThreeBrickOptions;
   layoutUpdates = 0;
   /** G16a: the newest channel imageRevision the layout describes, the pool revision last checked. */
   #layoutRevision = -1;
@@ -304,6 +319,13 @@ class SparseSource implements VDBThreeSparseSource {
     const brickCache = (o as VDBThreeSparseSourceInternalOptions).brickCache ?? "off";
     if (brickCache !== "off" && brickCache !== "f32" && brickCache !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(brickCache)}.`);
     this.brickCache = brickCache;
+    const io = o as VDBThreeSparseSourceInternalOptions;
+    this.brickOptions = Object.freeze({
+      ...(io.brickKernels !== undefined ? { brickKernels: io.brickKernels } : {}),
+      ...(io.brickMarkStats !== undefined ? { brickMarkStats: io.brickMarkStats } : {}),
+      ...(io.brickCapacity !== undefined ? { brickCapacity: io.brickCapacity } : {}),
+      ...(io.brickBudget !== undefined ? { brickBudget: io.brickBudget } : {}),
+    });
     const followImage = o.followImage ?? false;
     if (typeof followImage !== "boolean") throw bad("followImage must be a boolean.");
     if (followImage) {

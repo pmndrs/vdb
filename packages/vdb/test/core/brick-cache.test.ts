@@ -2,19 +2,25 @@
  * K3.2f: the core sparse source's brick cache (`brickCache: 'f32' | 'f16'`, internal) on the recording fake device:
  * off is the K6.7 source byte for byte; on, the WGSL and the group-2 layout gain the pages, marks and atlas (and the
  * f16 sampler); the page table follows the marks the sampler leaves (written here into the marks buffer by hand, as
- * the GPU would), with the fill jobs, evictions, image changes and layout changes. Kernels do not run on the fake:
- * the GPU parity probe is e2e/k3-brick.spec.ts, the allocator's own tests test/tools/brick-cache.test.ts.
+ * the GPU would), with the fill jobs, evictions, image changes and layout changes. K3.2f-e: which frame kernels
+ * read and mark (`brickKernels`), the per-kernel mark sections (`brickMarkStats`) and their counters. Kernels do not
+ * run on the fake: the GPU parity probe is e2e/k3-brick.spec.ts, the allocator's own tests
+ * test/tools/brick-cache.test.ts.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { VDBGridPool } from "../../src/core/index.js";
 import {
   sparseSourceWgsl,
   vdbBrickFillWgsl,
+  vdbFrameEmissionDirectionSpec,
+  vdbFrameGatherSpec,
+  vdbFrameGridDensitySpec,
   vdbSparseBrickCache,
   vdbSparseBrickCacheInfo,
   vdbSparseSource,
   type VDBSparseSource,
   type VDBSparseSourceInternalOptions,
+  type VDBSparseSourceWgslInternalOptions,
 } from "../../src/core/internal.js";
 import { vdbBrickOrigin, vdbBrickPageLayout, vdbBuildFromDense } from "../../src/tools/internal.js";
 import { computeFake, type FakePass } from "./fake-compute.js";
@@ -357,5 +363,141 @@ describe("brick cache page table (K3.2f)", () => {
     frame(small);
     expect(vdbSparseBrickCacheInfo(small)!.volumesWithoutPages).toBe(1);
     expect(bricks(small).region(0)!.base).toBe(-1);
+  });
+});
+
+/** K3.2f's level-0 read (marks, then the brick, else the tree): the 'all' WGSL keeps this text byte for byte. */
+const K32F_LEVEL0 = `        let page = h.x + c.x + (c.y + c.z * h.z) * h.y;
+        let bit = 1u << (page & 31u);
+        if (atomicLoad(&vdbSrcBrickMarks[page >> 5u]) & bit) == 0u {
+            atomicOr(&vdbSrcBrickMarks[page >> 5u], bit);
+        }
+        let e = vdbSrcBrickPages[256u + page];
+        if e != 0u {
+            return vdbSrcBrickSample(e - 1u, p);
+        }
+    }
+    return vdbSrcLevel0(g, p);`;
+
+describe("brick cache kernels (K3.2f-e)", () => {
+  const slot = { group: 2, firstBinding: 0 };
+  const level0 = (wgsl: string) => wgsl.slice(wgsl.indexOf("fn vdbSrcBrickLevel0"), wgsl.indexOf("\n}", wgsl.indexOf("fn vdbSrcBrickLevel0")) + 2);
+  const kernelWgsl = (source: VDBSparseSource, brickKernel?: "gather" | "grid" | "emission") =>
+    source.wgsl({ slot, profile: "march", ...(brickKernel ? { brickKernel } : {}) } as VDBSparseSourceWgslInternalOptions);
+
+  it("'all' without stats is the K3.2f WGSL for every kernel; the frame specs name their kernel", () => {
+    const a = pool.add(image([16, 16, 16], [0, 0, 0]));
+    const e = pool.add(image([16, 16, 16], [0, 0, 0], 4));
+    for (const brickCache of ["f32", "f16"] as const) {
+      const source = vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"], brickCache } as VDBSparseSourceInternalOptions);
+      source.volume({ density: a, emission: e }, { stats: STATS });
+      const base = kernelWgsl(source);
+      expect(base).toContain(K32F_LEVEL0);
+      for (const k of ["gather", "grid", "emission"] as const) expect(kernelWgsl(source, k)).toBe(base);
+      // The specs: the gather, grid density and emission direction kernels each carry the source's (same) text.
+      for (const spec of [vdbFrameGatherSpec(source, { multi: false, lighting: "frame" }), vdbFrameGridDensitySpec(source, { multi: false }), vdbFrameEmissionDirectionSpec(source, {})]) {
+        expect(spec.code).toContain(K32F_LEVEL0);
+      }
+      source.dispose();
+    }
+  });
+
+  it("'gather-marks': only the gather marks, every kernel reads bricks; 'gather-only': the others read the tree", () => {
+    const a = pool.add(image([16, 16, 16], [0, 0, 0]));
+    const e = pool.add(image([16, 16, 16], [0, 0, 0], 4));
+    const marks = (w: string) => (level0(w).match(/atomicOr\(/g) ?? []).length;
+    const reads = (w: string) => (level0(w).match(/vdbSrcBrickSample\(/g) ?? []).length;
+    for (const brickKernels of ["gather-marks", "gather-only"] as const) {
+      const source = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f32", brickKernels } as VDBSparseSourceInternalOptions);
+      source.volume({ density: a, emission: e }, { stats: STATS });
+      const gather = vdbFrameGatherSpec(source, { multi: false, lighting: "frame" }).code;
+      const grid = vdbFrameGridDensitySpec(source, { multi: false }).code;
+      const emission = vdbFrameEmissionDirectionSpec(source, {}).code;
+      expect([marks(gather), reads(gather)], brickKernels).toEqual([1, 1]);
+      expect(gather).toContain(K32F_LEVEL0);
+      const other = brickKernels === "gather-marks" ? [0, 1] : [0, 0];
+      expect([marks(grid), reads(grid)], brickKernels).toEqual(other);
+      expect([marks(emission), reads(emission)], brickKernels).toEqual(other);
+      if (brickKernels === "gather-only") expect(level0(grid)).toBe("fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {\n    return vdbSrcLevel0(g, p);\n}");
+      // One group-2 layout for every kernel (the bind group is shared), names clean.
+      expect(wgslNameProblems(source.moduleWgsl(slot) + kernelWgsl(source, "grid"))).toEqual([]);
+      expect(() => kernelWgsl(source, "slice" as never)).toThrow(/brickKernel/);
+      source.dispose();
+    }
+    expect(() => vdbSparseSource(pool, { brickCache: "f32", brickKernels: "grid" } as unknown as VDBSparseSourceInternalOptions)).toThrow(/brickKernels/);
+    expect(() => vdbSparseSource(pool, { brickCache: "f32", brickMarkStats: 1 } as unknown as VDBSparseSourceInternalOptions)).toThrow(/brickMarkStats/);
+    // Off: the kernel name changes nothing (the K6.7 text).
+    const off = vdbSparseSource(pool, { lod: "none", types: ["float"] });
+    expect(kernelWgsl(off, "grid")).toBe(kernelWgsl(off));
+  });
+
+  /** Sets the marks of `pages` in `section` of a stats marks buffer (3 sections), as the kernel of that section would. */
+  function markIn(section: number, pages: readonly number[]): void {
+    const b = marksBuffer();
+    const w = b.words();
+    const sectionWords = b.size / 4 / 3;
+    for (const p of pages) w[section * sectionWords + (p >> 5)] = w[section * sectionWords + (p >> 5)]! | (1 << (p & 31));
+  }
+
+  it("brickMarkStats: one marks section per kernel at the WGSL's address, counted per kernel; the policy picks which take bricks", async () => {
+    const a = pool.add(image([40, 40, 40], [0, 0, 0])); // 5³ = 125 pages: 4 words, 16 bytes a section
+    for (const brickKernels of ["all", "gather-marks"] as const) {
+      const source = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f32", brickKernels, brickMarkStats: true } as VDBSparseSourceInternalOptions);
+      source.volume({ density: a }, { stats: STATS });
+      // The WGSL: each kernel its section of three, split by arrayLength.
+      const words = ["gather", "grid", "emission"].map((k, i) => {
+        const w = level0(kernelWgsl(source, k as "gather"));
+        expect(w, k).toContain(`let word = ${i}u * (arrayLength(&vdbSrcBrickMarks) / 3u) + (page >> 5u);`);
+        return (w.match(/atomicOr\(&vdbSrcBrickMarks\[word\], bit\)/g) ?? []).length;
+      });
+      expect(words).toEqual([1, 1, 1]);
+      frame(source);
+      expect(marksBuffer().size).toBe(3 * 16);
+      const gather = [0, 1, 2, 64];
+      const grid = [1, 2, 3, 100, 124];
+      const emission = [2, 64, 5];
+      markIn(0, gather);
+      markIn(1, grid);
+      markIn(2, emission);
+      await cycle(source);
+      const info = vdbSparseBrickCacheInfo(source)!;
+      const km = info.kernelMarks!;
+      expect(info.kernels).toBe(brickKernels);
+      expect(km.union).toBe(8); // 0, 1, 2, 3, 5, 64, 100, 124
+      expect([km.gather.marked, km.grid.marked, km.emission.marked]).toEqual([4, 5, 3]);
+      expect([km.gather.markedPeak, km.grid.markedPeak, km.emission.markedPeak, km.unionPeak]).toEqual([4, 5, 3, 8]);
+      expect([km.gather.only, km.grid.only, km.emission.only]).toEqual([1, 3, 1]); // 0 | 3, 100, 124 | 5
+      expect([km.gather.misses, km.grid.misses, km.emission.misses]).toEqual([4, 5, 3]);
+      if (brickKernels === "all") {
+        expect([info.marked, info.resident, km.gather.fillsLast, km.grid.fillsLast, km.emission.fillsLast]).toEqual([8, 8, 4, 5, 3]);
+      } else {
+        // Only the gather's pages take bricks: the grid's other pages keep reading the tree.
+        expect([info.marked, info.resident, km.gather.fillsLast, km.grid.fillsLast, km.emission.fillsLast]).toEqual([4, 4, 4, 2, 2]);
+        const H = bricks(source).headerWords;
+        const t = pagesBuffer().words();
+        expect([0, 1, 2, 64].every((p) => t[H + p] !== 0)).toBe(true);
+        expect([3, 5, 100, 124].every((p) => t[H + p] === 0)).toBe(true);
+      }
+      // Same marks again: the policy's pages hit; the grid's own pages still miss under 'gather-marks'.
+      markIn(0, gather);
+      markIn(1, grid);
+      markIn(2, emission);
+      await cycle(source);
+      const again = vdbSparseBrickCacheInfo(source)!.kernelMarks!;
+      expect([again.gather.misses, again.grid.misses, again.emission.misses]).toEqual(brickKernels === "all" ? [0, 0, 0] : [0, 3, 1]);
+      expect(again.gather.fills).toBe(4);
+      // A window without the grid's and emission's marks (their grids not redrawn): the peaks keep their working sets.
+      markIn(0, gather);
+      await cycle(source);
+      const quiet = vdbSparseBrickCacheInfo(source)!.kernelMarks!;
+      expect([quiet.grid.marked, quiet.grid.markedPeak, quiet.emission.markedPeak, quiet.union, quiet.unionPeak]).toEqual([0, 5, 3, 4, 8]);
+      source.dispose();
+    }
+    // Without stats: one section, no per-kernel counters.
+    const plain = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f32", brickKernels: "gather-marks" } as VDBSparseSourceInternalOptions);
+    plain.volume({ density: a }, { stats: STATS });
+    frame(plain);
+    expect(marksBuffer().size).toBe(16);
+    expect(vdbSparseBrickCacheInfo(plain)!.kernelMarks).toBeNull();
   });
 });

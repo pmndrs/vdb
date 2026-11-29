@@ -233,6 +233,12 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   instead of walking the tree. `'f32'` is bit-identical to the tree sampler; `'f16'` is one hardware-filtered fetch
   within `vdbBrickHalfBound` of it. Off by default (it waits for the K6.T timing A/B); off, the WGSL and the frames are
   unchanged.
+- Core (K3.2f-e, internal): two more internal brick-cache options. `brickKernels: 'all' | 'gather-marks' | 'gather-only'`
+  picks which frame kernels read and mark the cache (default `'all'`, the K3.2f behaviour and WGSL byte for byte; the
+  others leave the grid density and emission direction passes reading through without marking, or on the tree).
+  `brickMarkStats` gives every kernel its own section of the marks buffer and counts the marks per kernel
+  (`vdbSparseBrickCacheInfo(source).kernelMarks`) without changing the residency or the images. The frame kernels name
+  themselves to the source (`source.wgsl({ brickKernel })`, internal). Off, nothing changes.
 - Core (K6.Q1d, D38 (1)): in `'volume'` lighting the shadowed ambient, hemisphere and light-probe light is weighted by the
   medium's phase function (a dipole fit of the ambient-occlusion pairs: a position scatters toward the camera mostly the
   light that crossed the medium behind it). Against a path-traced reference this removes most of the ambient-class error of

@@ -14,12 +14,20 @@
  *   lod-0 samples within the weight term of the twin (f16 brick, exact weights);
  * - **atlas**: every resident brick read back equals its twin (`vdbBrickFillCpu`, and `vdbBrickToHalf` for f16): f32
  *   within 1 f32 ulp (Fp decodes), f16 bit for bit except a small share at 1 f16 ulp (Fp decodes; never 2);
- * - **eviction** (`?phase` default all): a cache of 48 bricks fed two disjoint halves of the cloud in turn (bricks
- *   evicted and refilled with other blocks), still bit-identical (f32) after each;
- * - **image change**: `pool.replace` of the blob, still identical: the old image's bricks are dropped.
+ * - **eviction**: a cache of 48 bricks fed two disjoint halves of the cloud in turn (bricks evicted and refilled with
+ *   other blocks), still bit-identical (f32) after each;
+ * - **image change**: `pool.replace` of the blob, still identical: the old image's bricks are dropped;
+ * - **kernels** (K3.2f-e, `?phase=kernels`): per `brickKernels` variant, a "gather" probe (the source's WGSL for the
+ *   gather) reads one sample set and a "grid" probe (the WGSL for the grid density pass) another in one window. With
+ *   `brickMarkStats` each kernel's marks must equal the twin's pages of its samples (`vdbBrickPageCpu`), the resident
+ *   pages the policy's (the union under 'all', the gather's otherwise); without it the one section holds the marking
+ *   kernels' pages. Values: f32 bit-identical to the tree for both probes; f16 within the bound, and the grid probe's
+ *   samples on pages it may not read from a brick ('gather-only': all; 'gather-marks': pages not resident) equal
+ *   the tree bit for bit.
  *
- * Query: `?n=` samples (default 2048); `?mode=f32|f16|both` (default both); `?mutate=` a WGSL patch (`wgsl-brick-*`,
- * each must fail the probe). Results: `window.__VDB_K3_BRICK__` (e2e/k3-brick.spec.ts).
+ * Query: `?n=` samples (default 2048); `?mode=f32|f16|both` (default both); `?phase=kernels` (the K3.2f-e phase alone;
+ * the default runs the others); `?mutate=` a WGSL patch (`wgsl-brick-*`, each must fail the probe). Results:
+ * `window.__VDB_K3_BRICK__` (e2e/k3-brick.spec.ts).
  */
 import { VDBGridPool } from "@pmndrs/vdb";
 import {
@@ -29,6 +37,7 @@ import {
   type VDBSparseBrickCounters,
   type VDBSparseSource,
   type VDBSparseSourceInternalOptions,
+  type VDBSparseSourceWgslInternalOptions,
 } from "../../../packages/vdb/src/core/internal.js";
 import {
   readWvdb,
@@ -75,6 +84,28 @@ interface Case {
   firstBad?: unknown;
 }
 
+/** K3.2f-e: one `brickKernels` variant with a gather probe (set A) and a grid probe (set B) in each window. */
+interface KernelCase {
+  mode: Mode;
+  kernels: "all" | "gather-marks" | "gather-only";
+  stats: boolean;
+  /** The twin's pages: A's, B's, their union. */
+  want: { gather: number; grid: number; union: number; policy: number };
+  /** The source's counters after warming. */
+  counters: VDBSparseBrickCounters;
+  /** f32: samples whose bits differ from the tree (each probe); f16: samples over the bound. */
+  gatherBad: number;
+  gridBad: number;
+  /** Grid samples on pages it does not read from a brick: those not bit-identical to the tree (must be 0). */
+  gridTreeBad: number;
+  gridTreeSamples: number;
+  /** Grid samples that read a brick (page resident, the variant lets it read). */
+  gridHits: number;
+  warmRounds: number;
+  pass: boolean;
+  why: string[];
+}
+
 interface Result {
   done: boolean;
   error?: string;
@@ -83,6 +114,7 @@ interface Result {
   cases: Case[];
   eviction?: { mode: Mode; rounds: { half: number; mismatches: number; over: number; hits: number; counters: VDBSparseBrickCounters }[] }[];
   imageChange?: { mode: Mode; mismatches: number; over: number; hits: number; dropped: number }[];
+  kernels?: KernelCase[];
   warnings: string[];
   uncaptured: string[];
 }
@@ -97,6 +129,7 @@ const params = new URLSearchParams(location.search);
 const N = Math.max(256, Number(params.get("n") ?? 2048));
 const MUTATE = params.get("mutate");
 const MODES: Mode[] = params.get("mode") === "f32" ? ["f32"] : params.get("mode") === "f16" ? ["f16"] : ["f32", "f16"];
+const PHASE = params.get("phase");
 const SLOT = { group: 1, firstBinding: 2 };
 const STAGE_COMPUTE = 0x4;
 /** The hardware filter's per-axis weight error: 8-bit fractions (Apple), plus f32 rounding of the normalized coordinate. */
@@ -112,6 +145,8 @@ const PATCHES: VDBWgslPatches = {
   "wgsl-brick-fill-f16": ["vec3u(2u * w, row % 9u, row / 9u)", "vec3u(2u * w, row / 9u, row % 9u)"],
   "wgsl-brick-half": ["return h | ((r + 0x00000fffu + ((r >> 13u) & 1u)) >> 13u);", "return h | (r >> 13u);"],
   "wgsl-brick-centre": ["(p - vec3f(b)) + vec3f(0.5);", "(p - vec3f(b)) + vec3f(0.25);"],
+  // K3.2f-e: the grid kernel marks the gather's section (brickMarkStats)
+  "wgsl-brick-section": ["let word = 1u * (arrayLength(&vdbSrcBrickMarks) / 3u)", "let word = 0u * (arrayLength(&vdbSrcBrickMarks) / 3u)"],
 };
 
 const root = document.getElementById("demo-root")!;
@@ -164,8 +199,9 @@ interface Probe {
   group1: GPUBindGroupLayout;
 }
 
-async function makeProbe(device: GPUDevice, source: VDBSparseSource): Promise<Probe> {
-  const code = `${source.moduleWgsl(SLOT)}\n${source.wgsl({ slot: SLOT, profile: "march" })}\n${PROBE_WGSL}`;
+async function makeProbe(device: GPUDevice, source: VDBSparseSource, brickKernel?: "gather" | "grid"): Promise<Probe> {
+  const wgslOptions: VDBSparseSourceWgslInternalOptions = { slot: SLOT, profile: "march", ...(brickKernel ? { brickKernel } : {}) };
+  const code = `${source.moduleWgsl(SLOT)}\n${source.wgsl(wgslOptions)}\n${PROBE_WGSL}`;
   device.pushErrorScope("validation");
   const group0 = device.createBindGroupLayout({
     entries: [
@@ -220,39 +256,53 @@ function inputs(seed: number, source: VDBSparseSource, n: number, half?: number)
 }
 
 async function runProbe(device: GPUDevice, source: VDBSparseSource, probe: Probe, samples: Sample[]): Promise<{ out: Float32Array; table: Uint32Array | null }> {
-  const n = samples.length;
-  const input = new Float32Array(n * 8);
-  const inputU = new Uint32Array(input.buffer);
-  samples.forEach((s, i) => {
-    input.set([...s.uvw, s.lod], i * 8);
-    inputU[i * 8 + 4] = s.v;
-  });
-  const inBuf = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  device.queue.writeBuffer(inBuf, 0, input);
-  const outBuf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-  const readBuf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const r = await runProbes(device, source, [[probe, samples]]);
+  return { out: r.outs[0]!, table: r.table };
+}
+
+/** One update, then each probe over its samples in the same encoder (one marks window), then the readbacks. */
+async function runProbes(device: GPUDevice, source: VDBSparseSource, runs: [Probe, Sample[]][]): Promise<{ outs: Float32Array[]; table: Uint32Array | null }> {
   const encoder = device.createCommandEncoder();
   source.pool.update(encoder);
   source.update(encoder);
-  // The page table the kernel reads: the mirror after this update.
+  // The page table the kernels read: the mirror after this update.
   const table = vdbSparseBrickCache(source)?.table.slice() ?? null;
-  const group0 = device.createBindGroup({ layout: probe.group0, entries: [{ binding: 0, resource: { buffer: inBuf } }, { binding: 1, resource: { buffer: outBuf } }] });
-  const group1 = device.createBindGroup({ layout: probe.group1, entries: source.bindEntries(SLOT) });
-  const pass = encoder.beginComputePass();
-  pass.setPipeline(probe.pipeline);
-  pass.setBindGroup(0, group0);
-  pass.setBindGroup(1, group1);
-  pass.dispatchWorkgroups(Math.ceil(n / 64));
-  pass.end();
-  encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, n * 4);
+  const reads: GPUBuffer[] = [];
+  const temp: GPUBuffer[] = [];
+  for (const [probe, samples] of runs) {
+    const n = samples.length;
+    const input = new Float32Array(n * 8);
+    const inputU = new Uint32Array(input.buffer);
+    samples.forEach((s, i) => {
+      input.set([...s.uvw, s.lod], i * 8);
+      inputU[i * 8 + 4] = s.v;
+    });
+    const inBuf = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(inBuf, 0, input);
+    const outBuf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const readBuf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const group0 = device.createBindGroup({ layout: probe.group0, entries: [{ binding: 0, resource: { buffer: inBuf } }, { binding: 1, resource: { buffer: outBuf } }] });
+    const group1 = device.createBindGroup({ layout: probe.group1, entries: source.bindEntries(SLOT) });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(probe.pipeline);
+    pass.setBindGroup(0, group0);
+    pass.setBindGroup(1, group1);
+    pass.dispatchWorkgroups(Math.ceil(n / 64));
+    pass.end();
+    encoder.copyBufferToBuffer(outBuf, 0, readBuf, 0, n * 4);
+    reads.push(readBuf);
+    temp.push(inBuf, outBuf);
+  }
   device.queue.submit([encoder.finish()]);
-  await readBuf.mapAsync(GPUMapMode.READ);
-  const out = new Float32Array(readBuf.getMappedRange().slice(0));
-  readBuf.destroy();
-  inBuf.destroy();
-  outBuf.destroy();
+  const outs: Float32Array[] = [];
+  for (const readBuf of reads) {
+    await readBuf.mapAsync(GPUMapMode.READ);
+    outs.push(new Float32Array(readBuf.getMappedRange().slice(0)));
+    readBuf.destroy();
+  }
+  for (const b of temp) b.destroy();
   await source.settled();
-  return { out, table };
+  return { outs, table };
 }
 
 /**
@@ -417,6 +467,153 @@ async function checkAtlas(device: GPUDevice, source: VDBSparseSource, cpu: Map<n
   return out;
 }
 
+/** The twin's global pages of the level-0 reads of `samples` (lod 0 in this phase: every sample reads level 0). */
+function twinPages(source: VDBSparseSource, cpu: Map<number, VolumeCpu>, samples: Sample[]): Set<number> {
+  const cache = vdbSparseBrickCache(source)!;
+  const out = new Set<number>();
+  for (const s of samples) {
+    const r = cache.region(s.v)!;
+    const l0 = level0(cpu.get(s.v)!, "none", s)!;
+    const page = vdbBrickPageCpu(r.layout, l0.p);
+    if (page >= 0 && r.base >= 0) out.add(r.base + page);
+  }
+  return out;
+}
+
+/** The page of one sample (global), or -1. */
+function samplePage(source: VDBSparseSource, cpu: Map<number, VolumeCpu>, s: Sample): number {
+  const r = vdbSparseBrickCache(source)!.region(s.v)!;
+  const page = vdbBrickPageCpu(r.layout, level0(cpu.get(s.v)!, "none", s)!.p);
+  return page >= 0 && r.base >= 0 ? r.base + page : -1;
+}
+
+/**
+ * K3.2f-e: per `brickKernels` variant (with and without `brickMarkStats`), a gather probe reads set A (half the volumes'
+ * x range) and a grid probe set B (anywhere) in each window; marks, residency and values against the twin and the tree.
+ */
+async function kernelsPhase(
+  device: GPUDevice,
+  make: (lod: Lod, brickCache: "off" | Mode, extra?: Partial<VDBSparseSourceInternalOptions>) => VDBSparseSource,
+  cpuOf: (s: VDBSparseSource) => Map<number, VolumeCpu>,
+): Promise<void> {
+  result.kernels = [];
+  const tree = make("none", "off");
+  const treeProbe = await makeProbe(device, tree);
+  for (const mode of MODES) {
+    for (const kernels of ["all", "gather-marks", "gather-only"] as const) {
+      for (const stats of [true, false]) {
+        const cached = make("none", mode, { brickKernels: kernels, brickMarkStats: stats });
+        const gatherProbe = await makeProbe(device, cached, "gather");
+        const gridProbe = await makeProbe(device, cached, "grid");
+        const lod0 = (list: Sample[]) => list.map((x) => ({ ...x, lod: 0 }));
+        const A = lod0(inputs(4100 + kernels.length, cached, Math.min(N, 1024), 0));
+        const B = lod0(inputs(4200 + kernels.length, cached, Math.min(N, 1024)));
+        const cpu = cpuOf(cached);
+        // The first window lays the pages out (the regions exist from the first update on).
+        let last: { outs: Float32Array[]; table: Uint32Array | null } | null = await runProbes(device, cached, [
+          [gatherProbe, A],
+          [gridProbe, B],
+        ]);
+        const pa = twinPages(cached, cpu, A);
+        const pb = twinPages(cached, cpu, B);
+        const union = new Set([...pa, ...pb]);
+        // The pages that take bricks: the union under 'all'; else the gather's (A).
+        const policy = kernels === "all" ? union : pa;
+        let rounds = 1;
+        let observed = vdbSparseBrickCacheInfo(cached)!.observations;
+        while (rounds < 20) {
+          last = await runProbes(device, cached, [
+            [gatherProbe, A],
+            [gridProbe, B],
+          ]);
+          rounds++;
+          const c = vdbSparseBrickCacheInfo(cached)!;
+          // Warm: an applied observation found every page of the policy resident (the counters describe it).
+          if (rounds >= 4 && c.observations > observed && c.misses === 0 && c.resident >= policy.size) break;
+          observed = c.observations;
+        }
+        // One more window on a warm cache: the values compared and the table they read.
+        last = await runProbes(device, cached, [
+          [gatherProbe, A],
+          [gridProbe, B],
+        ]);
+        const ta = await runProbe(device, tree, treeProbe, A);
+        const tb = await runProbe(device, tree, treeProbe, B);
+        const counters = vdbSparseBrickCacheInfo(cached)!;
+        const why: string[] = [];
+        const kc: KernelCase = {
+          mode,
+          kernels,
+          stats,
+          want: { gather: pa.size, grid: pb.size, union: union.size, policy: policy.size },
+          counters,
+          gatherBad: 0,
+          gridBad: 0,
+          gridTreeBad: 0,
+          gridTreeSamples: 0,
+          gridHits: 0,
+          warmRounds: rounds,
+          pass: false,
+          why,
+        };
+        const table = last.table!;
+        const H = vdbSparseBrickCache(cached)!.headerWords;
+        const valueBad = (s: Sample, a: number, b: number, hit: boolean) => {
+          if (mode === "f32" || !hit) return f32Bits(a) !== f32Bits(b);
+          const vol = cpu.get(s.v)!;
+          const r = vdbSparseBrickCache(cached)!.region(s.v)!;
+          const l0 = level0(vol, "none", s)!;
+          const brick = vdbBrickFillCpu(vol.image, vdbBrickOrigin(r.layout, vdbBrickPageCpu(r.layout, l0.p)));
+          const bound = vdbBrickHalfBound(vdbBrickTaps(brick, l0.p.map(Math.floor)), WEIGHT_ERROR) + 2 ** -20 * (1 + Math.abs(b));
+          return !(Math.abs(a - b) <= bound);
+        };
+        A.forEach((s, i) => {
+          const page = samplePage(cached, cpu, s);
+          if (valueBad(s, last!.outs[0]![i]!, ta.out[i]!, page >= 0 && table[H + page]! !== 0)) kc.gatherBad++;
+        });
+        const gridReads = kernels !== "gather-only";
+        B.forEach((s, i) => {
+          const page = samplePage(cached, cpu, s);
+          const hit = gridReads && page >= 0 && table[H + page]! !== 0;
+          if (hit) kc.gridHits++;
+          else {
+            kc.gridTreeSamples++;
+            if (f32Bits(last!.outs[1]![i]!) !== f32Bits(tb.out[i]!)) kc.gridTreeBad++;
+          }
+          if (valueBad(s, last!.outs[1]![i]!, tb.out[i]!, hit)) kc.gridBad++;
+        });
+        // Marks and residency against the twin.
+        const km = counters.kernelMarks;
+        if (stats) {
+          if (!km) why.push("no kernelMarks with brickMarkStats");
+          else {
+            if (km.gather.marked !== pa.size) why.push(`gather marked ${km.gather.marked}, twin ${pa.size}`);
+            if (km.grid.marked !== pb.size) why.push(`grid marked ${km.grid.marked}, twin ${pb.size}`);
+            if (km.emission.marked !== 0) why.push(`emission marked ${km.emission.marked}`);
+            if (km.union !== union.size) why.push(`union ${km.union}, twin ${union.size}`);
+            if (km.gather.misses !== 0) why.push(`gather misses ${km.gather.misses} on a warm cache`);
+            const gridMisses = kernels === "all" ? 0 : [...pb].filter((p) => !pa.has(p)).length;
+            if (km.grid.misses !== gridMisses) why.push(`grid misses ${km.grid.misses}, want ${gridMisses}`);
+          }
+        } else if (km) why.push("kernelMarks without brickMarkStats");
+        // Without stats the one section holds the marking kernels' pages: the union under 'all', A otherwise.
+        if (counters.marked !== policy.size) why.push(`marked ${counters.marked}, want ${policy.size}`);
+        if (counters.resident !== policy.size) why.push(`resident ${counters.resident}, want ${policy.size}`);
+        if (kc.gatherBad) why.push(`gather values bad ${kc.gatherBad}`);
+        if (kc.gridBad) why.push(`grid values bad ${kc.gridBad}`);
+        if (kc.gridTreeBad) why.push(`grid tree-path values not bit-identical ${kc.gridTreeBad}`);
+        if (kernels === "gather-only" && kc.gridHits !== 0) why.push("gather-only grid hits");
+        if (kernels !== "gather-only" && kc.gridHits === 0) why.push("grid never read a brick");
+        kc.pass = why.length === 0;
+        result.kernels.push(kc);
+        log(`kernels ${mode} ${kernels}${stats ? " stats" : ""}: ${JSON.stringify({ ...kc, counters: { marked: counters.marked, resident: counters.resident, kernelMarks: counters.kernelMarks } })}`, kc.pass ? "ok" : "fail");
+        cached.dispose();
+      }
+    }
+  }
+  tree.dispose();
+}
+
 async function main(): Promise<void> {
   root.textContent = "";
   const warn = console.warn.bind(console);
@@ -467,6 +664,13 @@ async function main(): Promise<void> {
         { image: images.get(vol.ids.density)!, box: { min: [...vol.indexBox.min] as Vec3, max: [...vol.indexBox.max] as Vec3 }, L0: vol.pyramid?.layout.level ?? 0, levels: vol.lodLevels },
       ]),
     );
+
+  if (PHASE === "kernels") {
+    await kernelsPhase(device, make, cpuOf);
+    check();
+    pool.dispose();
+    return;
+  }
 
   for (const mode of MODES) {
     for (const lod of ["none", "coarse-pyramid", "node-average"] as const) {

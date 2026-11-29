@@ -8,7 +8,7 @@
 
 export * from "./index.js";
 // K3.2f: the sparse source's internal options (the core source's brick cache).
-export type { VDBThreeSparseSourceInternalOptions } from "./sparse-source.js";
+export type { VDBThreeBrickOptions, VDBThreeSparseSourceInternalOptions } from "./sparse-source.js";
 
 export { vdbAttenuatedPointSize, vdbPointDiscTexture } from "./points.js";
 export { vdbApplyLevelSetTrace, vdbLevelSetLightingPosition, vdbLevelSetTrace } from "./level-set-material.js";

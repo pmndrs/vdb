@@ -29,10 +29,14 @@ import { vdbModuleEntries, vdbModuleWgsl } from "../wgsl/generate.js";
 import { COMPUTE_SLOT } from "../compute/shared.js";
 import {
   VDBBrickResidency,
+  VDB_BRICK_KERNELS,
   VDB_BRICK_NO_PAGES,
   VDB_BRICK_SIDE,
+  vdbBrickMarkSections,
   vdbBrickOrigin,
   vdbBrickPageLayout,
+  vdbBrickPolicyPages,
+  type VDBBrickKernels,
   type VDBBrickPageLayout,
 } from "../../tools/frame/brick-cache.js";
 
@@ -49,6 +53,38 @@ export interface VDBSparseBrickOptions {
   readonly budget?: number;
   /** Most pages over all volumes; volumes past it read the tree (default 2²², 16 MiB of page table). */
   readonly pagesMax?: number;
+  /** K3.2f-e: which kernels' marks take bricks (`'all'`, default; else the gather's only). */
+  readonly kernels?: VDBBrickKernels;
+  /** K3.2f-e: one marks section per kernel, counted per kernel (`kernelMarks`). Default false (one section). */
+  readonly markStats?: boolean;
+}
+
+/** K3.2f-e: one kernel's marks in the last applied observation (with `brickMarkStats`). */
+export interface VDBSparseBrickKernelCounters {
+  /** Pages it marked (read at level 0) in the window. */
+  readonly marked: number;
+  /**
+   * The most pages it marked in any one observation so far: its working set when it runs (the 'frame' grid density
+   * and emission passes run only when their grids are redrawn, so the last window may hold none of their marks).
+   */
+  readonly markedPeak: number;
+  /** Of those, pages without a brick when the observation was applied (it read the tree there). */
+  readonly misses: number;
+  /** Pages no other kernel marked in the window. */
+  readonly only: number;
+  /** Of its marked pages, the ones given a brick by this observation; and the total over all observations. */
+  readonly fillsLast: number;
+  readonly fills: number;
+}
+
+/** K3.2f-e: the marks per kernel (with `brickMarkStats`; null without). */
+export interface VDBSparseBrickKernelMarks {
+  /** Pages any kernel marked in the window, and the most in any one observation so far. */
+  readonly union: number;
+  readonly unionPeak: number;
+  readonly gather: VDBSparseBrickKernelCounters;
+  readonly grid: VDBSparseBrickKernelCounters;
+  readonly emission: VDBSparseBrickKernelCounters;
 }
 
 /** What the cache did (K3.2f counters; `vdbSparseBrickCacheInfo`). */
@@ -74,6 +110,9 @@ export interface VDBSparseBrickCounters {
   readonly dropped: number;
   /** GPU bytes the cache allocated. */
   readonly bytes: { readonly atlas: number; readonly pages: number; readonly marks: number; readonly staging: number; readonly readback: number; readonly jobs: number };
+  /** K3.2f-e: which kernels' marks take bricks, and the marks per kernel (null without `brickMarkStats`). */
+  readonly kernels: VDBBrickKernels;
+  readonly kernelMarks: VDBSparseBrickKernelMarks | null;
 }
 
 const BUFFER = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, STORAGE: 0x80 } as const;
@@ -251,6 +290,10 @@ export class VDBSparseBrickCache {
   readonly #retire: (destroy: () => void) => void;
   readonly #rebind: () => void;
   readonly #residency: VDBBrickResidency;
+  /** K3.2f-e: the residency policy and the marks sections (1, or one per kernel with `markStats`). */
+  readonly #kernels: VDBBrickKernels;
+  readonly #sections: number;
+  #kernelMarks: { union: number; unionPeak: number; byKernel: { marked: number; markedPeak: number; misses: number; only: number; fillsLast: number; fills: number }[] } | null = null;
   #regions: Region[] = [];
   #pages = 0;
   /** CPU mirror of the pages buffer (header, then entries) and its dirty word range. */
@@ -298,6 +341,10 @@ export class VDBSparseBrickCache {
     this.#capacityMax = Math.min(capacity, maxLayers * LAYER);
     this.#budget = o.budget ?? (o.mode === "f32" ? 1024 : 256);
     if (!Number.isInteger(this.#budget) || this.#budget < 1 || this.#budget > 65535) throw bad(`brickBudget must be an integer in [1, 65535], got ${o.budget}.`);
+    this.#kernels = o.kernels ?? "all";
+    if (this.#kernels !== "all" && this.#kernels !== "gather-marks" && this.#kernels !== "gather-only") throw bad(`brickKernels must be 'all', 'gather-marks' or 'gather-only', got ${JSON.stringify(o.kernels)}.`);
+    this.#sections = o.markStats ? VDB_BRICK_KERNELS.length : 1;
+    if (o.markStats) this.#kernelMarks = { union: 0, unionPeak: 0, byKernel: VDB_BRICK_KERNELS.map(() => ({ marked: 0, markedPeak: 0, misses: 0, only: 0, fillsLast: 0, fills: 0 })) };
     this.#pagesMax = o.pagesMax ?? DEFAULT_PAGES_MAX;
     if (!Number.isInteger(this.#pagesMax) || this.#pagesMax < 0) throw bad(`brickPagesMax must be a non-negative integer, got ${o.pagesMax}.`);
     this.#residency = new VDBBrickResidency(Math.min(LAYER, this.#capacityMax));
@@ -324,8 +371,13 @@ export class VDBSparseBrickCache {
     return this.#device.createBuffer({ label: `${this.#label} pages`, size: align(words * 4, 16), usage: BUFFER.STORAGE | BUFFER.COPY_DST });
   }
 
+  /** Bytes of one marks section for `pages` (K3.2f-e: the buffer holds `#sections` of them; the WGSL splits it by `arrayLength`). */
+  static #sectionBytes(pages: number): number {
+    return Math.max(16, align(Math.ceil(pages / 32) * 4, 16));
+  }
+
   #newMarks(pages: number): GPUBuffer {
-    return this.#device.createBuffer({ label: `${this.#label} marks`, size: Math.max(16, align(Math.ceil(pages / 32) * 4, 16)), usage: BUFFER.STORAGE | BUFFER.COPY_SRC | BUFFER.COPY_DST });
+    return this.#device.createBuffer({ label: `${this.#label} marks`, size: this.#sections * VDBSparseBrickCache.#sectionBytes(pages), usage: BUFFER.STORAGE | BUFFER.COPY_SRC | BUFFER.COPY_DST });
   }
 
   #newAtlas(layers: number): GPUTexture {
@@ -363,6 +415,10 @@ export class VDBSparseBrickCache {
   get counters(): VDBSparseBrickCounters {
     const t = this.#atlas;
     const c = this.#counters;
+    const km = this.#kernelMarks;
+    const kernelMarks: VDBSparseBrickKernelMarks | null = km
+      ? ({ union: km.union, unionPeak: km.unionPeak, ...Object.fromEntries(VDB_BRICK_KERNELS.map((k, i) => [k, { ...km.byKernel[i]! }])) } as unknown as VDBSparseBrickKernelMarks)
+      : null;
     return {
       mode: this.mode,
       capacity: this.#residency.capacity,
@@ -386,6 +442,8 @@ export class VDBSparseBrickCache {
         readback: (this.#readback?.buffer.size ?? 0) + (this.#spare?.size ?? 0),
         jobs: this.#jobs?.size ?? 0,
       },
+      kernels: this.#kernels,
+      kernelMarks,
     };
   }
 
@@ -413,7 +471,8 @@ export class VDBSparseBrickCache {
     this.#counters.dropped += this.#residency.drop((page) => to(page) >= 0).length;
     this.#residency.remap(to);
     this.#regions = next;
-    const grewMarks = Math.ceil(pages / 32) * 4 > this.#marks.size;
+    const sectionBytes = this.#marks.size / this.#sections;
+    const grewMarks = Math.ceil(pages / 32) * 4 > sectionBytes;
     this.#pages = pages;
     this.#epoch++;
     this.#observation = null;
@@ -436,7 +495,7 @@ export class VDBSparseBrickCache {
     // New page numbers: the marks of the old layout mean nothing now, start from a clear buffer.
     const oldMarks = this.#marks;
     this.#retire(() => oldMarks.destroy());
-    this.#marks = this.#newMarks(grewMarks ? pages + (pages >> 1) : Math.max(pages, (this.#marks.size / 4) * 32));
+    this.#marks = this.#newMarks(grewMarks ? pages + (pages >> 1) : Math.max(pages, (sectionBytes / 4) * 32));
     // layout() runs in the source's update just before this cache's: that update's frame is the first to mark it.
     this.#marksFrom = this.#updates + 1;
     this.#rebind();
@@ -516,24 +575,18 @@ export class VDBSparseBrickCache {
   }
 
   #apply(encoder: GPUCommandEncoder, bits: Uint32Array): void {
-    const marked: number[] = [];
-    let missing = 0;
     const ready = this.#regions.filter((r) => r.ready && r.base >= 0);
-    for (let w = 0; w < bits.length; w++) {
-      let word = bits[w]!;
-      while (word !== 0) {
-        const bit = 31 - Math.clz32(word & -word);
-        word &= word - 1;
-        const page = w * 32 + bit;
-        if (page >= this.#pages) continue;
-        // Only pages of resident images take a brick (the others keep reading the tree).
-        if (!ready.some((r) => page >= r.base && page < r.base + r.layout.count)) continue;
-        marked.push(page);
-        if (this.#residency.slotOf(page) < 0) missing++;
-      }
-    }
+    // Only pages of resident images take a brick (the others keep reading the tree).
+    const isReady = (page: number) => ready.some((r) => page >= r.base && page < r.base + r.layout.count);
+    // K3.2f-e: the marks of each section (one per kernel with markStats), then the pages the policy gives bricks to.
+    const sections = vdbBrickMarkSections(bits, this.#sections, this.#pages).map((list) => list.filter(isReady));
+    const marked = vdbBrickPolicyPages(this.#kernels, sections);
+    let missing = 0;
+    for (const page of marked) if (this.#residency.slotOf(page) < 0) missing++;
+    const kernelMisses = this.#kernelMarks ? sections.map((list) => list.reduce((n, page) => n + (this.#residency.slotOf(page) < 0 ? 1 : 0), 0)) : null;
     if (this.#residency.resident + Math.min(missing, this.#budget) > this.#residency.capacity) this.#grow(encoder, this.#residency.resident + Math.min(missing, this.#budget));
     const o = this.#residency.observe(marked, this.#updates, this.#budget);
+    if (this.#kernelMarks && kernelMisses) this.#countKernels(sections, kernelMisses, o.allocated);
     const c = this.#counters;
     c.observations++;
     c.marked = marked.length;
@@ -552,6 +605,30 @@ export class VDBSparseBrickCache {
     });
     this.#fill(encoder, jobs, o.allocated.map(([, slot]) => slot));
     c.fills += o.allocated.length;
+  }
+
+  /** K3.2f-e: the per-kernel counters of one observation (`markStats`). */
+  #countKernels(sections: readonly (readonly number[])[], misses: readonly number[], allocated: readonly (readonly [number, number])[]): void {
+    const km = this.#kernelMarks!;
+    // A bit per kernel for each page any kernel marked.
+    const who = new Uint8Array(this.#pages);
+    sections.forEach((list, k) => {
+      for (const page of list) who[page]! |= 1 << k;
+    });
+    let union = 0;
+    for (let page = 0; page < who.length; page++) if (who[page] !== 0) union++;
+    km.union = union;
+    km.unionPeak = Math.max(km.unionPeak, union);
+    const filled = new Set(allocated.map(([page]) => page));
+    sections.forEach((list, k) => {
+      const c = km.byKernel[k]!;
+      c.marked = list.length;
+      c.markedPeak = Math.max(c.markedPeak, list.length);
+      c.misses = misses[k]!;
+      c.only = list.reduce((n, page) => n + (who[page] === 1 << k ? 1 : 0), 0);
+      c.fillsLast = list.reduce((n, page) => n + (filled.has(page) ? 1 : 0), 0);
+      c.fills += c.fillsLast;
+    });
   }
 
   #fill(encoder: GPUCommandEncoder, jobs: Int32Array, slots: readonly number[]): void {
