@@ -7,6 +7,10 @@
 //   node scripts/k3/time-hardware.mjs                 # starts its own Vite server
 //   node scripts/k3/time-hardware.mjs --only=hdda     # one group: hdda | gap | pyramid | k3frame | bench, sampling (K3.2d, opt-in)
 //   node scripts/k3/time-hardware.mjs --only=brick --quiet   # K3.2f: the brick cache A/B (tree vs brick f32 vs brick f16, opt-in)
+//            K3.2f-c: --only=brick adds the moving camera (k3-timing ?orbit=, paired frame for frame): per asset and lighting
+//            an orbit at each --orbit-speeds= (deg per frame, default 1,4; --brick-warm= still frames first, default 6,
+//            then --warmup orbit frames, then --frames measured) and a cold start (still camera, no warm frames:
+//            the warm-up curve from the first frame); --orbit-dist= (0.75: the still runs' camera), --orbit=0 drops them
 //   options: --frames=30 --warmup=10 --port=5443 --base=http://127.0.0.1:5173 (reuse a server)
 //            --quiet (you assert nothing else is using the GPU: drops the 'provisional' label)
 //            --note="..." (recorded with the results) --allow-swiftshader --small (debug the script itself
@@ -69,6 +73,12 @@ if (group("k3frame") && fixture("k3/bunny_cloud.wvdb")) {
     runs.push({ group: "k3frame", key: `step3-default-dir-isolated/${source}`, page: "k3-frame", state: "__VDB_K3_FRAME__", query: `scene=step3-default-dir-isolated&source=${source}&timing=1&${SMALL ? "w=320&h=180&froxels=64x64x16" : "w=1920&h=1080"}&timingFrames=${FRAMES}&timingWarmup=${WARMUP}` });
   }
 }
+const ORBIT_ON = String(arg("orbit", "1")) !== "0";
+const ORBIT_SPEEDS = String(arg("orbit-speeds", "1,4")).split(",").filter(Boolean).map(Number);
+const ORBIT_DIST = Number(arg("orbit-dist", 0.75));
+const ORBIT_COLD = String(arg("orbit-cold", "1")) !== "0";
+const BRICK_WARM = Number(arg("brick-warm", 6));
+if (ORBIT_SPEEDS.some((v) => !Number.isFinite(v))) throw new Error(`--orbit-speeds= takes numbers (deg per frame), got ${arg("orbit-speeds")}`);
 // K3.2d / K3.2f sampling variants: `brick32` / `brick16` are the K3.2f brick cache (f32: bit-identical; f16: one filtered
 // fetch) on the K3.2d defaults; k3-timing's warmup frames fill it, and the result records its counters (misses left).
 const SAMPLING_Q = { base: "fast=0&cache=0", fast: "fast=1&cache=0", cache: "fast=0&cache=1", fastcache: "fast=1&cache=1", brick32: "fast=1&cache=1&brick=f32", brick16: "fast=1&cache=1&brick=f16" };
@@ -82,6 +92,16 @@ for (const g of ["sampling", "brick"]) {
   for (const asset of sa.length ? sa : assets) for (const lighting of ["frame", "volume"]) {
     runs.push({ group: "sampling", key: `${asset}/${lighting}/dense`, page: "k3-timing", query: `asset=${asset}&source=dense&lod=pyramid&hdda=0&lighting=${lighting}&${HD}` });
     for (const v of sv) runs.push({ group: "sampling", key: `${asset}/${lighting}/${v}`, page: "k3-timing", query: `asset=${asset}&source=sparse&lod=pyramid&hdda=0&lighting=${lighting}&${SAMPLING_Q[v]}&${HD}` });
+  }
+  if (g !== "brick" || !ORBIT_ON) continue;
+  // K3.2f-c: the moving camera. Every variant draws the same frames: the same brickWarm still frames (the tree's too),
+  // then the orbit, whose pose is a function of the frame number. Variants of one configuration run back to back.
+  const ov = sv.filter((v) => v !== "dense");
+  for (const asset of sa.length ? sa : assets) for (const lighting of ["frame", "volume"]) {
+    const base = `asset=${asset}&source=sparse&lod=pyramid&hdda=0&lighting=${lighting}&dist=${ORBIT_DIST}`;
+    for (const speed of ORBIT_SPEEDS) for (const v of ov) runs.push({ group: "orbit", key: `${asset}/${lighting}/orbit${speed}/${v}`, page: "k3-timing", query: `${base}&${SAMPLING_Q[v]}&brickWarm=${BRICK_WARM}&orbit=${speed}&${HD}` });
+    // the cold start: a still camera through the orbit loop from the first frame (no warm frames, no warm-up)
+    if (ORBIT_COLD) for (const v of ov) runs.push({ group: "orbit", key: `${asset}/${lighting}/cold/${v}`, page: "k3-timing", query: `${base}&${SAMPLING_Q[v]}&brickWarm=0&orbit=0&${HD}`, warmup: 0 });
   }
 }
 if (group("custom") && ONLY) {
@@ -154,7 +174,7 @@ async function runPage(browser, run) {
   });
   page.on("pageerror", (e) => consoleErrors.push(e.message));
   const state = run.state ?? "__VDB_K3_TIMING__";
-  const extra = run.page === "k3-timing" ? `&frames=${FRAMES}&warmup=${WARMUP}` : "";
+  const extra = run.page === "k3-timing" ? `&frames=${run.frames ?? FRAMES}&warmup=${run.warmup ?? WARMUP}` : "";
   const t0 = Date.now();
   await page.goto(`${BASE}/src/harness/${run.page}.html?${run.query}${extra}`);
   await page.waitForFunction((s) => window[s]?.done === true, state, { timeout: 900_000 });
@@ -229,21 +249,55 @@ function markdown(report) {
 
   const sampling = by("sampling");
   if (sampling.length) {
-    lines.push(`## K3.2d sparse level-0 sampling ('coarse-pyramid', HDDA off): the source pass (density for 'frame', inject for 'volume')`, "");
+    lines.push(`## K3.2d sparse level-0 sampling ('coarse-pyramid', HDDA off): the core update (K6.8: the whole bracket, still camera)`, "");
     const variants = [...new Set(sampling.map((r) => r.key.split("/")[2]))];
     lines.push(`| asset | lighting | ${variants.map((v) => `${v} pass`).join(" | ")} | ${variants.map((v) => `${v} wall`).join(" | ")} |`, `|---|---|${variants.map(() => "---:").join("|")}|${variants.map(() => "---:").join("|")}|`);
     const keys = [...new Set(sampling.map((r) => r.key.split("/").slice(0, 2).join("/")))];
     for (const k of keys) {
       const [asset, lighting] = k.split("/");
       const res = (v) => sampling.find((r) => r.key === `${k}/${v}`)?.result ?? {};
-      const pass = (v) => (lighting === "frame" ? res(v).passesMs?.density : res(v).passesMs?.inject);
+      // K6.8: the timer brackets the whole core update (`passesMs.core`); per-kernel keys only from older harnesses
+      const pass = (v) => (lighting === "frame" ? res(v).passesMs?.density : res(v).passesMs?.inject) ?? res(v).passesMs?.core;
       lines.push(`| ${asset} | ${lighting} | ${variants.map((v) => f2(pass(v))).join(" | ")} | ${variants.map((v) => f2(res(v).frameWallMs)).join(" | ")} |`);
     }
     lines.push("", "Per-pass medians (ms):", "");
     // K3.2f: a brick-cache run records its counters (misses / overflow at the measured frames: 0 = every level-0 read hit).
-    const brick = (r) => (r.result?.brick ? ` brick ${JSON.stringify({ resident: r.result.brick.resident, misses: r.result.brick.misses, overflow: r.result.brick.overflow, fills: r.result.brick.fills, atlasMiB: +(r.result.brick.bytes.atlas / 2 ** 20).toFixed(1) })}` : "");
+    const brick = (r) => {
+      const c = r.result?.brick?.sources?.[0];
+      return c ? ` brick ${JSON.stringify({ pages: c.pages, resident: c.resident, misses: c.misses, overflow: c.overflow, fills: c.fills, atlasMiB: +(c.bytes.atlas / 2 ** 20).toFixed(1) })}` : "";
+    };
     for (const r of sampling) lines.push(`- ${r.key}: ${JSON.stringify(r.result?.passesMs ?? {})}${brick(r)}${r.result?.error ? ` ERROR ${r.result.error.split("\n")[0]}` : ""}`);
     lines.push("");
+  }
+  const orbit = by("orbit");
+  if (orbit.length) {
+    // K3.2f-c: the moving camera, tree (fastcache) vs brick f32 vs brick f16
+    lines.push(`## K3.2f-c moving camera (k3-timing ?orbit=): tree vs brick f32 vs brick f16 ('coarse-pyramid', HDDA off)`, "");
+    lines.push(
+      `Camera: \`orbitN\` turns N° per frame about +y (camera distance ${ORBIT_DIST} of the box diagonal), after ${BRICK_WARM} still frames and ${WARMUP} orbit frames; \`cold\` is a still camera from the first frame (no warm frames: the warm-up curve). Poses are a function of the frame number, so the three runs of a row draw the same frames. Core = the core update's GPU ms (median of the measured frames). Misses / fills per frame are the brick counters (pages a frame read from the tree, reported 3–4 frames after the reads; misses with fills 0 are overflow). The frames whose observation had misses are the hit / miss mixes (SIMD groups that run both paths).`,
+      "",
+    );
+    lines.push(`| asset | lighting | camera | tree core | f32 core | f16 core | f32 / tree | f16 / tree | tree wall | f32 wall | f16 wall | f32 misses / fills per frame | f16 misses / fills per frame | frames with misses f32 / f16 | overflow max f32 / f16 | pages, resident f32 / f16 |`, `|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|---|`);
+    const keys = [...new Set(orbit.map((r) => r.key.split("/").slice(0, 3).join("/")))];
+    const series = [];
+    for (const k of keys) {
+      const [asset, lighting, camera] = k.split("/");
+      const res = (v) => orbit.find((r) => r.key === `${k}/${v}`)?.result ?? {};
+      const m = (v) => res(v).orbit?.measured ?? {};
+      const last = (v) => res(v).orbit?.frames?.at(-1)?.brick ?? null;
+      // the runs of a row that exist (a --sampling-variants= list may leave one out) must have drawn the same angles
+      const angles = ["fastcache", "brick32", "brick16"].map((v) => res(v).orbit?.frames).filter(Boolean).map((f) => JSON.stringify(f.map((x) => x.angle)));
+      const paired = angles.every((a) => a === angles[0]) ? "" : " **UNPAIRED**";
+      lines.push(
+        `| ${asset} | ${lighting} | ${camera}${paired} | ${f2(m("fastcache").coreMs)} | ${f2(m("brick32").coreMs)} | ${f2(m("brick16").coreMs)} | ${ratio(m("brick32").coreMs, m("fastcache").coreMs)} | ${ratio(m("brick16").coreMs, m("fastcache").coreMs)} | ${f2(m("fastcache").wallMs)} | ${f2(m("brick32").wallMs)} | ${f2(m("brick16").wallMs)} | ${m("brick32").missesPerFrame ?? "—"} / ${m("brick32").fillsPerFrame ?? "—"} | ${m("brick16").missesPerFrame ?? "—"} / ${m("brick16").fillsPerFrame ?? "—"} | ${m("brick32").framesWithMisses ?? "—"} / ${m("brick16").framesWithMisses ?? "—"} | ${m("brick32").overflowMax ?? "—"} / ${m("brick16").overflowMax ?? "—"} | ${last("brick32")?.pages ?? "—"}, ${last("brick32")?.resident ?? "—"} / ${last("brick16")?.resident ?? "—"} |`,
+      );
+      // per frame: core ms tree / f32 / f16 and the f32 / f16 misses of the observation applied in that frame
+      const rows = res("fastcache").orbit?.frames ?? res("brick32").orbit?.frames ?? [];
+      const at = (v, n) => res(v).orbit?.frames?.find((f) => f.n === n);
+      const miss = (f) => (f?.brick?.applied ? f.brick.misses : ".");
+      series.push(`${k}: ${rows.map((f) => `${f.n}${f.measured ? "" : "w"} ${f2(at("fastcache", f.n)?.coreMs)}/${f2(at("brick32", f.n)?.coreMs)}/${f2(at("brick16", f.n)?.coreMs)} (${miss(at("brick32", f.n))}/${miss(at("brick16", f.n))})`).join(", ")}`);
+    }
+    lines.push("", "Per frame (`n` frame, `w` before the measured frames): core ms tree / f32 / f16 (misses of the observation applied in that frame, f32 / f16; `.` none applied):", "", "```", ...series, "```", "");
   }
   const custom = by("custom");
   if (custom.length) {
@@ -324,7 +378,9 @@ try {
       report.runs.push(r);
       const res = r.result ?? {};
       const summary =
-        run.page === "k3-timing"
+        run.page === "k3-timing" && res.orbit
+          ? `orbit core ${f2(res.orbit.measured.coreMs)} ms, wall ${f2(res.orbit.measured.wallMs)} ms, misses / fills per frame ${res.orbit.measured.missesPerFrame ?? "—"} / ${res.orbit.measured.fillsPerFrame ?? "—"}`
+          : run.page === "k3-timing"
           ? `froxels ${f2(res.froxelsMs)} ms, wall ${f2(res.frameWallMs)} ms, passes ${JSON.stringify(res.passesMs ?? {})}`
           : run.page === "k3-sample-bench"
             ? `${(res.rows ?? []).length} rows`

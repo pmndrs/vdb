@@ -19,6 +19,19 @@
  * without the volume (scene), then a whole frame timed on the queue. Medians. `?timerCheck=1`: a few frames, then the
  * timer's counters (e2e on SwiftShader; no timing taken). Results: `window.__VDB_K3_TIMING__`.
  *
+ * K3.2f-c moving camera (`k3-orbit.ts`): `?orbit=<deg per frame>` turns the camera about +y through the box centre as a
+ * function of the orbit frame number (never wall time), so tree / brick f32 / brick f16 runs are paired frame for frame.
+ * The frames before (the two build frames, `?brickWarm=`) hold the still pose (orbit frame 0); then `?warmup=` orbit
+ * frames, then `?frames=` measured ones (the camera moves through both; `?orbitMove=N` stops it after orbit frame N,
+ * `?orbitStart=` turns the start pose). One frame per orbit frame (no held-froxel / scene-only frames), the core sources
+ * settled after each (so the marks readback lands at the same frame in every run: a page read first in frame k is
+ * resident from frame k + 3 or k + 4). Per orbit frame: the GPU ms of the core update and of three's passes, the wall
+ * ms (render to queue done), and the brick counters (`result.orbit.frames`; medians over the measured frames in
+ * `result.orbit.measured`). `?orbitCheck=1`: no timing; the frames as display RGBA8 at `?orbitImages=a,b,…|last`
+ * (default last) for the cache on / off image gate (`e2e/k3-orbit.spec.ts`). `?mutate=orbit-still|orbit-wall|counters-lag`
+ * are that spec's fail-before mutations (the camera never moves / the angle follows wall time / each frame reports the
+ * counters read before its update).
+ *
  * Issue #2 step 2 (K6.S2): `?density=trilinear|stochastic` (the internal `densityFilter` of the slice march) and
  * `?densityCheck=N` (no timing): the deterministic trilinear frame (jitter and temporal off), then N stochastic frames
  * without temporal reprojection (per-pixel mean and variance: the bias) and N with it (the last frame), compared in
@@ -33,6 +46,7 @@ import cloudWvdbUrl from "../../../packages/vdb/test/tools/fixtures/wvdb/cloud_0
 import { installPassTimer } from "./k3-pass-timer.js";
 import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
 import { withPreset } from "./k3-presets.js";
+import { orbitAngle, orbitPosition, parseOrbit, parseOrbitImages, type OrbitOptions } from "./k3-orbit.js";
 
 type Vec3 = [number, number, number];
 
@@ -87,8 +101,68 @@ interface Result {
     relRmsSingle: number;
     relRmsTemporal: number;
   };
+  /** K3.2f-c `?orbit=`: the moving-camera run (see the header). */
+  orbit?: OrbitResult;
   warnings: string[];
   uncaptured: string[];
+}
+
+/** The brick counters of one orbit frame (the first core sparse source; null: the cache is off). */
+interface OrbitCounters {
+  /** The last applied observation (pages marked in its two-frame window, those without a brick, those left without one). */
+  marked: number;
+  misses: number;
+  overflow: number;
+  /** Bricks filled by this frame's update (0 when no observation was applied). */
+  fills: number;
+  /** Pages with a brick, atlas slots now, pages of the source's volumes. */
+  resident: number;
+  capacity: number;
+  pages: number;
+  /** Totals since the source was made. */
+  fillsTotal: number;
+  evictions: number;
+  observations: number;
+  /** An observation was applied in this frame's update (`observations` moved): marked / misses / overflow are new. */
+  applied: boolean;
+}
+
+interface OrbitFrame {
+  /** Orbit frame number (1, 2, …) and camera angle (degrees about +y). */
+  n: number;
+  angle: number;
+  /** In the measured frames (after `?warmup=`). */
+  measured: boolean;
+  /** GPU ms of the core update's kernels (null: no timestamp-query, or `?orbitCheck=1`). */
+  coreMs: number | null;
+  /** GPU ms of three's render passes (composite + scene). */
+  renderMs: number | null;
+  /** Render to `queue.onSubmittedWorkDone()` (null in `?orbitCheck=1`). */
+  wallMs: number | null;
+  /** Core updates the frame recorded (1: a frame the timer saw). */
+  updates: number | null;
+  brick: OrbitCounters | null;
+}
+
+interface OrbitResult {
+  options: { deg: number; move: number | "inf"; start: number; warmup: number; frames: number; brickWarm: number; check: boolean };
+  /** The brick counters after the frames before the orbit (null: cache off). */
+  before: OrbitCounters | null;
+  frames: OrbitFrame[];
+  /** Over the measured frames: medians of the times; the cache's fills and misses per frame (misses: summed over the applied observations, per frame). */
+  measured: {
+    frames: number;
+    coreMs: number | null;
+    renderMs: number | null;
+    wallMs: number | null;
+    fillsPerFrame: number | null;
+    missesPerFrame: number | null;
+    overflowMax: number | null;
+    /** Measured frames whose applied observation had misses (some level-0 reads went to the tree). */
+    framesWithMisses: number | null;
+  };
+  /** `?orbitCheck=1`: display RGBA8 (base64, top row first) of the orbit frames `?orbitImages=` names. */
+  images?: Record<string, string>;
 }
 
 declare global {
@@ -124,6 +198,12 @@ const TIMER_CHECK = params.get("timerCheck") === "1";
 const DENSITY = params.get("density") === "stochastic" ? "stochastic" : "trilinear";
 const DENSITY_CHECK = Number(params.get("densityCheck") ?? 0);
 const BACKEND = "core";
+// K3.2f-c: the moving camera (`k3-orbit.ts`) and its check mode / fail-before mutations
+const ORBIT: OrbitOptions | null = parseOrbit(params);
+const ORBIT_CHECK = params.get("orbitCheck") === "1";
+const MUTATE = params.get("mutate") ?? "";
+if (MUTATE && MUTATE !== "orbit-still" && MUTATE !== "orbit-wall" && MUTATE !== "counters-lag") throw new Error(`k3-timing: unknown ?mutate=${MUTATE}`);
+if (ORBIT_CHECK && !ORBIT) throw new Error("k3-timing: ?orbitCheck=1 needs ?orbit=");
 
 /** The half-float target, display RGBA8 (NoToneMapping, sRGB OETF) as base64. */
 async function readImage(renderer: WebGPURenderer, rt: THREE.RenderTarget): Promise<string> {
@@ -276,7 +356,7 @@ async function main(): Promise<void> {
   }
   result.gpuBytes = gpuBytes;
   result.lodLevels = source.lodLevels;
-  result.config = { preset: params.get("preset"), asset: ASSET, source: SOURCE, lod: SOURCE === "sparse" ? LOD : "dense mips", hdda: HDDA, ...(SOURCE === "sparse" ? { fastTrilinear: (source as { fastTrilinear?: boolean }).fastTrilinear, cacheAccessor: (source as { cacheAccessor?: boolean }).cacheAccessor } : {}), lighting: LIGHTING, width: W, height: H, froxels: FROXELS, subSteps: SUBSTEPS, shadowSteps: SHADOW_STEPS, frames: FRAMES, warmup: WARMUP, dist: DIST, settings: { ...frameRenderer.settings } };
+  result.config = { preset: params.get("preset"), ...(ORBIT ? { orbit: { ...ORBIT, move: Number.isFinite(ORBIT.move) ? ORBIT.move : "inf" }, orbitCheck: ORBIT_CHECK } : {}), asset: ASSET, source: SOURCE, lod: SOURCE === "sparse" ? LOD : "dense mips", hdda: HDDA, ...(SOURCE === "sparse" ? { fastTrilinear: (source as { fastTrilinear?: boolean }).fastTrilinear, cacheAccessor: (source as { cacheAccessor?: boolean }).cacheAccessor } : {}), lighting: LIGHTING, width: W, height: H, froxels: FROXELS, subSteps: SUBSTEPS, shadowSteps: SHADOW_STEPS, frames: FRAMES, warmup: WARMUP, dist: DIST, settings: { ...frameRenderer.settings } };
 
   const b = asset.bbox ?? (source as { bbox?: [Vec3, Vec3] }).bbox;
   if (!b) throw new Error("no volume box");
@@ -284,10 +364,22 @@ async function main(): Promise<void> {
   const center = bbox.getCenter(new THREE.Vector3());
   const diag = bbox.getSize(new THREE.Vector3()).length();
   const camera = new THREE.PerspectiveCamera(60, W / H, diag * 0.01, diag * 40);
-  camera.position.copy(center).add(new THREE.Vector3(0.9, 0.35, 1.1).normalize().multiplyScalar(diag * DIST));
+  const offset = new THREE.Vector3(0.9, 0.35, 1.1).normalize().multiplyScalar(diag * DIST);
+  camera.position.copy(center).add(offset);
   camera.lookAt(center);
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld(true);
+  const orbitT0 = performance.now();
+  /** K3.2f-c: the camera at orbit frame `n` (0: the still pose); returns the angle. */
+  const setOrbitPose = (n: number, o: OrbitOptions): number => {
+    // fail-before mutations of e2e/k3-orbit.spec.ts: a camera that never moves, an angle that follows wall time
+    const angle = MUTATE === "orbit-still" ? o.start : MUTATE === "orbit-wall" ? o.start + (o.deg * (performance.now() - orbitT0)) / 50 : orbitAngle(n, o);
+    const at = orbitPosition(n, { ...o, start: angle, deg: 0 }, [center.x, center.y, center.z], [offset.x, offset.y, offset.z]);
+    camera.position.set(at[0], at[1], at[2]);
+    camera.lookAt(center);
+    camera.updateMatrixWorld(true);
+    return angle;
+  };
 
   const volume = new VDBFrameVolume(source, {
     frameRenderer,
@@ -336,6 +428,14 @@ async function main(): Promise<void> {
   await timer?.collect();
   result.brick = brickCounters(frameRenderer, [volume]);
   result.setupMs = Math.round(performance.now() - t0);
+  if (ORBIT) {
+    await orbitRun(ORBIT);
+    timer?.dispose();
+    volume.dispose();
+    source.dispose();
+    rt.dispose();
+    return;
+  }
   if (IMAGE) {
     frame();
     await device.queue.onSubmittedWorkDone();
@@ -348,6 +448,66 @@ async function main(): Promise<void> {
     source.dispose();
     rt.dispose();
     return;
+  }
+
+  /** K3.2f-c: one frame per orbit frame, the core sources settled after each; per-frame times and brick counters. */
+  async function orbitRun(o: OrbitOptions): Promise<void> {
+    const sources = () => {
+      const s = frameRenderer.coreVolumeOf(volume)?.slot.source as { kind?: string; settled?: () => Promise<void> } | undefined;
+      return s?.kind === "sparse" && s.settled ? [s as { settled: () => Promise<void> }] : [];
+    };
+    const counters = (prev: OrbitCounters | null): OrbitCounters | null => {
+      const c = brickCounters(frameRenderer, [volume]).sources[0];
+      if (!c) return null;
+      const observations = c.observations;
+      const applied = prev ? observations !== prev.observations : observations > 0;
+      return { marked: c.marked, misses: c.misses, overflow: c.overflow, fills: applied ? c.fillsLast : 0, resident: c.resident, capacity: c.capacity, pages: c.pages, fillsTotal: c.fills, evictions: c.evictions, observations, applied };
+    };
+    const total = WARMUP + FRAMES;
+    const wanted = new Set(ORBIT_CHECK ? parseOrbitImages(params.get("orbitImages"), total) : []);
+    const images: Record<string, string> = {};
+    const before = counters(null);
+    let prev = before;
+    const frames: OrbitFrame[] = [];
+    for (let n = 1; n <= total; n++) {
+      const angle = setOrbitPose(n, o);
+      // fail-before mutation: the counters read before the frame's update (the previous frame's)
+      const lagged = MUTATE === "counters-lag" ? counters(prev) : null;
+      const w0 = performance.now();
+      frame();
+      await device.queue.onSubmittedWorkDone();
+      const wallMs = performance.now() - w0;
+      // the marks readback lands before the next frame's update in every run (deterministic residency)
+      for (const s of sources()) await s.settled();
+      const t = timer && !ORBIT_CHECK ? await timer.collect() : null;
+      const brick = MUTATE === "counters-lag" ? lagged : counters(prev);
+      prev = brick ?? prev;
+      frames.push({ n, angle, measured: n > WARMUP, coreMs: t?.core ?? null, renderMs: t ? t.render : null, wallMs: ORBIT_CHECK ? null : wallMs, updates: t ? t.updates : null, brick });
+      if (wanted.has(n)) images[n] = await readImage(renderer, rt);
+    }
+    const m = frames.filter((f) => f.measured);
+    const bricks = m.map((f) => f.brick).filter((b): b is OrbitCounters => b !== null);
+    const per = (v: number) => (m.length ? +(v / m.length).toFixed(3) : null);
+    result.orbit = {
+      options: { deg: o.deg, move: Number.isFinite(o.move) ? o.move : "inf", start: o.start, warmup: WARMUP, frames: FRAMES, brickWarm: result.brick?.warm ?? 0, check: ORBIT_CHECK },
+      before,
+      frames,
+      measured: {
+        frames: m.length,
+        coreMs: median(m.map((f) => f.coreMs)),
+        renderMs: median(m.map((f) => f.renderMs)),
+        wallMs: median(m.map((f) => f.wallMs)),
+        fillsPerFrame: bricks.length ? per(bricks.reduce((s, b) => s + b.fills, 0)) : null,
+        missesPerFrame: bricks.length ? per(bricks.reduce((s, b) => s + (b.applied ? b.misses : 0), 0)) : null,
+        overflowMax: bricks.length ? Math.max(...bricks.map((b) => b.overflow)) : null,
+        framesWithMisses: bricks.length ? bricks.filter((b) => b.applied && b.misses > 0).length : null,
+      },
+      ...(ORBIT_CHECK ? { images } : {}),
+    };
+    result.brick = brickCounters(frameRenderer, [volume]);
+    result.width = W;
+    result.height = H;
+    log(`${result.adapter}: orbit ${JSON.stringify({ ...result.orbit, frames: undefined, images: undefined })}`, "ok");
   }
 
   if (DENSITY_CHECK > 0) {
