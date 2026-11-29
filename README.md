@@ -3,9 +3,10 @@
 Sparse NanoVDB volumes on WebGPU, browser-first: traverse and render OpenVDB and NanoVDB volumes directly in WGSL,
 with no dense-bake step and no WASM. Part of the pmndrs rendering initiative.
 
-**In the box:** an engine-free WebGPU **core** (`VDBGridPool`, the generated `vdb*` WGSL module, GPU compute tools),
-pure-TypeScript **tools** (parse `.vdb`, build and quantize NanoVDB, read and write `.nvdb` and `.wvdb`), and a
-**three.js** adapter (volume material, froxel renderer, level sets, points, sequences).
+**In the box:** an engine-free WebGPU **core** (`VDBGridPool`, the generated `vdb*` WGSL module with majorants for
+path tracers, GPU compute tools, a compute froxel volume renderer, level-set and point passes), pure-TypeScript
+**tools** (parse `.vdb`, build and quantize NanoVDB, read and write `.nvdb` and `.wvdb`, mesh level sets), and a thin
+**three.js** adapter (volume material, the froxel renderer, level sets with a physical material, points, sequences).
 
 | Import | What it is |
 |---|---|

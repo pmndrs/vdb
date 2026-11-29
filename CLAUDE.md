@@ -1037,3 +1037,14 @@ From v1; details in docs/archive/handoffs/.
   of the new function (same block in both) and only typecheck caught it. Assert `s.count(old) == 1`.
 - Port 5413 was held by another agent's frozen copy (K7.16a `mut/examples`) mid-task: a run then 404s every fixture
   (`fetch /fixtures/...: 404`), which looks like a missing fixture. Check `lsof` before each run, not once.
+- The checkout and the `pmndrs` remote have no `v0.1.0` tag (2026-11-29: `git ls-remote --tags pmndrs` lists only
+  `examples-assets-v1`): diff a release against its commit, `5328b27` for 0.1.0 (RELEASING.md), e.g.
+  `git show 5328b27:packages/vdb/test/api-surface/core.txt` for the 0.1.0 export list.
+- CHANGELOG audits: an export list diff only finds renamed and removed NAMES. Defaults and outputs that changed (a new
+  setting that defaults on, written bytes, an error's class) are found by reading `vdbFrameDefaultSettings()` against the
+  old defaults and the "Changed" / "Fixed" entries; list each under "Breaking (defaults and outputs that change)".
+- `test/tools/wvdb-k413.test.ts`'s two teapot tests carry their own 30 s timeouts, like `compute.test.ts` "stages the
+  transformed image": at load 80+ they time out in a full `pnpm test` with no code change (`--testTimeout` does not
+  override them).
+- A scratch script that does `cd <worktree>` and then writes to `$(dirname "$0")/x` writes into the worktree when it was
+  started by a relative path: resolve the script's directory before the `cd`.

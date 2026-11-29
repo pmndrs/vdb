@@ -1,6 +1,6 @@
 ---
 title: Migrating from 0.1 to 0.2
-description: What 0.2.0 renamed or removed in @pmndrs/vdb/three, and what replaces it.
+description: What 0.2.0 renamed, removed or changed by default, and what to do about each.
 nav: 89
 ---
 
@@ -10,8 +10,13 @@ In 0.2.0 the froxel renderer moved into the core: `@pmndrs/vdb` draws every fram
 switch are gone. Frames match 0.1's TSL path closely (57–70 dB on mjurczyk's scenes in the K6 A/Bs; the `'outward'`
 environment irradiance, about 47 dB, differs most), and volume silhouettes can differ by a pixel. The full list is in the [changelog](https://github.com/pmndrs/vdb/blob/main/packages/vdb/CHANGELOG.md).
 
-Beyond the froxel renderer, 0.2 only renames the core's GPU names (below) and takes three helpers out of the tools'
-public API. `VDBGridPool`, `VDBGridNode`, `VDBVolumeMaterial`, the level sets and the points keep their 0.1 API.
+Beyond the froxel renderer, 0.2 renames the core's GPU names and the tools' CPU readers (below), takes three helpers
+out of the tools' public API, and changes a few outputs ([Behaviour to check](#behaviour-to-check)). `VDBGridPool`,
+`VDBGridNode`, `VDBVolumeMaterial`, the level sets and the points keep their 0.1 API.
+
+Of the names in the first table, 0.1.0 published `vdbGridStatsGpu`, `vdbDecodeToAtlasGpu`, `VDBBoxPyramidGpu`,
+`VDBBoxPyramidGpuOptions`, `VDBFrameLoader` (from `@pmndrs/vdb/three`) and the tools rows. The other `…Gpu` names
+existed only on `main` between the two releases.
 
 ## Core names lose the `Gpu` suffix
 
@@ -62,7 +67,7 @@ encoder, the `./three` one a three renderer or object. Import by path; alias whe
 | `vdbVolumeUniforms`, `vdbVolumeNodes`, `VDBVolumeNodes`, `VDBVolumeNodesOptions`, `VDBVolumeUniforms`, `VDBVolumeUniformParameters`, `VDBThreeSourceFactory` | deleted in 0.2.0 (no deprecation cycle). A custom TSL material samples a pooled grid through `VDBGridNode` (`vdbSample`, `vdbReadValue`, the helpers); custom WGSL or compute uses the core's `vdbSparseSource` / `vdbDenseSource` `wgsl()`; the full look is `VDBFrameRenderer` |
 | `VDBThreeDenseSource.textures`, `VDBDenseChannelTextures` | none: `vdbDenseTextures(volume)` is a handle with no GPU object (the core's `vdbDenseSource` uploads the texels) |
 | `VDBThreeSparseSource.pyramid`, `pyramidBuilds`, `refreshPyramid()`, `nodeAverageFn()`, `skipEmptyFn()`, `createUniforms()`, `createNodes()`, `VDBSparsePyramid`, `VDBSparseVolumeUniforms`; the `pyramidBuild` option | none: the frame renderer's core source builds its own pyramid on the GPU (`pyramidMax` still sizes it). `gpuBytes` is `{ pool }`; nothing calls `refreshStats()` for you now (`VDBFrameRenderer` copies a changed `stats` into its core slot) |
-| `froxelMix: 'mixture' \| 'over'` | none: overlapping volumes in a froxel always combine order-independently (the former `'mixture'`). His draw-order "over" blend is deleted |
+| the draw-order "over" blend of overlapping volumes (and `froxelMix: 'mixture' \| 'over'`, a setting of the 0.2 previews) | none: overlapping volumes in a froxel always combine order-independently. Frames change only where two volumes share a froxel |
 | `ambientProbe: 'irradiance' \| 'radiance'` (an internal A/B setting of the 0.2 previews, `VDBFrameInternalSettings`) | none (deleted, no deprecation): the light probe's sky terms are three's irradiance along ± the sky, the former default. `'radiance'` moved the path-traced reference by 2 points at most |
 | `ambientOcclusionRing: 'turn' \| 'fixed'` (an internal A/B setting of the 0.2 previews, `VDBFrameInternalSettings`) | none (deleted, no deprecation): the shadowed ambient's direction ring is fixed, also with `jitter` and `temporal` (the former `'fixed'`). Turning it moved the path-traced reference by 0.1 points at most |
 | `VDBSequence` from `@pmndrs/vdb/three` | the core's `VDBSequence` (`@pmndrs/vdb`); `@pmndrs/vdb/three` re-exports it |
@@ -91,8 +96,24 @@ console.log(frameRenderer.core?.outputs);
   light is now attenuated by the medium, so scenes with such lights get darker (single scattering was 35 to 148 % too bright
   against a path-traced reference with it off). Frames without those lights do not change. `settings.ambientOcclusion = false`
   restores 0.1's unshadowed ambient exactly.
+- Meshes shadow volumes: three's light shadow maps are passed to the core as occluders (`settings.occlusion`, default
+  `true`). 0.1 had no mesh → volume shadows, so a volume behind a shadow-casting mesh gets darker.
+  `settings.occlusion = false` restores 0.1's frames. three draws a light's map only when the scene has a lit mesh with
+  `receiveShadow`.
+- In `'volume'` lighting the shadowed ambient-class light is weighted by the phase function (a dipole fit of the
+  ambient-occlusion pairs). It moves frames only with ambient, hemisphere or light-probe light and multiple scattering
+  off or `'octaves'`. It has no public switch; `ambientOcclusion = false` turns the whole term off.
+- With `settings.spectral`, `'neural'` runs once per colour channel in `'frame'` lighting; 0.1 fell back to 1D diffusion
+  there and rendered a grey medium darker with `spectral` on than off. Now the two match.
 - `multipleScattering` still defaults to `'neural'` (our network, trained on procedural media; 0.1 shipped his weights). It runs the core's generic MLP, which is
   EXPERIMENTAL: its data shape may change before 1.0.
+- `VDB_ALL_SCALAR_TYPES` now includes `'half'`: a module or `VDBGridNode` made with it is larger and decodes Half grids.
+  List the types you add to keep 0.1's module bytes.
+- Bytes of grids the tools build, quantize or write differ from 0.1's (the values do not): version 32.11.0 in the
+  headers, native NanoVDB's node order and node statistics, the file's name key. Retake stored hashes and golden files.
+  `vdbQuantize` now keeps a level set's inactive interior tiles, so re-quantize level sets made with 0.1.
+- An `.nvdb` from another NanoVDB major version throws `VDBUnsupportedError`, not `NvdbFormatError`. Catch
+  `VDBToolsError` (or check `code`) to cover every format error.
 - Settings out of the device's range clamp with a one-time console warning instead of failing: `shadowResolution`
   (the transmittance stack must fit `maxTextureDimension3D` and `maxBufferSize`) and `castShadowMapSize`.
 - New in 0.2: `settings.shadowResolutionMax` (default 0, off) grows the 'frame' shadow grid for large or dense clouds
