@@ -245,7 +245,7 @@ after the list describe them.
 - `@pmndrs/vdb` (P1.15): `pool.buildMajorant(id, options)` builds a grid's brick majorant on the GPU (the options of
   `vdbBrickMajorant`, `brickLog2` up to 6): the next `update(encoder)` records a compute pass into your encoder that fills
   the majorant range, equal to `vdbBrickMajorant` bit for bit; `replace` rebuilds it for the new image (sequences).
-  `pool.info()` reports `majorantOnGpu`; core re-exports `VDBBrickMajorantOptions`. Both builders now store a bound of
+  `pool.info()` reports `majorantBuilt` (true for a majorant the pool builds, false for one set from data); core re-exports `VDBBrickMajorantOptions`. Both builders now store a bound of
   -0 as +0.
 - `@pmndrs/vdb/tools` (P1.12): `vdbBrickAtlas(image, { resolution })` builds pmndrs/pathtracer's V3.2 sparse brick atlas
   and indirection from a grid's leaves and tiles, bit-identical to its `buildBrickAtlas` on the same field.
@@ -284,7 +284,8 @@ after the list describe them.
   flags, transform, index bounding box and an `unsupported` reason) covers every grid; with `select`, a grid the parser
   cannot read is reported there instead of thrown, and `select: () => false` is a listing pass that decompresses
   nothing. Without `select`, `parseVdb` behaves as in 0.1.
-- Core (issue #2): `VDBVolumeSourceWgslOptions.stochastic` asks a volume source for
+- Core internals (issue #2; not in the published API, as the frame setting `densityFilter` that uses it):
+  `VDBVolumeSourceWgslInternalOptions.stochastic` (`src/core/internal.ts`) asks a volume source for
   `vdbSrcDensityStochastic(v, uvw, lod, xi)`, the level-0 density from ONE voxel picked with probability equal to its
   trilinear weight (stochastic texture filtering; its mean over uniform `xi` is `vdbSrcDensity`). A sparse source
   reads one tree value instead of eight; a dense source returns its trilinear sample. Off by default (module bytes

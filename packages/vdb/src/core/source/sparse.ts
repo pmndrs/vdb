@@ -40,7 +40,7 @@ import type { VDBModuleHelper } from "../wgsl/types.js";
 import { vdbCreateBoxPyramid, warmBoxPyramidPipelines, type VDBBoxPyramid } from "../compute/pyramid.js";
 import { vdbBoxPyramidLayout, vdbPackPyramidBlocks, type VDBBoxPyramidLayout } from "../../tools/frame/pyramid-layout.js";
 import { vdbSparseDensityStats } from "../../tools/frame/sparse.js";
-import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslOptions } from "./types.js";
+import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslInternalOptions, VDBVolumeSourceWgslOptions } from "./types.js";
 import { packSparseRecord, sparseBindings, sparseSourceWgsl, SPARSE_FLAG, VDB_SPARSE_RECORD_BYTES, type SparseRecord, type SparseWgslConfig } from "./sparse-wgsl.js";
 import { VDBSparseBrickCache, type VDBSparseBrickCounters, type VDBSparseBrickMode } from "./brick-cache.js";
 import { VDB_BRICK_KERNELS, vdbBrickKernelUse, type VDBBrickKernel, type VDBBrickKernels } from "../../tools/frame/brick-cache.js";
@@ -124,7 +124,7 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
  * K3.2f-e (internal): `source.wgsl()` options of the frame kernels: which kernel the WGSL is for (`'gather'` when
  * absent), so the brick cache can mark per kernel. A dense source ignores it.
  */
-export interface VDBSparseSourceWgslInternalOptions extends VDBVolumeSourceWgslOptions {
+export interface VDBSparseSourceWgslInternalOptions extends VDBVolumeSourceWgslInternalOptions {
   readonly brickKernel?: VDBBrickKernel;
 }
 
@@ -857,12 +857,12 @@ class SparseSource implements VDBSparseSource {
 
   // ---- group-2 contract ----
 
-  #config(o: VDBVolumeSourceWgslOptions): SparseWgslConfig {
+  #config(o: VDBSparseSourceWgslInternalOptions): SparseWgslConfig {
     const slot = checkSlot(o.slot, "wgsl");
     if (o.profile !== "sample" && o.profile !== "march") throw bad(`wgsl: profile must be 'sample' or 'march', got ${JSON.stringify(o.profile)}.`);
     const on = (k: keyof VDBVolumeChannels) => this.#channels[k] && o.channels?.[k] !== false;
     // K3.2f-e: the kernel's use of the brick cache (absent for the K3.2f defaults: the WGSL is the K3.2f text)
-    const kernel = (o as VDBSparseSourceWgslInternalOptions).brickKernel ?? "gather";
+    const kernel = o.brickKernel ?? "gather";
     if (!VDB_BRICK_KERNELS.includes(kernel)) throw bad(`wgsl: brickKernel must be one of ${VDB_BRICK_KERNELS.join(", ")}, got ${JSON.stringify(kernel)}.`);
     const brickUse = this.#wgslBase.brick && (this.#brickKernels !== "all" || this.#brickMarkStats) ? { brickUse: vdbBrickKernelUse(this.#brickKernels, kernel, this.#brickMarkStats) } : {};
     return { ...this.#wgslBase, ...brickUse, slot, profile: o.profile, channels: { mask: on("mask"), albedo: on("albedo"), emission: on("emission") }, stochastic: o.stochastic === true };

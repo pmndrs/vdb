@@ -1119,3 +1119,8 @@ From v1; details in docs/archive/handoffs/.
   the first difference instead).
 - A mutation script that patches a source file and restores it in `finally` leaves the mutation in place when it is
   killed (`pkill`): check the patched file's diff after stopping one.
+- D36's "no `Gpu` suffix" covers fields too (API1): `api-surface.test.ts` walks the members of every exported
+  interface, type and class. `pool.info().majorantBuilt` (was `majorantOnGpu`) is true for a `buildMajorant` majorant.
+- `stochastic` (the source's `vdbSrcDensityStochastic`, issue #2) is on `VDBVolumeSourceWgslInternalOptions`
+  (`core/internal.ts`), not on the public `VDBVolumeSourceWgslOptions` (API1): a literal `source.wgsl({ …, stochastic:
+  true })` no longer type-checks; type the options object as the internal type.

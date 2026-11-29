@@ -11,6 +11,8 @@
  * 4. D36: no public name ends in `Gpu` (the GPU is the default); a name with a `Cpu` suffix is a CPU function that has a GPU
  *    counterpart, so its unsuffixed name is exported by core or `./three`, once a filter / precision / type qualifier
  *    (`Trilinear`, `Nearest`, `F32`, `Vec3`) is dropped: `vdbSampleTrilinearCpu` is a twin of `./three`'s `vdbSample`.
+ *    The `Gpu` half also holds for the members of every exported interface, type and class (`pool.info().majorantBuilt`,
+ *    not `majorantOnGpu`): a field is frozen with its type.
  *
  * Internals (`src/{core,tools,three}/internal.ts`) are not package exports and are not snapshotted.
  */
@@ -32,6 +34,8 @@ interface Entry {
   name: string;
   kind: "value" | "type";
   symbol: import("typescript").Symbol;
+  /** Property and method names of the export's declared type (an interface, a type alias, a class instance). */
+  members: string[];
 }
 
 /** Every export of each public index, from the TypeScript checker (values and types). */
@@ -53,7 +57,9 @@ function surface(): Record<Subpath, Entry[]> {
       .getExportsOfModule(checker.getSymbolAtLocation(sf)!)
       .map((s) => {
         const symbol = s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
-        return { name: s.name, kind: symbol.flags & ts.SymbolFlags.Value ? ("value" as const) : ("type" as const), symbol };
+        const declared = symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.TypeAlias) ? checker.getDeclaredTypeOfSymbol(symbol) : undefined;
+        const members = declared ? checker.getPropertiesOfType(declared).map((m) => m.name) : [];
+        return { name: s.name, kind: symbol.flags & ts.SymbolFlags.Value ? ("value" as const) : ("type" as const), symbol, members };
       })
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   });
@@ -161,6 +167,22 @@ describe("public API surface (D32)", () => {
     }
     expect(gpu).toEqual([]);
     expect(orphans).toEqual([]);
+  });
+
+  it("D36: no member of an exported type has a Gpu suffix", () => {
+    const gpu: string[] = [];
+    let members = 0;
+    for (const sub of Object.keys(SUBPATHS) as Subpath[]) {
+      for (const e of api[sub]) {
+        members += e.members.length;
+        for (const m of e.members) if (/Gpu([A-Z]|$)/.test(m)) gpu.push(`${e.name}.${m} (${sub})`);
+      }
+    }
+    expect(gpu).toEqual([]);
+    // The walk sees the fields it is meant to see.
+    const info = api["."].find((e) => e.name === "VDBGridInfo");
+    expect(info?.members).toContain("majorantBuilt");
+    expect(members).toBeGreaterThan(500);
   });
 
   it("the internals re-export the public API (tests import one module)", async () => {

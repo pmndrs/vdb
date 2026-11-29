@@ -143,8 +143,11 @@ export interface VDBGridInfo {
   majorantOrigin: VDBVec3 | null;
   /** True when the majorant carries lower bounds (the module's `minima` reads them). */
   majorantMinima: boolean;
-  /** True when the majorant is built on the GPU ({@link VDBGridPool.buildMajorant}, P1.15) rather than set from CPU data. */
-  majorantOnGpu: boolean;
+  /**
+   * True when the pool builds the majorant itself ({@link VDBGridPool.buildMajorant}, P1.15: a compute pass that
+   * follows the image) rather than holding data the host set (`add(image, { majorant })`, `setMajorant`).
+   */
+  majorantBuilt: boolean;
   /** True when an instance transform (`setTransform`) is set. */
   instanceTransform: boolean;
   /** The tree's background value. */
@@ -796,7 +799,7 @@ export class VDBGridPool {
       majorantDims: m ? [...m.dims] : null,
       majorantOrigin: m ? [...m.origin] : null,
       majorantMinima: m?.minima ?? false,
-      majorantOnGpu: m?.gpu != null,
+      majorantBuilt: m?.gpu != null,
       instanceTransform: g.transform !== null,
       background: h.background,
       valueMax: this.#valueMax(g),

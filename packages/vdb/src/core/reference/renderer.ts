@@ -19,7 +19,7 @@
 import { VDBError } from "../errors.js";
 import { VDBRetireQueue } from "../frame/resources.js";
 import type { VDBSlot } from "../types.js";
-import type { VDBVolumeSource } from "../source/types.js";
+import type { VDBVolumeSource, VDBVolumeSourceWgslInternalOptions } from "../source/types.js";
 import {
   VDB_REFERENCE_MAX_HEMISPHERES,
   VDB_REFERENCE_MAX_LIGHTS,
@@ -298,7 +298,8 @@ export function vdbReferenceWgsl(source: VDBReferenceSource, o: { densityFilter?
     ratioRr: VDB_REFERENCE_RATIO_RR,
     stochastic,
   });
-  return `${module}\n${source.wgsl({ slot, profile: "sample", ...(stochastic ? { stochastic } : {}) })}\n${kernel}`;
+  const sourceOptions: VDBVolumeSourceWgslInternalOptions = { slot, profile: "sample", ...(stochastic ? { stochastic } : {}) };
+  return `${module}\n${source.wgsl(sourceOptions)}\n${kernel}`;
 }
 
 class ReferenceRenderer implements VDBReferenceRenderer {

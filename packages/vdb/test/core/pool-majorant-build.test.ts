@@ -61,7 +61,7 @@ describe("P1.15 buildMajorant: the pool's GPU brick-majorant build", () => {
     const b = pool.add(block([30, 30, 9], [0, 0, 0], 3));
     pool.buildMajorant(a, { minima: true, outside: "zero" });
     pool.buildMajorant(b, { align: "pathtracer", resolution: [32, 31, 10], minima: true });
-    expect(pool.info(a).majorantOnGpu).toBe(true);
+    expect(pool.info(a).majorantBuilt).toBe(true);
     fake.updateAndSubmit(pool);
     expect(builds).toHaveLength(2);
     expect(rangeOf(pool, a)).toEqual(twinRange(block([20, 13, 17], [-5, 3, 9]), { minima: true, outside: "zero" }));
@@ -131,7 +131,7 @@ describe("P1.15 buildMajorant: the pool's GPU brick-majorant build", () => {
     const offset = pool.info(id).majorantOffset;
     const next = block([14, 15, 16], [1, 0, 0], 2);
     pool.replace(id, next);
-    expect(pool.info(id).majorantOnGpu).toBe(true);
+    expect(pool.info(id).majorantBuilt).toBe(true);
     fake.updateAndSubmit(pool);
     expect(builds).toHaveLength(2);
     expect(pool.info(id).majorantOffset).toBe(offset);
@@ -176,7 +176,7 @@ describe("P1.15 buildMajorant: the pool's GPU brick-majorant build", () => {
     pool.setMajorant(id, cpu);
     fake.updateAndSubmit(pool);
     expect(builds).toHaveLength(1);
-    expect(pool.info(id).majorantOnGpu).toBe(false);
+    expect(pool.info(id).majorantBuilt).toBe(false);
     expect(rangeOf(pool, id)).toEqual(twinRange(image, { brickLog2: 2 }));
     pool.buildMajorant(id, { brickLog2: 2 });
     pool.setMajorant(id, null);

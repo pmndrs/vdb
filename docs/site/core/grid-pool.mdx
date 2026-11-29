@@ -146,7 +146,7 @@ majorants are per grid too: `setMajorant(id, …)`.
 | `byteLength`, `usedBytes`, `retiredBytes` | The buffer's size, the allocation high-water mark, and bytes in replaced buffers still alive. |
 | `setTransform(id, matrix)` | A 4x4 column-major object-to-world matrix (three's `Matrix4.elements`), or `null` for the file's own map. Composed in f64, rounded to f32. |
 | `setMajorant(id, majorant)` | Brick-majorant bounds (`vdbBrickMajorant` from `@pmndrs/vdb/tools`) for the `majorant` profile, or `null` to drop them. `replace` drops them too. |
-| `buildMajorant(id, options)` | The same bounds built on the GPU: the next `update(encoder)` records a compute pass into your encoder that fills the majorant range (equal to `vdbBrickMajorant(image, options)` bit for bit; `brickLog2` up to 6). It follows the image: `replace` rebuilds it, so a sequence needs no CPU pass per frame. `info(id).majorantOnGpu` tells the two apart. |
+| `buildMajorant(id, options)` | The same bounds built on the GPU: the next `update(encoder)` records a compute pass into your encoder that fills the majorant range (equal to `vdbBrickMajorant(image, options)` bit for bit; `brickLog2` up to 6). It follows the image: `replace` rebuilds it, so a sequence needs no CPU pass per frame. `info(id).majorantBuilt` tells the two apart (`true` for a majorant the pool builds). |
 
 `VDBGridPoolOptions` has `initialBytes` (default 1 MiB), `maxGrids`, `maxBytes`, `label`, `usage`, and `buffer`. Pass a
 host-owned `buffer` (`STORAGE | COPY_DST`) and the pool never grows or destroys it; when it is full, `add` throws
