@@ -80,8 +80,8 @@ export class VDBRetireQueue {
 
 /**
  * K7.16 (his VDB-168 `spectralReleaseRenders`): updates in a row that need less (fewer spectral slot groups, one source
- * group) before the frame renderer frees what the scene no longer uses. Settings-driven releases (temporal off, 'volume'
- * lighting) happen at the next update.
+ * group; K7.16a no froxel work at all) before the frame renderer frees what the scene no longer uses. Settings-driven
+ * releases (temporal off, 'volume' lighting) happen at the next update.
  */
 export const VDB_FRAME_RELEASE_UPDATES = 120;
 

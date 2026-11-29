@@ -227,6 +227,8 @@ same with `spectral` on or off (the K7.4 report's 26–66-point spectral cost is
 K6.T), K7.4a-2, K7.4a-3.
 **Status 2026-11-29 (K7.15-16 branch):** K7.15 (the 'frame' sky marches only when read, V220) and K7.16 (frame textures of
 turned-off features freed, V221) done; k6-frames byte-identical to main. Open: K7.15a (hardware probe run), K7.16a.
+**2026-11-29 (K7.16a):** the froxel textures are freed after 120 updates with no visible volume in view (V245); frames
+after re-creation equal a renderer that kept them; k6-frames byte-identical ([handoff](../archive/handoffs/K7-16a.md)).
 **Status 2026-11-29 (K7-12-14 branch):** K7.12 (`segments: 'per-grid'`; native index reads verified, default unchanged:
 owner question), K7.14 + K7.C4 (`Native parity` workflow, `blosc` and `stats` sections; merged manual-only, the weekly
 schedule waits for the owner, K7.14a) and K7.13 (two upstream reports drafted with native repros, not filed) done.

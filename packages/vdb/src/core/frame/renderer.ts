@@ -322,6 +322,8 @@ class FrameRenderer implements VDBFrameRenderer {
   #groupsLow = { updates: 0, most: 0 };
   #gridPartialsIdle = 0;
   #froxelPartialsIdle = 0;
+  /** K7.16a: updates in a row without froxel work (no visible volume in view) while the froxel textures exist. */
+  #froxelIdle = 0;
   // K6.2b: the GPU environment (buffer, maps, kernels) and the environment grid's signature
   readonly #env: VDBFrameEnvironmentState;
   #envGridSignature: unknown[] = [];
@@ -527,6 +529,8 @@ class FrameRenderer implements VDBFrameRenderer {
     const area = visible.length > 0 ? vdbFrameFroxelArea(visible, W, H, D) : null;
     const froxelWork = !!area && area.count > 0;
     if (!froxelWork) visible = [];
+    // K7.16a: the froxel textures go after VDB_FRAME_RELEASE_UPDATES updates in a row without froxel work
+    this.#releaseIdleFroxels(froxelWork);
 
     // K6.5: volume shadow maps need the shadow grid even without froxel work; the emission light needs its emitters
     const shadowsWanted = VDBFrameShadowMaps.wanted(frame.lights, s.castShadows);
@@ -1201,8 +1205,8 @@ class FrameRenderer implements VDBFrameRenderer {
    * (`temporal` off), the 'frame' lighting stacks ('volume' lighting; the whole grid without `castShadows` too) and the
    * scattered-light mips of the other multiple-scattering modes. Turning a feature on makes them again, empty: the
    * history is invalid and the redraw signatures name the new textures (the grid draws again from `#gridDrawn` −1).
-   * Scene-driven needs (partials, slot groups) wait for {@link VDB_FRAME_RELEASE_UPDATES} updates in `#ensureGrid` and
-   * `#ensureTextures`.
+   * Scene-driven needs (partials, slot groups, K7.16a the froxel textures themselves) wait for
+   * {@link VDB_FRAME_RELEASE_UPDATES} updates in `#ensureGrid`, `#ensureTextures` and `#releaseIdleFroxels`.
    */
   #releaseUnused(): void {
     const s = this.settings;
@@ -1225,6 +1229,34 @@ class FrameRenderer implements VDBFrameRenderer {
     const grey = s.lighting === "frame" && !s.spectral;
     const mode = s.multipleScattering;
     this.#scattering.release({ mlp: grey && (mode === "neural" || mode === "mlp"), multiScale: grey && mode === "multi-scale" });
+  }
+
+  /**
+   * K7.16a: retires every froxel texture (scatter, integrated, the history pair, the multi-group partials, the spectral
+   * alpha pair) after {@link VDB_FRAME_RELEASE_UPDATES} updates in a row without froxel work: no visible volume clipped
+   * into the view (out of view, `visible = false`, or an empty froxel area). Shadow casters and emitters out of view are
+   * not froxel work (the shadow grid, volume shadow maps and emission probes read no froxel texture). Any update with
+   * froxel work restarts the count; `update(…, { froxels: false })` returns before it and leaves it as it is. The
+   * outputs drop the froxels at once (`outputs.froxels` null, `outputs.version` + 1), so a host never binds a retired
+   * texture; the next update with froxel work makes the textures again, empty, and the history invalid. A host that
+   * passes a new `frameId` per update has no history at that frame anyway (the last froxel frame is 120 ids back), so it
+   * renders as a renderer that kept them (the dispatch box of kept textures also clears their old rect: zeros either way).
+   */
+  #releaseIdleFroxels(froxelWork: boolean): void {
+    const t = this.#textures;
+    if (froxelWork || !t) {
+      this.#froxelIdle = 0;
+      return;
+    }
+    if (++this.#froxelIdle < VDB_FRAME_RELEASE_UPDATES) return;
+    for (const x of [t.scatter, t.integrated, ...(t.history ?? []), t.partials, t.spectral?.scatterAlpha, t.spectral?.integratedAlpha]) this.#retire.retire(x);
+    this.#textures = null;
+    this.#historyValid = false;
+    this.#historyIndex = 0;
+    this.#froxelPartialsIdle = 0;
+    this.#froxelIdle = 0;
+    this.outputs.froxels = null;
+    this.outputs.version++;
   }
 
   #ensureTextures(W: number, H: number, D: number, temporal: boolean, multi: boolean, layers: number, spectral = false): Textures {

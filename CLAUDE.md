@@ -942,3 +942,9 @@ From v1; details in docs/archive/handoffs/.
 - K7.4c `msExit` (internal) is applied in the GATHERS (the slot totals' scattered part), not in the transmittance kernels:
   a new multiple-scattering mode that writes slot totals is covered without changes; one that phases its own light
   (octaves) must stay excluded. The uniform is `vdbFrame.spectral.z` (0 isotropic, 1 dipole, 2 hg).
+- K7.16a: the core frame renderer frees its froxel textures after 120 updates in a row with no visible volume in view:
+  `outputs.froxels` goes null (and `vdbFrameRendererTextures(r)` too), `outputs.version` moves. A host composite that
+  binds `outputs.froxels` must take a placeholder for null (demo 17 does); a harness that parks the camera away for longer
+  must not read the froxel textures after. A fail-before of "a host binds a retired texture" needs updates AFTER the
+  destroy (two updates past the release, in a later task): the update that destroys submits before the timer fires
+  (`k6-core ?scene=smoke&release=1` looks away for 124 updates for that).

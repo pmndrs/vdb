@@ -19,9 +19,17 @@
  * Query: `&w=&h=`, `&froxels=WxHxD`, `&source=dense|sparse` (sparse: the same texels as a NanoVDB FLOAT grid through
  * `vdbSparseSource`, LOD 'coarse-pyramid'), `&lighting=volume|frame`, `&ms=0|1`.
  * Results in `window.__VDB_K6_CORE__.scene` (+ `width`, `height`, `rgba`: base64 sRGB RGBA8, top row first).
+ *
+ * K7.16a `&release=1` (with `&temporal=0|1`, `&castShadows=1`: the sun requests a volume shadow map): two renderers of
+ * the scene. A draws a frame, then looks away (the camera turned 180° about its up axis: no froxel work) for
+ * `VDB_FRAME_RELEASE_UPDATES` + 4 updates, so its froxel textures are retired and destroyed; B looks away for
+ * `VDB_FRAME_RELEASE_UPDATES` − 2 updates and keeps them. Both then draw the scene again at the same frame ids (two
+ * frames: the second reads the history with `temporal`). Every update a host-side copy reads one texel of
+ * `outputs.froxels.integrated` when it is set (as demo 17's host composite binds it), so a destroyed texture in the
+ * outputs is a submit error. `scene.release` holds the counts and whether A's frames equal B's (the half-float target).
  */
 import { VDBGridPool } from "@pmndrs/vdb";
-import { vdbCreateFrameRenderer, vdbDenseSource, vdbSparseSource, type VDBFrameLight, type VDBFrameVolumeParams, type VDBVolumeSlot } from "../../../packages/vdb/src/core/internal.js";
+import { VDB_FRAME_RELEASE_UPDATES, vdbCreateFrameRenderer, vdbDenseSource, vdbFrameRendererTextures, vdbSparseSource, type VDBFrameLight, type VDBFrameUpdate, type VDBFrameVolumeParams, type VDBVolumeSlot } from "../../../packages/vdb/src/core/internal.js";
 import { readWvdb, vdbHalfToFloat, vdbSrgbEotf, vdbSrgbOetf, wvdbDenseToNvdb, wvdbDenseVolume } from "../../../packages/vdb/src/tools/internal.js";
 import { boxMatrix, lookAt, multiply, normalize, perspective, rawCamera, RawTargets, readTextureRows, type Vec3 } from "../demos/17-raw-webgpu/raw-frame.js";
 import cloudWvdbUrl from "../../../packages/vdb/test/tools/fixtures/wvdb/cloud_04_variant_0000.wvdb?url";
@@ -42,6 +50,26 @@ export interface RawSceneResult {
   /** Pipelines and shader modules created by the second update (must be 0). */
   secondBuilds: number;
   redraw: unknown;
+  /** K7.16a `&release=1`. */
+  release?: {
+    /** A's froxel textures after its gap (null: freed), B's after its own (kept). */
+    freedA: boolean;
+    keptB: boolean;
+    /** A's froxel textures destroyed (by the retire queue) / how many it had. */
+    destroyed: number;
+    textures: number;
+    /** `outputs.froxels` null after A's gap; `outputs.version` moves by one at the release. */
+    outputsNull: boolean;
+    versionStep: number;
+    /** Per frame after the gap: A's frame equals B's (half-float values), and the half values that differ. */
+    identical: boolean[];
+    differing: number[];
+    /** A's first frame after the gap: recorded, volumes drawn, pipelines and shader modules built (must be 0). */
+    recorded: boolean;
+    volumes: number;
+    builds: number;
+    gap: [number, number];
+  };
 }
 
 interface SceneDef {
@@ -125,6 +153,9 @@ export async function runRawScene(device: GPUDevice, name: string, params: URLSe
   const lighting = (params.get("lighting") ?? def.lighting) as "volume" | "frame";
   const ms = params.has("ms") ? params.get("ms") === "1" : def.ms;
   const sourceKind = (params.get("source") ?? "dense") as "dense" | "sparse";
+  const release = params.get("release") === "1";
+  const temporal = params.get("temporal") === "1";
+  const castShadows = params.get("castShadows") === "1";
 
   // The volume: his bunny or the CC0 cloud, as his dense source (r8unorm textures + box mip atlas) or the same texels
   // as a sparse NanoVDB grid (k3-frame's `?source=sparse`)
@@ -193,62 +224,72 @@ export async function runRawScene(device: GPUDevice, name: string, params: URLSe
   const camera = rawCamera(cameraWorld, projection, near, far);
 
   // The renderer: his settings for the scene (k3-frame's), the core composite into our HalfFloat target
-  const frame = vdbCreateFrameRenderer(device, { composite: { colorFormat: RawTargets.COLOR_FORMAT, depthFormat: RawTargets.DEPTH_FORMAT }, label: "k6.1c raw" });
-  Object.assign(frame.settings, {
-    width: froxels[0],
-    height: froxels[1],
-    depth: froxels[2],
-    subSteps: 32,
-    jitter: false,
-    temporal: false,
-    lighting,
-    multipleScattering: ms,
-    shadowCascades: def.shadowCascades ?? 1,
-    shadowResolution: def.shadowResolution ?? 64,
-    shadowDistance: 512,
-    phase: "dual-lobe",
-    phaseG: 0.8,
-    phaseBackG: -0.3,
-    phaseBackWeight: 0.2,
-    phaseGExponent: 0,
-    environmentLighting: "directional",
-  });
-  // His frame.js volume: dual-lobe 0.8 / −0.3 / 0.2, extinction 100 (the smoke 40), normalizeDensity, mip maps
-  const params0: Partial<VDBFrameVolumeParams> = {
-    baseColor: [1, 1, 1],
-    extinction: smoke ? 40 : 100,
-    densityScale: 1,
-    normalizeDensity: true,
-    absorbance: 1,
-    opacity: 1,
-    angstromExponent: 0,
-    phase: "dual-lobe",
-    phaseG: 0.8,
-    phaseBackG: -0.3,
-    phaseBackWeight: 0.2,
-    phaseGExponent: 0,
-    shadowSteps: 32,
-    mipmaps: true,
+  const makeFrame = () => {
+    const frame = vdbCreateFrameRenderer(device, { composite: { colorFormat: RawTargets.COLOR_FORMAT, depthFormat: RawTargets.DEPTH_FORMAT }, label: "k6.1c raw" });
+    Object.assign(frame.settings, {
+      width: froxels[0],
+      height: froxels[1],
+      depth: froxels[2],
+      subSteps: 32,
+      jitter: false,
+      temporal,
+      castShadows,
+      lighting,
+      multipleScattering: ms,
+      shadowCascades: def.shadowCascades ?? 1,
+      shadowResolution: def.shadowResolution ?? 64,
+      shadowDistance: 512,
+      phase: "dual-lobe",
+      phaseG: 0.8,
+      phaseBackG: -0.3,
+      phaseBackWeight: 0.2,
+      phaseGExponent: 0,
+      environmentLighting: "directional",
+    });
+    // His frame.js volume: dual-lobe 0.8 / −0.3 / 0.2, extinction 100 (the smoke 40), normalizeDensity, mip maps
+    const params0: Partial<VDBFrameVolumeParams> = {
+      baseColor: [1, 1, 1],
+      extinction: smoke ? 40 : 100,
+      densityScale: 1,
+      normalizeDensity: true,
+      absorbance: 1,
+      opacity: 1,
+      angstromExponent: 0,
+      phase: "dual-lobe",
+      phaseG: 0.8,
+      phaseBackG: -0.3,
+      phaseBackWeight: 0.2,
+      phaseGExponent: 0,
+      shadowSteps: 32,
+      mipmaps: true,
+    };
+    volumeMatrices.forEach((m, i) => frame.addVolume(slot, i === 0 ? { ...params0, matrixWorld: multiply(m, box) } : { extinction: 100, phase: "dual-lobe", shadowSteps: 32, mipmaps: true, matrixWorld: multiply(m, box) }));
+    return frame;
   };
-  volumeMatrices.forEach((m, i) => frame.addVolume(slot, i === 0 ? { ...params0, matrixWorld: multiply(m, box) } : { extinction: 100, phase: "dual-lobe", shadowSteps: 32, mipmaps: true, matrixWorld: multiply(m, box) }));
+  const frame = makeFrame();
   // His sun: DirectionalLight(0xffffff, 1) at (100, 200, 100) toward the origin (frame.js L191–194)
-  const lights: VDBFrameLight[] = [{ id: 1, kind: "directional", direction: normalize([-100, -200, -100]), color: [1, 1, 1] }];
+  const lights: VDBFrameLight[] = [{ id: 1, kind: "directional", direction: normalize([-100, -200, -100]), color: [1, 1, 1], ...(castShadows ? { shadow: { size: 128 } } : {}) }];
 
   // His background: scene.background 0x598eff (sRGB) as linear in the HalfFloat target
   const background = [0x59, 0x8e, 0xff].map((b) => vdbSrgbEotf(b / 255));
   const targets = new RawTargets(device, "k6.1c raw");
   targets.resize(W, H);
   let frameId = 0;
-  const render = async (): Promise<Uint8Array> => {
+  // K7.16a: a host read of `outputs.froxels.integrated` each update (one texel), and the last update's result
+  const hostRead = device.createBuffer({ label: "k7.16a host read", size: 256, usage: GPUBufferUsage.COPY_DST });
+  let last = null as VDBFrameUpdate | null;
+  const draw = (f: typeof frame, cam: typeof camera, id: number): void => {
     const encoder = device.createCommandEncoder({ label: "k6.1c raw frame" });
     pool?.update(encoder);
     sparse?.update(encoder);
-    frame.update(encoder, {
-      frameId: frameId++,
-      camera: { view: camera.view, projection: camera.projection, near, far, id: "k6.1c" },
+    last = f.update(encoder, {
+      frameId: id,
+      camera: { view: cam.view, projection: cam.projection, near, far, id: "k6.1c" },
       viewport: { drawingBuffer: [W, H], canvas: [W, H] },
       lights,
     });
+    const fx = last.outputs.froxels;
+    if (fx) encoder.copyTextureToBuffer({ texture: fx.integrated }, { buffer: hostRead }, [1, 1, 1]);
     // The opaque scene: only his background (an empty depth buffer)
     const pass = encoder.beginRenderPass({
       label: "k6.1c background",
@@ -258,9 +299,14 @@ export async function runRawScene(device: GPUDevice, name: string, params: URLSe
     pass.end();
     targets.copySceneColor(encoder);
     // NoToneMapping: his clamp to [0, 1] in the sRGB blend
-    frame.render(encoder, targets.composite(true));
+    f.render(encoder, targets.composite(true));
     device.queue.submit([encoder.finish()]);
+  };
+  let lastHalves: Uint16Array = new Uint16Array(0);
+  const render = async (f = frame, cam = camera, id = frameId++): Promise<Uint8Array> => {
+    draw(f, cam, id);
     const halves = new Uint16Array((await readTextureRows(device, targets.hdr, 8)).buffer);
+    lastHalves = halves;
     const rgba = new Uint8Array(W * H * 4);
     for (let i = 0; i < W * H; i++) {
       for (let k = 0; k < 3; k++) rgba[i * 4 + k] = toByte(vdbSrgbOetf(vdbHalfToFloat(halves[i * 4 + k]!)));
@@ -270,9 +316,72 @@ export async function runRawScene(device: GPUDevice, name: string, params: URLSe
   };
   const first = await render();
   let second = first;
+  let releaseResult: RawSceneResult["release"];
   const secondBuilds = await countBuilds(device, async () => {
     second = await render();
   });
+  if (release) {
+    // K7.16a: A frees its froxel textures over a long look away, B (a shorter one) keeps them
+    const away = rawCamera(multiply(cameraWorld, [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]), projection, near, far);
+    const a = frame;
+    const b = makeFrame();
+    // + 4: two updates after the destroy, whose host read would name a destroyed texture if the outputs kept it
+    const gapA = VDB_FRAME_RELEASE_UPDATES + 4;
+    const gapB = VDB_FRAME_RELEASE_UPDATES - 2;
+    await render(b, camera, 1);
+    const texA = vdbFrameRendererTextures(a)!;
+    const owned = [texA.scatter, texA.integrated, ...(texA.history ?? []), texA.partials, texA.spectral?.scatterAlpha, texA.spectral?.integratedAlpha].filter((t): t is GPUTexture => !!t);
+    let destroyed = 0;
+    for (const t of owned) {
+      const destroy = t.destroy.bind(t);
+      (t as { destroy: () => void }).destroy = () => {
+        destroyed++;
+        destroy();
+      };
+    }
+    const version = a.outputs.version;
+    // one update per task, as a host's frame loop (the retire queue destroys in a later task)
+    for (let i = 0; i < gapA; i++) {
+      draw(a, away, 10 + i);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    await device.queue.onSubmittedWorkDone();
+    const freedA = vdbFrameRendererTextures(a) === null;
+    const outputsNull = a.outputs.froxels === null;
+    const versionStep = a.outputs.version - version;
+    for (let i = 0; i < gapB; i++) {
+      draw(b, away, 10 + i);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const keptB = vdbFrameRendererTextures(b) !== null;
+    // both again at the same frame ids (the history is read from the second on with `temporal`)
+    const identical: boolean[] = [];
+    const differing: number[] = [];
+    let recorded = false;
+    let volumes = 0;
+    let builds = 0;
+    for (const id of [1000, 1001]) {
+      const n = await countBuilds(device, async () => {
+        await render(a, camera, id);
+      });
+      const ha = lastHalves;
+      if (id === 1000) {
+        builds = n;
+        recorded = last!.recorded;
+        volumes = last!.volumes;
+      }
+      await render(b, camera, id);
+      const hb = lastHalves;
+      let d = 0;
+      for (let i = 0; i < ha.length; i++) if (ha[i] !== hb[i]) d++;
+      identical.push(d === 0 && ha.length === hb.length && ha.length > 0);
+      differing.push(d);
+    }
+    releaseResult = { freedA, keptB, destroyed, textures: owned.length, outputsNull, versionStep, identical, differing, recorded, volumes, builds, gap: [gapA, gapB] };
+    b.dispose();
+  }
+  hostRead.destroy();
   const bg = [0x59, 0x8e, 0xff];
   let nonBackground = 0;
   for (let i = 0; i < first.length; i += 4) if (Math.abs(first[i]! - bg[0]!) + Math.abs(first[i + 1]! - bg[1]!) + Math.abs(first[i + 2]! - bg[2]!) > 6) nonBackground++;
@@ -291,6 +400,7 @@ export async function runRawScene(device: GPUDevice, name: string, params: URLSe
     inPageIdentical: first.every((v, i) => v === second[i]),
     secondBuilds,
     redraw: JSON.parse(JSON.stringify(frame.redrawStats)),
+    ...(releaseResult ? { release: releaseResult } : {}),
   };
   frame.dispose();
   targets.destroy();

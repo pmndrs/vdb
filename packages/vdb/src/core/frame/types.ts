@@ -356,11 +356,13 @@ export interface VDBFroxelLayout {
 
 /** What the renderer gives the host (design §2.5). */
 export interface VDBFrameOutputs {
-  /** +1 when a texture below is a new object: rebuild host bind groups. */
+  /** +1 when a texture below is a new object or goes (K7.16a: `froxels` null): rebuild host bind groups. */
   readonly version: number;
   /**
    * The integrated froxels: `integrated` is W × H × (D + 1) rgba16float, boundary k = (radiance of slices
-   * < k, opacity 1 − T); read with `vdbFrameIntegrateWgsl`. Null before the first update with volumes.
+   * < k, opacity 1 − T); read with `vdbFrameIntegrateWgsl`. Null before the first update with volumes, and (K7.16a) after
+   * 120 updates in a row with no visible volume in view, when the renderer frees them (made again, empty, at the next
+   * update that draws a volume).
    */
   readonly froxels: { readonly integrated: GPUTexture; readonly integratedAlpha: GPUTexture | null; readonly layout: VDBFroxelLayout } | null;
   /** Frame uniforms (`VdbFrameUniforms`) for host shaders. */

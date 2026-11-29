@@ -75,6 +75,8 @@ export { VDBSparseBrickCache, vdbBrickFillWgsl } from "./source/brick-cache.js";
 export type { VDBSparseBrickCounters, VDBSparseBrickMode, VDBSparseBrickOptions, VDBBrickVolume } from "./source/brick-cache.js";
 // K6.1: the core frame renderer's internals: kernels, specs, uniform layouts, twins' probes (the renderer is public since K6.8).
 export * from "./frame/index.js";
+// K7.16 / K7.16a: updates in a row that need less before the frame renderer frees textures (harnesses, tests).
+export { VDB_FRAME_RELEASE_UPDATES } from "./frame/resources.js";
 // K6.6: level-set surfaces and point sprites (the passes and WGSL are public since K6.8; their layouts here).
 export * from "./surface/index.js";
 // K6.R: the reference renderer (brute-force path tracer over a volume source; internal only).

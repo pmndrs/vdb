@@ -872,6 +872,37 @@ test("K6.1c raw scene: CC0 smoke through the sparse source equals the ./three co
   await rawVsCore(page, "smoke", "&source=sparse", "&source=sparse");
 });
 
+// K7.16a: the froxel textures go after 120 updates without froxel work and come back empty; the first frames after equal
+// those of a renderer that kept them (same frame ids, the half-float target value for value), and no update binds a
+// retired texture through `outputs.froxels` (a host-side copy reads it every update). 'volume' lighting, 'frame' lighting
+// with the temporal history, and a caster out of view with a volume shadow map ('frame' lighting: the shadow grid draws
+// through the gap).
+const RELEASE_ROWS = ["", "&lighting=frame&temporal=1", "&lighting=frame&castShadows=1"];
+for (const query of RELEASE_ROWS) {
+  test(`K7.16a raw scene: froxel textures freed after 120 updates out of view, the next frames equal a kept renderer's${query ? ` (${query.slice(1)})` : ""}`, async ({ page }) => {
+    test.setTimeout(900_000);
+    const errors = collectErrors(page);
+    const r = (await run(page, `?scene=smoke&release=1${query}`, 900_000)) as Result & { scene?: RawScene & { release?: { freedA: boolean; keptB: boolean; destroyed: number; textures: number; outputsNull: boolean; versionStep: number; identical: boolean[]; differing: number[]; recorded: boolean; volumes: number; builds: number } } };
+    const d = JSON.stringify({ ...r, rgba: undefined }, null, 2);
+    expect(r.error, d).toBeUndefined();
+    expect(r.uncaptured, d).toEqual([]);
+    const rel = r.scene!.release!;
+    console.log(`[k7.16a] ${query || "volume"}: ${rel.destroyed}/${rel.textures} froxel textures destroyed, kept ${rel.keptB}, identical ${JSON.stringify(rel.identical)} (differing ${JSON.stringify(rel.differing)}), builds ${rel.builds}`);
+    expect(rel.freedA, d).toBe(true);
+    expect(rel.keptB, d).toBe(true);
+    expect(rel.textures, d).toBe(query.includes("temporal") ? 4 : 2);
+    expect(rel.destroyed, d).toBe(rel.textures);
+    expect(rel.outputsNull, d).toBe(true);
+    expect(rel.versionStep, d).toBe(1);
+    expect(rel.recorded, d).toBe(true);
+    expect(rel.volumes, d).toBe(1);
+    expect(rel.builds, d).toBe(0);
+    expect(rel.identical, d).toEqual([true, true]);
+    expect(r.scene!.nonBackground, d).toBeGreaterThan(500);
+    expect(errors, d).toEqual([]);
+  });
+}
+
 const RAW_HIS = [
   "step1-volume-dir-ms-off-isolated",
   "step1-volume-dir-ms-on-isolated",

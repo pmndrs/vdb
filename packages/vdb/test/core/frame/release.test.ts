@@ -1,15 +1,16 @@
 /**
- * K7.15 / K7.16 on the fake device (no kernels run): the frame renderer's 'frame' sky march flag (lights uniform
- * `sky.w`, the transmittance signature) and the textures it frees when a feature is turned off (his VDB-167 / VDB-168).
- * Each toggle counts the live textures the renderer made: off retires them (destroyed two updates later, in a later
- * task: K6.10a), on makes them again, empty, and the passes that fill them draw again (their signatures reset).
+ * K7.15 / K7.16 / K7.16a on the fake device (no kernels run): the frame renderer's 'frame' sky march flag (lights uniform
+ * `sky.w`, the transmittance signature), the textures it frees when a feature is turned off (his VDB-167 / VDB-168) and
+ * the froxel textures it frees when no volume is in view (K7.16a). Each toggle counts the live textures the renderer
+ * made: off retires them (destroyed two updates later, in a later task: K6.10a), on makes them again, empty, and the
+ * passes that fill them draw again (their signatures reset).
  */
 
 import { describe, expect, it } from "vitest";
 import { computeFake } from "../fake-compute.js";
 import { FakeBuffer } from "../fake-gpu.js";
 import { vdbDenseSource } from "../../../src/core/source/dense.js";
-import { VDB_FRAME_LIGHTS, vdbCreateFrameRenderer, vdbFrameRendererGrid, vdbFrameRendererScattering, vdbFrameRendererTextures, type VDBFrameInternalSettings, type VDBFrameLight, type VDBFrameRenderer, type VDBFrameSettings } from "../../../src/core/frame/index.js";
+import { VDB_FRAME_LIGHTS, VDB_FRAME_UNIFORMS, vdbCreateFrameRenderer, vdbFrameRendererGrid, vdbFrameRendererScattering, vdbFrameRendererTextures, type VDBFrameInternalSettings, type VDBFrameLight, type VDBFrameRenderer, type VDBFrameSettings } from "../../../src/core/frame/index.js";
 import { VDB_FRAME_RELEASE_UPDATES } from "../../../src/core/frame/resources.js";
 import { vdbFrameSpectralTransmittanceVoxel3d, vdbFrameTransmittanceVoxel3d, type VDBFrameGridLayout } from "../../../src/tools/internal.js";
 
@@ -239,6 +240,115 @@ describe("K7.16 the frame renderer frees the textures of features turned off (hi
     await t.run(1);
     expect(vdbFrameRendererScattering(t.renderer).mips).not.toBeNull();
     expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+});
+
+/** The froxel textures' labels (the grid's partials are "grid partials"). */
+const FROXEL_LABELS = /^(scatter|integrated|history \d|partials|scatter alpha|integrated alpha)$/;
+const froxelLabels = (t: ReturnType<typeof setup>) => t.labels().filter((l) => FROXEL_LABELS.test(l));
+/** The frame uniforms' `jitterFade.w`: 1 when the resolve reads the history. */
+const usesHistory = (t: ReturnType<typeof setup>) => {
+  const u = t.fake.buffers.find((b) => b.label === "vdb frame uniforms")!;
+  return new Float32Array(u.data.buffer, VDB_FRAME_UNIFORMS.fields.get("jitterFade")!.offset, 4)[3];
+};
+/** Behind the camera (z = +3): clipped away, no froxel work. */
+const BEHIND = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1];
+
+describe("K7.16a the froxel textures go after VDB_FRAME_RELEASE_UPDATES updates without a volume in view", () => {
+  it.each([
+    ["grey", false, ["history 0", "history 1", "integrated", "partials", "scatter"]],
+    ["spectral", true, ["history 0", "history 1", "integrated", "integrated alpha", "partials", "scatter", "scatter alpha"]],
+  ] as const)("%s: every froxel texture is retired at the 120th update out of view, and made again (empty, no history) when a volume is back", async (_name, spectral, labels) => {
+    const t = setup({ lighting: "volume", temporal: true, spectral });
+    // two sources: the multi-group partials exist too
+    const b = t.renderer.addVolume(denseSource(), { matrixWorld: box(0.3) });
+    await t.run(2);
+    expect(froxelLabels(t)).toEqual([...labels]);
+    expect(usesHistory(t)).toBe(1);
+    const before = { ...vdbFrameRendererTextures(t.renderer)! };
+    const all = [before.scatter, before.integrated, ...before.history!, before.partials!, ...(before.spectral ? [before.spectral.scatterAlpha, before.spectral.integratedAlpha] : [])] as unknown as FakeTexture[];
+    expect(all).toHaveLength(labels.length);
+    const version = t.renderer.outputs.version;
+
+    // out of view: kept for VDB_FRAME_RELEASE_UPDATES − 1 updates (the outputs still name them, as before K7.16a)
+    t.a.params.matrixWorld = BEHIND;
+    b.params.matrixWorld = BEHIND;
+    await t.run(VDB_FRAME_RELEASE_UPDATES - 1);
+    expect(vdbFrameRendererTextures(t.renderer)!.integrated).toBe(before.integrated);
+    expect(t.renderer.outputs.froxels!.integrated).toBe(before.integrated);
+    expect(t.update().recorded).toBe(false); // the 120th
+    expect(vdbFrameRendererTextures(t.renderer)).toBeNull();
+    expect(t.renderer.outputs.froxels).toBeNull();
+    expect(t.renderer.outputs.version).toBe(version + 1);
+    // retired, not destroyed yet (two updates later, in a later task: K6.10a)
+    await new Promise((r) => setTimeout(r, 0));
+    expect(all.every((x) => !x.destroyed)).toBe(true);
+    await t.run(2);
+    expect(all.every((x) => x.destroyed)).toBe(true);
+    expect(froxelLabels(t)).toEqual([]);
+    // more updates out of view: nothing to free, nothing made
+    await t.run(VDB_FRAME_RELEASE_UPDATES + 5);
+    expect(froxelLabels(t)).toEqual([]);
+    expect(t.renderer.outputs.version).toBe(version + 1);
+
+    // back in view: new, empty textures; the first frame reads no history, the next does
+    t.a.params.matrixWorld = box(0);
+    b.params.matrixWorld = box(0.3);
+    const u = t.update();
+    expect(u.recorded).toBe(true);
+    expect(u.volumes).toBe(2);
+    const again = vdbFrameRendererTextures(t.renderer)!;
+    expect(again.integrated).not.toBe(before.integrated);
+    expect(t.renderer.outputs.froxels!.integrated).toBe(again.integrated);
+    expect(t.renderer.outputs.version).toBe(version + 2);
+    expect(froxelLabels(t)).toEqual([...labels]);
+    expect(usesHistory(t)).toBe(0);
+    t.update();
+    expect(usesHistory(t)).toBe(1);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+
+  it("an update with a volume in view restarts the count", async () => {
+    const t = setup({ lighting: "volume", temporal: false });
+    await t.run(1);
+    const integrated = vdbFrameRendererTextures(t.renderer)!.integrated;
+    t.a.params.matrixWorld = BEHIND;
+    await t.run(VDB_FRAME_RELEASE_UPDATES - 1);
+    t.a.params.matrixWorld = box(0);
+    await t.run(1);
+    t.a.params.matrixWorld = BEHIND;
+    await t.run(VDB_FRAME_RELEASE_UPDATES - 1);
+    expect(vdbFrameRendererTextures(t.renderer)?.integrated).toBe(integrated);
+    expect(t.renderer.outputs.froxels?.integrated).toBe(integrated);
+    await t.run(3);
+    expect(vdbFrameRendererTextures(t.renderer)).toBeNull();
+    expect((integrated as unknown as FakeTexture).destroyed).toBe(true);
+    t.renderer.dispose();
+  });
+
+  it("visible = false is no froxel work; a caster out of view keeps the shadow grid and its volume shadow map", async () => {
+    const t = setup({ lighting: "frame", temporal: false, castShadows: true });
+    const shadowSun: VDBFrameLight = { ...SUN, shadow: { size: 32 } } as VDBFrameLight;
+    await t.run(1, [shadowSun]);
+    const shadow = grid(t.renderer)!.shadow;
+    const integrated = vdbFrameRendererTextures(t.renderer)!.integrated;
+    expect(t.renderer.outputs.volumeShadows.size).toBe(1);
+    // not drawn, still a caster: the grid and the volume shadow map keep drawing, the froxels go
+    t.a.visible = false;
+    await t.run(VDB_FRAME_RELEASE_UPDATES + 2, [shadowSun]);
+    expect(vdbFrameRendererTextures(t.renderer)).toBeNull();
+    expect((integrated as unknown as FakeTexture).destroyed).toBe(true);
+    expect(froxelLabels(t)).toEqual([]);
+    expect(grid(t.renderer)!.shadow).toBe(shadow);
+    expect((shadow as unknown as FakeTexture).destroyed).toBe(false);
+    expect(t.renderer.outputs.volumeShadows.size).toBe(1);
+    t.a.visible = true;
+    await t.run(1, [shadowSun]);
+    expect(froxelLabels(t)).toEqual(["integrated", "scatter"]);
+    expect(grid(t.renderer)!.shadow).toBe(shadow);
     t.renderer.dispose();
     expect(t.live.size).toBe(0);
   });
