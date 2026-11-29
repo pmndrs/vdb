@@ -5,9 +5,9 @@ import { expect, test } from "@playwright/test";
  * streamed through `vdbStreamCoarseFirst` into a real pool, shown as a preview and then swapped in place for the
  * full grid. In `?test=1` the stream is held after each grid until its frame is read back, so both phases are drawn.
  *
- * The golden is the final frame (the full grid, 480x360, jitter off). It was generated on macOS headless Chromium /
- * SwiftShader; like every golden here it must be confirmed (or regenerated with --update-snapshots) on the Linux CI
- * runner, which is what `snapshotPathTemplate` names (`*-chromium-linux.png`).
+ * The golden is the final frame (the full grid, 480x360, jitter off, the material's default look: EX1c). It is a Linux
+ * SwiftShader render (`scripts/e2e-linux-goldens.sh`), which is what `snapshotPathTemplate` names
+ * (`*-chromium-linux.png`).
  */
 const SOURCE = "/fixtures/vdb-samples/smoke.vdb";
 const DEMO_URL = "/src/demos/09-coarse-first/index.html";
@@ -52,9 +52,15 @@ test.describe("demo 09 — coarse-first streaming", () => {
     expect(full.transferBytes, detail).toBeGreaterThan(preview.transferBytes * 10);
     expect(full.transferBytes, detail).toBeLessThanOrEqual(state!.totalBytes!);
     expect(preview.voxelRatio, detail).toBeGreaterThan(1);
-    expect(preview.densityScale, detail).toBeCloseTo(4 * preview.voxelRatio, 6);
     expect(full.voxelRatio, detail).toBe(1);
-    expect(full.densityScale, detail).toBe(4);
+    // EX1a: the material is on its defaults (density relative to the grid's index box and mean density), so nothing is
+    // scaled by voxelRatio and the preview still looks like the full grid. Each grid has its own mean: the box-filtered
+    // preview's is a little lower (its active voxels reach further out).
+    expect(full.densityReference, detail).toBeCloseTo(0.1634, 3);
+    expect(preview.densityReference, detail).toBeGreaterThan(full.densityReference * 0.6);
+    expect(preview.densityReference, detail).toBeLessThan(full.densityReference);
+    expect(Math.abs(preview.meanLuminance - full.meanLuminance), detail).toBeLessThan(0.06);
+    expect(Math.abs(preview.nonBackground - full.nonBackground), detail).toBeLessThan(full.nonBackground * 0.2);
 
     // Both phases draw the cloud, and the swap was in place (same id, no pool growth).
     expect(preview.nonBackground, detail).toBeGreaterThan(2_000);

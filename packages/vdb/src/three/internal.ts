@@ -10,6 +10,16 @@ export * from "./index.js";
 // K3.2f: the sparse source's internal options (the core source's brick cache).
 export type { VDBThreeBrickOptions, VDBThreeSparseSourceInternalOptions } from "./sparse-source.js";
 
+// EX1a: the CPU twin of what VDBVolumeMaterial's march derives from the grid, and its default constants.
+export {
+  vdbVolumeMarchScales,
+  vdbVolumeDensityReference,
+  VDB_VOLUME_OPTICAL_DEPTH,
+  VDB_VOLUME_SHADOW_REACH,
+  VDB_VOLUME_SUN_INTENSITY,
+  VDB_VOLUME_MIN_REFERENCE,
+} from "./material.js";
+export type { VDBVolumeMarchScaleInputs, VDBVolumeMarchScales } from "./material.js";
 export { vdbAttenuatedPointSize, vdbPointDiscTexture } from "./points.js";
 export { vdbApplyLevelSetTrace, vdbLevelSetLightingPosition, vdbLevelSetTrace } from "./level-set-material.js";
 export type { VDBLevelSetTrace, VDBLevelSetTraceParameters } from "./level-set-material.js";

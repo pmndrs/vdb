@@ -209,6 +209,23 @@ describe("vdbStreamCoarseFirst (K4.16)", () => {
       expect(disposed).toBe(1); // the geometry the caller supplied is disposed on the first swap
     });
 
+    it("EX1a: a material on its defaults (densityScale 0, sized by opticalDepth) is left alone by every swap", async () => {
+      const file = new Uint8Array(writeNvdb([LOD8, LOD16, FULL], { codec: "zip" }));
+      const { pool } = bindPool();
+      // The default VDBVolumeMaterial: no per-voxel extinction; its opticalDepth follows the grid in the shader.
+      const material = { densityScale: { value: 0 }, opticalDepth: { value: 6 } };
+      const seen: number[][] = [];
+      await vdbStreamCoarseFirst(pool, new Response(file), {
+        bind: { material },
+        onGrid: (e) => seen.push([e.voxelRatio, material.densityScale.value, material.opticalDepth.value]),
+      });
+      expect(seen).toEqual([
+        [4, 0, 6],
+        [2, 0, 6],
+        [1, 0, 6],
+      ]);
+    });
+
     it("an explicit densityScale wins, members may be filled in later, and a pool without the calls is refused", async () => {
       const file = new Uint8Array(writeNvdb([LOD8, FULL], { codec: "none" }));
       const { pool } = bindPool();

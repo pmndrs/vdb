@@ -44,8 +44,8 @@ import { vdbStreamCoarseFirst } from '@pmndrs/vdb/three';
 // A file baked with vdbBakeCoarseFirst() holds the preview grid first. The preview is added with the
 // full size reserved, then replaced in place when the full grid arrives: the same pool id throughout.
 const { id } = await vdbStreamCoarseFirst(pool, await fetch(url), {
-    // After each swap: pool.flush() + grids.update(), the proxy box from pool.info(id), and densityScale
-    // = its current value x voxelRatio (a preview's voxels are larger), back to the base at the full grid.
+    // After each swap: pool.flush() + grids.update() and the proxy box from pool.info(id). A material with an
+    // explicit densityScale (per index voxel) also gets it x voxelRatio while a preview shows.
     bind: { grids, material, mesh },
     onGrid: ({ action, final }) => console.log(action, final ? 'full grid' : 'preview'),
 });
@@ -54,9 +54,11 @@ const { id } = await vdbStreamCoarseFirst(pool, await fetch(url), {
 A swap changes what the id holds, so three things need redoing. The opt-in `bind` option does them after each swap,
 before `onGrid` runs; every member is optional:
 
-- `bind.material`: `VDBVolumeMaterial` marches in index voxels, so a preview with k-times larger voxels has 1/k the
-  optical depth at the same `densityScale`. `bind` sets `densityScale = base × voxelRatio` (the base is `bind.densityScale`,
-  else the material's value at the first swap), which is the base again at the full grid.
+- `bind.material`: only for a `VDBVolumeMaterial` with an explicit `densityScale`. It is per index voxel, so a preview
+  with k-times larger voxels has 1/k the optical depth at the same value. `bind` sets `densityScale = base × voxelRatio`
+  (the base is `bind.densityScale`, else the material's value at the first swap), which is the base again at the full
+  grid. A material on its defaults needs no scale: its `opticalDepth` is relative to the grid's box and mean density,
+  so `bind` leaves it alone (its `densityScale` is 0).
 - `bind.mesh`: the preview's box is the full box grown to whole preview voxels, so the mesh gets a new
   `vdbProxyGeometry(pool.info(id))` (`proxyPad` sets its pad) and the old geometry is disposed.
 - `bind.majorant(event)`: `replace` drops a brick majorant. Return the one for the grid just shown (or `null` for none) and

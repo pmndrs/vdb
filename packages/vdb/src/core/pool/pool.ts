@@ -162,6 +162,11 @@ export interface VDBGridInfo {
   rootMin: number;
   /** Root max statistic; see `rootMin`. */
   rootMax: number;
+  /**
+   * The root node's average statistic: the mean of the grid's active values (f32), or NaN for an image without
+   * one. `VDBVolumeMaterial` (`@pmndrs/vdb/three`) sizes its default density by it.
+   */
+  rootAverage: number;
   /** Voxel size per axis in the grid's own world units (before the instance transform). */
   voxelSize: VDBVec3;
   /** Inclusive index-space box of the active voxels. */
@@ -805,6 +810,7 @@ export class VDBGridPool {
       valueMax: this.#valueMax(g),
       rootMin: h.rootMin,
       rootMax: h.rootMax,
+      rootAverage: h.rootAverage,
       voxelSize: [...h.voxelSize],
       indexBBox: { min: [...lo], max: [...h.indexBBoxMax] },
       worldBBox: { min, max },

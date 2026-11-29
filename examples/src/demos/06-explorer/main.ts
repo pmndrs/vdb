@@ -712,14 +712,14 @@ async function showGrid(file: OpenFile, index: number): Promise<void> {
     }
     material = new VDBLevelSetMaterial(renderer!, grids!, gridId, { color: 0xd8d2c4, roughness: 0.55, metalness: 0 });
   } else if (TEST_MODE) {
-    material = new VDBVolumeMaterial(renderer!, grids!, gridId, { jitter: false });
+    material = new VDBVolumeMaterial(renderer!, grids!, gridId, { jitter: false, densityScale: 40, sunIntensity: 3, shadowReach: 0 });
   } else {
     // `densityScale` is extinction per index voxel at value 1, so a good value depends on the file: aim at an
     // optical depth of ~6 across the grid at its mean active value (the slider changes it), and let the short
     // shadow march (12 steps) stand for a quarter of the way across.
     const longest = Math.max(...dims);
     const density = 6 / (longest * Math.max(mean, 1e-6));
-    material = new VDBVolumeMaterial(renderer!, grids!, gridId, { densityScale: density, shadowDensity: Math.max(1, longest / 36), sunIntensity: 14, ambient: 0.15, sunDirection: new THREE.Vector3(-0.5, 0.7, 0.5) });
+    material = new VDBVolumeMaterial(renderer!, grids!, gridId, { densityScale: density, shadowDensity: Math.max(1, longest / 36), sunIntensity: 14, shadowReach: 0, ambient: 0.15, sunDirection: new THREE.Vector3(-0.5, 0.7, 0.5) });
     densityEl.value = String(Math.log10(density));
   }
   densityRowEl.hidden = levelSet;

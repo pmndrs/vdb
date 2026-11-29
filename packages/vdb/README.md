@@ -276,7 +276,7 @@ pool.flush(); // writes the grid (or record pool.update(encoder) into your own e
 // One VDBGridNode per pool, renderer and shader (one WGSL module per shader).
 // The material needs the support-box ray clip helper.
 const grids = new VDBGridNode(renderer, pool, { helpers: ["rayClipSupport"] });
-const material = new VDBVolumeMaterial(renderer, grids, id, { densityScale: 40 });
+const material = new VDBVolumeMaterial(renderer, grids, id); // the defaults are sized to the grid
 const scene = new THREE.Scene();
 scene.add(new THREE.Mesh(vdbProxyGeometry(pool.info(id)), material));
 
@@ -305,17 +305,23 @@ await renderer.renderAsync(scene, camera);
   one `wgslFn` over the public API: world ray to index space through the pool
   record (`pool.setTransform` instances work), clipped to the trilinear
   support box, fixed-step density with `vdbSample`, Henyey-Greenstein sun with
-  a shadow march, ambient, and a per-fragment sample budget. Every tunable is
-  a live uniform (`material.densityScale.value = 45`, `material.stepSize.value`,
+  a shadow march, ambient, and a per-fragment sample budget. The defaults draw
+  a lit volume on any grid: `opticalDepth` (6) is the optical depth across the
+  grid's longest index side at its mean density (`densityReference`, read from
+  `pool.info(id).rootAverage` at each render), and the shadow ray spans
+  `shadowReach` (0.3) of that side. `densityScale` > 0 is the extinction per
+  index voxel instead (0.1's look: `{ densityScale: 40, sunIntensity: 3,
+  shadowReach: 0 }`). Every tunable is a live uniform
+  (`material.opticalDepth.value = 10`, `material.stepSize.value`,
   `maxSteps`, `sunDirection`, `sunColor`, `sunIntensity`, `anisotropy`,
-  `shadowSteps`, `shadowDensity`, `ambient`, `jitter`); `gridId` is a `uint`
+  `shadowSteps`, `shadowDensity`, `shadowReach`, `ambient`, `jitter`); `gridId` is a `uint`
   uniform when given as a number, so `material.gridId.value = other` switches
   grids without a rebuild (give the mesh a new `vdbProxyGeometry` for the
   other grid, and after `pool.setTransform`). Caps (`maxStepsCap`,
   `shadowStepsCap`, `sampleBudgetCap`) are compiled in. The march runs in index
-  space: `stepSize` is in index voxels and opacity integrates per index voxel,
-  so scaling a grid with `setTransform` changes its size on screen, not its
-  opacity. Perspective cameras only. `grids` must come from the same renderer.
+  space: `stepSize` is in index voxels and the density is relative to the index
+  box (or per index voxel with `densityScale`), so scaling a grid with
+  `setTransform` changes its size on screen, not its opacity. Perspective cameras only. `grids` must come from the same renderer.
 - **`vdbProxyGeometry(pool.info(id), { pad? })`**: the world box to put the
   material on (add the mesh with an identity transform). `pad: 1` also covers
   the min-side half voxel of the trilinear support.
@@ -383,7 +389,7 @@ preview to the pool with the full grid's size reserved, and replaces it in place
 import { vdbStreamCoarseFirst } from "@pmndrs/vdb/three";
 
 const { id } = await vdbStreamCoarseFirst(pool, await fetch("/smoke.coarse.nvdb"), {
-  // After each swap: densityScale = base x voxelRatio (the material marches in index voxels), the proxy box
+  // After each swap: an explicit densityScale = base x voxelRatio (it is per index voxel), the proxy box
   // from pool.info(id), pool.flush() + grids.update(), and `majorant(event)` re-applied (replace drops it).
   bind: { material, mesh, grids },
   onGrid: (e) => console.log(e.final ? "full" : "preview"),
@@ -406,6 +412,7 @@ import { VDBSequence } from "@pmndrs/vdb/three";
 // (no pool.version change, no VDBGridNode rebind, no new bind group).
 const id = pool.add(firstFrame, { capacity: largestFrameBytes });
 const material = new VDBVolumeMaterial(renderer, grids, id);
+material.densityReferenceAuto = false; // keep the first frame's density scale for every frame
 
 const sequence = new VDBSequence({
   urls: (i) => `/fixtures/embergen/pack/frame_${i}.nvdb`,

@@ -10,11 +10,12 @@
  *
  * ## The look
  *
- * `densityScale` is extinction per INDEX voxel, so a good value depends on the
- * grid's resolution, and the material's default (40) draws any grid as an
- * opaque, flat silhouette. The interactive page derives its values from the
- * grid's size (see "Interactive" below); `?density=`, `?shadowDensity=`,
- * `?sun=` and `?ambient=` override them.
+ * The interactive page uses the material's defaults: `opticalDepth` (6) is the
+ * optical depth across the grid's longest side at its mean density and the
+ * shadow ray spans `shadowReach` (0.3) of that side, so the same code draws
+ * the 101-voxel sphere and the 613-voxel WDAS cloud. `?opticalDepth=`,
+ * `?shadowReach=`, `?sun=` and `?ambient=` override them. The test mode pins
+ * explicit per-voxel values instead (`densityScale`), as 0.1 drew them.
  *
  * ## Presentation
  *
@@ -83,8 +84,6 @@ const FIXTURE = params.get("fixture") ?? (TEST_MODE ? "primitive" : "auto");
 const QUALITY_STEP_SIZE = Number(params.get("stepSize") ?? "0.75");
 const QUALITY_SHADOW_STEPS = Number(params.get("shadowSteps") ?? "12");
 const SAMPLE_BUDGET_CAP = Math.max(1, Number(params.get("sampleBudgetCap") ?? "8192") | 0);
-/** Interactive look: the optical depth across the grid's longest side at density 1 (see the range controls). */
-const LOOK_DEPTH = 14;
 const numberParam = (name: string, fallback: number): number => {
   const v = Number(params.get(name) ?? NaN);
   return Number.isFinite(v) ? v : fallback;
@@ -393,6 +392,7 @@ async function run(): Promise<void> {
     material.anisotropy.value = 0.5;
     material.shadowSteps.value = 16;
     material.shadowDensity.value = 1;
+    material.shadowReach.value = 0; // the shadow ray steps by stepSize, as in 0.1
     material.ambient.value = 0.22;
     material.jitter.value = 0;
     const [az, el, rf] = TEST_POSES[POSE_INDEX]!;
@@ -419,27 +419,24 @@ async function run(): Promise<void> {
     return;
   }
 
-  // Interactive. `densityScale` is extinction per INDEX voxel at density 1, so the look depends on the grid's
-  // resolution: the material's default (40) makes any grid an opaque, ambient-only silhouette. Aim at an optical
-  // depth of about `LOOK_DEPTH` across the longest side instead, and let the short shadow march (`shadowSteps`
-  // steps of `stepSize` voxels) stand for a quarter of that side, so the sun side and the far side differ.
+  // Interactive: the material's defaults are the look. They are sized to the grid (`opticalDepth` across its longest
+  // side at its mean density, a shadow ray of `shadowReach` of that side), so nothing here depends on the fixture.
+  material.opticalDepth.value = numberParam("opticalDepth", material.opticalDepth.value);
+  material.shadowReach.value = numberParam("shadowReach", material.shadowReach.value);
+  material.sunIntensity.value = numberParam("sun", material.sunIntensity.value);
+  material.ambient.value = numberParam("ambient", material.ambient.value);
+  material.sunDirection.value.set(-0.5, 0.7, 0.5).normalize();
+  // The march is fixed-step: enough steps to cross the WDAS cloud's box along its diagonal.
   const ib = info.indexBBox;
   const longest = Math.max(ib.max[0] - ib.min[0], ib.max[1] - ib.min[1], ib.max[2] - ib.min[2]) + 1;
-  material.densityScale.value = numberParam("density", LOOK_DEPTH / longest);
-  material.shadowDensity.value = numberParam("shadowDensity", Math.max(1, longest / (4 * QUALITY_SHADOW_STEPS * QUALITY_STEP_SIZE)));
-  // The sun term is `sunIntensity * phase`, and a Henyey-Greenstein phase is about 0.06 to the side (1 / 4π for
-  // isotropic scattering), so a sun that reads as one needs an intensity well above the ambient term.
-  material.sunIntensity.value = numberParam("sun", 18);
-  material.ambient.value = numberParam("ambient", 0.12);
   material.maxSteps.value = Math.min(1024, Math.ceil((longest * 1.8) / QUALITY_STEP_SIZE));
-  material.sunDirection.value.set(-0.5, 0.7, 0.5).normalize();
-  addRange("density", material.densityScale, 0.002, 1, 0.002);
+  addRange("optical depth", material.opticalDepth, 0.5, 40, 0.5);
   addRange("step", material.stepSize, 0.1, 3, 0.05);
   addRange("maxSteps", material.maxSteps, 32, 1024, 1);
   addRange("sun", material.sunIntensity, 0, 40, 0.5);
   addRange("anisotropy", material.anisotropy, -0.9, 0.9, 0.05);
   addRange("shadowSteps", material.shadowSteps, 0, 64, 1);
-  addRange("shadow reach", material.shadowDensity, 1, 40, 0.5);
+  addRange("shadow reach", material.shadowReach, 0.05, 1, 0.05);
   addRange("ambient", material.ambient, 0, 1, 0.01);
 
   setViewport(window.innerWidth, window.innerHeight);

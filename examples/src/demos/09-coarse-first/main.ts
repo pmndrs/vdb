@@ -10,9 +10,11 @@
  *   preview (about 12 KiB of ZIP bytes) lands in a few frames and the full grid a few seconds later.
  * - `vdbStreamCoarseFirst` adds the preview to the pool as soon as its bytes are in and replaces it in place with the
  *   full grid. The stream is held after each grid until that grid has been drawn, so the transition is always shown.
- * - The material integrates per index voxel, so while a preview shows, `densityScale` is multiplied by the event's
- *   `voxelRatio`; the proxy geometry is re-made from `pool.info(id)` at each swap. Both are done by
- *   `vdbCoarseFirstApply` (the `bind` option's work, called here because the swap handler is async).
+ * - The material keeps its defaults: its density is relative to the grid's index box and mean density, so a preview
+ *   with k-times larger voxels has the full grid's optical depth with nothing to rescale. Only the proxy geometry
+ *   is re-made from `pool.info(id)` at each swap, by `vdbCoarseFirstApply` (the `bind` option's work, called here
+ *   because the swap handler is async). An explicit `densityScale` is per index voxel: pass the material as
+ *   `bind.material` then, and it is multiplied by the event's `voxelRatio` while a preview shows.
  *
  * ## Deterministic test mode (`?test=1`)
  *
@@ -40,7 +42,10 @@ interface PhaseRecord {
   /** Bytes transferred (the wire) when it was shown. */
   transferBytes: number;
   voxelRatio: number;
-  densityScale: number;
+  /** The material's `densityReference` for this grid: its mean density (the root average statistic). */
+  densityReference: number;
+  /** Mean luminance (0..1, display values) of the pixels that differ from the background. */
+  meanLuminance: number;
   /** Pixels that differ from the background in the frame drawn for this phase. */
   nonBackground: number;
 }
@@ -73,7 +78,6 @@ const PRESENTATION = params.get("presentation") === "readback" || TEST_MODE ? "r
 const SPEED_KIB = Math.max(1, Number(params.get("speed") ?? "256"));
 const FILE = params.get("file");
 const SOURCE_VDB = fixtureUrl("vdb-samples/smoke.vdb");
-const DENSITY = 4;
 const BACKGROUND = 0x223049;
 /** Interactive: how long each phase stays on screen before the stream may continue, ms. */
 const HOLD_MS = TEST_MODE ? 0 : 900;
@@ -198,6 +202,7 @@ async function run(): Promise<void> {
   let vw = 0;
   let vh = 0;
   let nonBackground = 0;
+  let meanLuminance = 0;
 
   function setViewport(w: number, h: number): void {
     vw = Math.max(1, w);
@@ -242,13 +247,19 @@ async function run(): Promise<void> {
     const packed = vw * 4;
     const stride = vh > 1 ? (pixels.byteLength - packed) / (vh - 1) : packed;
     let count = 0;
+    let luminance = 0;
+    // Rows come top first (three r187), padded to 256 bytes.
     for (let y = 0; y < vh; y++) {
-      const row = pixels.subarray((vh - 1 - y) * stride, (vh - 1 - y) * stride + packed);
+      const row = pixels.subarray(y * stride, y * stride + packed);
       flip.set(row, y * packed);
       for (let i = 0; i < packed; i += 4) {
-        if (Math.abs(row[i]! - bgBytes[0]!) + Math.abs(row[i + 1]! - bgBytes[1]!) + Math.abs(row[i + 2]! - bgBytes[2]!) > 6) count++;
+        if (Math.abs(row[i]! - bgBytes[0]!) + Math.abs(row[i + 1]! - bgBytes[1]!) + Math.abs(row[i + 2]! - bgBytes[2]!) > 6) {
+          count++;
+          luminance += (0.2126 * row[i]! + 0.7152 * row[i + 1]! + 0.0722 * row[i + 2]!) / 255;
+        }
       }
     }
+    meanLuminance = count > 0 ? luminance / count : 0;
     ctx!.putImageData(new ImageData(flip, vw, vh), 0, 0);
     return count;
   }
@@ -292,7 +303,7 @@ async function run(): Promise<void> {
     if (first) {
       fresh = false;
       grids = new VDBGridNode(renderer, pool, { helpers: ["rayClipSupport"] });
-      material = new VDBVolumeMaterial(renderer, grids, id, { jitter: !TEST_MODE, densityScale: DENSITY });
+      material = new VDBVolumeMaterial(renderer, grids, id, { jitter: !TEST_MODE });
       mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material); // the proxy geometry is made below, per swap
       scene.add(mesh);
       const info = pool.info(id);
@@ -311,10 +322,8 @@ async function run(): Promise<void> {
         material.stepSize.value = 0.45;
       }
     }
-    // Per swap: the proxy box from pool.info(id), the grid node, and densityScale x voxelRatio (the march steps in
-    // index voxels, so a preview with k-times larger voxels has 1/k the optical depth).
-    vdbCoarseFirstApply(pool, e, { grids: grids!, mesh: mesh!, material: material!, densityScale: DENSITY });
-    const densityScale = material!.densityScale.value;
+    // Per swap: the proxy box from pool.info(id) and the grid node. The material follows the grid by itself.
+    vdbCoarseFirstApply(pool, e, { grids: grids!, mesh: mesh! });
     const phase = e.final ? "full" : "preview";
     phaseEl.dataset.phase = phase;
     phaseEl.textContent = e.final ? "FULL" : `PREVIEW · ${e.grid.metadata.name} · ${e.voxelRatio.toFixed(1)}× coarser`;
@@ -327,7 +336,8 @@ async function run(): Promise<void> {
       fileBytes: e.bytesReceived,
       transferBytes: transferred,
       voxelRatio: e.voxelRatio,
-      densityScale,
+      densityReference: material!.densityReference.value,
+      meanLuminance,
       nonBackground,
     });
     showCounter();

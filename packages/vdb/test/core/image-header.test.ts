@@ -53,6 +53,7 @@ describe("image-header offsets match tools and PNanoVDB.h", () => {
       expect(c.root_off_background, name).toBe(half ? O.rootHalfBackground : O.rootBackground);
       expect(c.root_off_min, name).toBe(half ? O.rootHalfMin : O.rootMin);
       expect(c.root_off_max, name).toBe(half ? O.rootHalfMax : O.rootMax);
+      expect(c.root_off_ave, name).toBe(half ? O.rootHalfAverage : O.rootAverage);
       expect(c.root_size, name).toBe(O.rootSize);
       expect(strideTables.gridTypes[name.toUpperCase()], name).toBe(VDB_GRID_TYPE_IDS[name as VDBGridTypeName]);
     }
@@ -61,12 +62,15 @@ describe("image-header offsets match tools and PNanoVDB.h", () => {
 
 describe("readImageHeader validation", () => {
   it("reads a synthetic image", () => {
-    const h = readImageHeader(makeImage({ bytes: 2048, gridType: 14, background: 0.5, rootMin: -0.25, rootMax: 2, name: "density" }));
+    const h = readImageHeader(makeImage({ bytes: 2048, gridType: 14, background: 0.5, rootMin: -0.25, rootMax: 2, rootAverage: 0.375, name: "density" }));
     expect(h).toMatchObject({ gridType: "fp8", gridTypeId: 14, gridClass: 2, name: "density", byteLength: 2048 });
     expect(h.hasStats).toBe(true);
     expect(h.background).toBe(0.5);
     expect(h.rootMin).toBe(-0.25);
     expect(h.rootMax).toBe(2);
+    // EX1a: the average statistic, and NaN for an image whose flags say it has none.
+    expect(h.rootAverage).toBe(0.375);
+    expect(readImageHeader(makeImage({ bytes: 2048, rootAverage: 0.375, flags: 0x3e & ~(1 << 3) })).rootAverage).toBeNaN();
     expect(h.indexBBoxMin).toEqual([-4, -4, -4]);
   });
 
@@ -79,7 +83,9 @@ describe("readImageHeader validation", () => {
     v.setUint16(root + 28, 0x3800, true); // background 0.5
     v.setUint16(root + 30, 0xb400, true); // min -0.25
     v.setUint16(root + 32, 0x7bff, true); // max 65504
+    v.setFloat32(root + 36, 0.125, true); // ave stays f32, right after the binary16 pair
     const h = readImageHeader(img);
+    expect(h.rootAverage).toBe(0.125);
     expect(h.gridType).toBe("half");
     expect(h.background).toBe(0.5);
     expect(h.rootMin).toBe(-0.25);

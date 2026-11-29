@@ -377,17 +377,11 @@ async function runInteractive(frames: SyntheticFrames, sourceLabel: string): Pro
   // In-memory loader: hand the sequence a pre-built frame image per index (no fetch).
   const loader: VDBSequenceFrameLoader = (_url, i) => Promise.resolve(frames.memImages[i % frames.memImages.length]!);
 
-  // `densityScale` is per index voxel: about 14 optical depths across the 64-voxel domain, with a sun strong
-  // enough to read against the ambient term (see demo 02).
-  const { id, material } = await makeVolume(frames.memImages[0]!, frames.maxFrameBytes, {
-    densityScale: 14 / domainExtent(),
-    shadowDensity: 2,
-    stepSize: 0.6,
-    shadowSteps: 8,
-    sunIntensity: 14,
-    ambient: 0.12,
-    jitter: true,
-  });
+  // The material's default look (sized to the grid: see demo 02). Its density refers to the grid's mean, which it
+  // reads from the pool at each render: keep the first frame's for the whole sequence, so a frame with less smoke
+  // looks thinner instead of being scaled back up.
+  const { id, material } = await makeVolume(frames.memImages[0]!, frames.maxFrameBytes, { stepSize: 0.6, shadowSteps: 8, jitter: true });
+  material.densityReferenceAuto = false;
   scene.add(domainMesh(material));
   placeCamera();
 
@@ -461,9 +455,11 @@ async function runTest(frames: SyntheticFrames): Promise<void> {
 
   // Same bytes as blobUrls[0]; the sequence replaces it with the fetched frame 0.
   const { id, material } = await makeVolume(frames.memImages[0]!, frames.maxFrameBytes, {
+    // Explicit per-voxel values, as 0.1 drew them (the golden): `shadowReach: 0` steps the shadow ray by `stepSize`.
     densityScale: 60,
     stepSize: 0.5,
     shadowSteps: 8,
+    shadowReach: 0,
     sunIntensity: 4,
     jitter: false, // deterministic
   });
