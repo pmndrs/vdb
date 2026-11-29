@@ -270,10 +270,19 @@ const sampleGrid = (medium, grid, boxMin, boxMax, offset) => {
   return { density, maxDensity };
 };
 
-export const buildMediumGrid = (medium, { voxelDepth, albedo, offset = [0, 0, 0], resolution: side = 64 }) => {
+// K7.4d `cubic`: every axis takes the largest voxel side (the core fits each axis on its own; a control for the features'
+// one-length assumption, handoff K7-4d).
+const cubicGrid = (grid, boxMin) => ({
+  ...grid,
+  voxel: [grid.unit, grid.unit, grid.unit],
+  min: boxMin.map((value) => Math.floor(value / grid.unit) * grid.unit),
+  size: [grid.unit * grid.resolution, grid.unit * grid.resolution, grid.unit * grid.resolution],
+});
+
+export const buildMediumGrid = (medium, { voxelDepth, albedo, offset = [0, 0, 0], resolution: side = 64, cubic = false }) => {
   const boxMin = medium.boxMin.map((value, axis) => value + offset[axis]);
   const boxMax = medium.boxMax.map((value, axis) => value + offset[axis]);
-  const grid = fitGrid(boxMin, boxMax, side);
+  const grid = cubic ? cubicGrid(fitGrid(boxMin, boxMax, side), boxMin) : fitGrid(boxMin, boxMax, side);
   const { resolution } = grid;
   const { density, maxDensity: ownMax } = sampleGrid(medium, grid, boxMin, boxMax, offset);
   const reference = side === 64 ? grid : fitGrid(boxMin, boxMax, 64);

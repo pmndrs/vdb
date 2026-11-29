@@ -454,7 +454,7 @@ const GROUP_DEFS = {
   ),
   // K7.4 (issue #1): his v0.30 defaults as setting changes in our renderer. Not in the default group list (`--groups=k74-…`).
   // K7.4c: every k74 group also has rows with the scattered light's exit (`msExit=dipole|hg`, internal; `--exits=` picks).
-  // Phase: his bunny in 'frame' lighting with Henyey-Greenstein g 0.8 (his v0.26 default, ours) and with 'dual-lobe'
+  // Phase: his bunny in 'frame' lighting with Henyey-Greenstein g 0.8 (his v0.26 default, ours until D39) and with 'dual-lobe'
   // 0.8 / −0.3 / 0.2 (his v0.30 default), each against its own reference (the reference reads the phase from the frame's
   // settings); the same in 'volume' lighting; and the report scenes in both phases (`-hg` scenes, k6-scenes.ts).
   // Spectral: `&spectral=1` on every grey row (the medium stays grey, so the reference is the same; 'neural' ran as 1D
@@ -463,7 +463,7 @@ const GROUP_DEFS = {
   // his step3-default capture is dual-lobe; the HG group overrides the phase with `&phase=henyey-greenstein`.
   ...Object.fromEntries(
     [
-      ["k74-frame-hg", "Henyey-Greenstein g 0.8 (our default)", "&phase=henyey-greenstein", {}],
+      ["k74-frame-hg", "Henyey-Greenstein g 0.8 (the 0.1 default)", "&phase=henyey-greenstein", {}],
       ["k74-frame-dual-lobe", "dual-lobe 0.8 / −0.3 / 0.2 (his v0.30 default, his demos' phase)", "", { neural: "step4-default-neural-dir-isolated", diffusion: "step3-default-dir-isolated" }],
     ].map(([key, what, q, captures]) => [
       key,

@@ -11,6 +11,7 @@
 // --json=<path> (the network and its input spec as JSON, for eval.mjs --net).
 // K6.Nb2: --extra=phase|phase-g (the phase's lobes g1, g2, w; phase-g adds the mean cosine), --weight=<k> (dense absorbing
 // samples count k times in the loss: albedo input < 0.8 and level-1 optical size σ 2h > 1; default 1).
+// K7.4d: --floor=<f> (the loss floor, default 0.02), --drop-kinds=<kind,kind> (leave those medium kinds out).
 // Loss: relative squared error (prediction - target)^2 / (prediction + 0.02)^2, the prediction in the
 // denominator is a constant for the gradient. Then noisy path-traced targets give the mean (no bias).
 // Scenes with index % 10 = 0 are the validation set.
@@ -48,7 +49,9 @@ const kindOffset = neuralInputs + 6;
 const batchSize = 256;
 const learningRate = 2e-3;
 const finalLearningRate = 5e-5;
-const lossFloor = 0.02;
+// K7.4d --floor: the loss is relative above the floor and absolute below it. 0.02 (his) weights a sample by about
+// 1 / prediction², so the many dark samples outweigh the bright ones the frame reads most; a larger floor moves weight to them.
+const lossFloor = Number(option('floor', 0.02));
 // K6.Nb2 --weight: the loss weight of dense absorbing samples (K6.Nb-b)
 const absorbingWeight = Number(option('weight', 1));
 
@@ -59,11 +62,18 @@ const train = [];
 const validation = [];
 
 const heldKind = holdoutKind ? mediumKinds.indexOf(holdoutKind) : -1;
+// K7.4d --drop-kinds=<kind,kind>: those kinds are neither trained on nor validated (cumulus and layer are the kinds whose
+// boxes give non-cubic shadow-grid voxels: the features read them at the wrong scale, handoff K7-4d)
+const droppedKinds = new Set(option('drop-kinds', '').split(',').filter(Boolean).map((kind) => mediumKinds.indexOf(kind)));
 
 // NOTE Scenes with index % 10 = 0 are validation. --holdout-kind=<kind>: that kind is never trained on (it joins the
 // validation rows), the leave-one-kind-out check.
 for (let i = 0; i < count; i++) {
   if (data[i * sampleFloats + sceneOffset] >= sceneLimit) {
+    continue;
+  }
+
+  if (droppedKinds.has(data[i * sampleFloats + kindOffset])) {
     continue;
   }
 
@@ -332,7 +342,7 @@ for (let j = 0; j < neuralHidden; j++) {
 const packed = [...w1, ...b1, ...evaluated.w2, ...evaluated.b2, ...evaluated.w3, evaluated.b3[0], 0, 0, 0];
 
 if (jsonPath) {
-  writeFileSync(jsonPath, JSON.stringify({ spec, name: networkName, dataset: datasetPath, epochs, seed, ema: emaDecay, absorbingWeight, weights: packed.map((v) => Number(v.toPrecision(7))) }));
+  writeFileSync(jsonPath, JSON.stringify({ spec, name: networkName, dataset: datasetPath, epochs, seed, ema: emaDecay, absorbingWeight, floor: lossFloor, weights: packed.map((v) => Number(v.toPrecision(7))) }));
   console.log(`network -> ${jsonPath}`);
 }
 

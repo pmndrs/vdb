@@ -17,6 +17,9 @@
 // the march uses 1 − its mean cosine as the core's; --phase=g1,g2,w: one fixed phase), --absorbing=<p> (the share of scenes with albedo in [0.2, 0.97],
 // default 0.4), --dense=<q> (the share whose voxel optical depth is log-uniform in [1, 15], default 0.5; the rest
 // [0.03, 30]). The defaults draw the same numbers as before. Every sample now ends with the phase (g1, g2, w): 53 floats.
+// K7.4d option: --stretch=sx,sy,sz|size|aspect (each medium and its box scaled per axis; size / aspect: random per scene: 1,2,1 gives the cubic kinds shadow-grid voxels
+// (h/2, h, h/2), as openvdb.org's smoke has; default 1,1,1: the same numbers as before), --cubic (the shadow grid takes the
+// largest voxel side on every axis: the control for the features' one-length assumption; side 64 only).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +50,7 @@ export const worldOffset = baseFloats + 3;
 export const phaseOffset = worldOffset + neuralInputs;
 export const sampleFloats = phaseOffset + 3;
 
-const defaults = { points: 1000, minPaths: 16, maxPaths: 128, targetRelativeError: 0.15, side: '64', g: String(trainingPhaseG), bootstrap: null, targetSide: 0, phase: 'none', absorbing: 0.4, dense: 0.5 };
+const defaults = { points: 1000, minPaths: 16, maxPaths: 128, targetRelativeError: 0.15, side: '64', g: String(trainingPhaseG), bootstrap: null, targetSide: 0, phase: 'none', absorbing: 0.4, dense: 0.5, stretch: '1,1,1' };
 const sides = [32, 64, 96, 128];
 // NOTE Kind weights: cumulus, wisps, layer, shape, blobs, plume, puffs (media.mjs: all procedural)
 const kindWeights = [0.2, 0.12, 0.08, 0.12, 0.18, 0.18, 0.12];
@@ -213,7 +216,22 @@ export const makeSceneSetup = (sceneIndex, seed, options = defaults) => {
   const g = phaseMeanCosine(phase);
   const random = createRandom(seed * 104729 + sceneIndex * 31 + 7);
   const kind = pickKind(random);
-  const medium = createMedium(mediumKinds[kind], sceneIndex + seed * 100000);
+  const base = createMedium(mediumKinds[kind], sceneIndex + seed * 100000);
+  // K7.4d --stretch=sx,sy,sz: the medium and its box scaled on each axis (the same random draws). A stretched box gives
+  // the shadow grid non-cubic voxels (fitGrid snaps each axis on its own), which the features read at one length h
+  // 'size': one random scale 2^U[0, 0.97) per scene, so the medium spans 32 to 63 voxels of the 64 grid (unscaled, every
+  // box side is 2 units: exactly 32 voxels; an asset's box lands anywhere in (31.5, 63]). 'aspect': a scale 2^U[-0.35, 0.97)
+  // per axis, so about half the scenes get non-cubic voxels of either kind. Both from the scene's own stream.
+  const stretchRandom = createRandom(seed * 15485863 + sceneIndex * 613 + 29);
+  const stretch =
+    merged.stretch === 'size'
+      ? Array(3).fill(2 ** (0.97 * stretchRandom()))
+      : merged.stretch === 'aspect'
+        ? [0, 1, 2].map(() => 2 ** (-0.35 + 1.32 * stretchRandom()))
+        : (merged.stretch ?? '1,1,1').split(',').map(Number);
+  const medium = stretch.every((value) => value === 1)
+    ? base
+    : { ...base, boxMin: base.boxMin.map((value, axis) => value * stretch[axis]), boxMax: base.boxMax.map((value, axis) => value * stretch[axis]), density: (x, y, z) => base.density(x / stretch[0], y / stretch[1], z / stretch[2]) };
   // K6.Nb2 --dense, --absorbing: the same draws, other thresholds (defaults 0.5 and 0.4: the K6.N numbers)
   const voxelDepth = random() < merged.dense ? logUniform(random, 1, 15) : logUniform(random, 0.03, 30);
   const albedoRoll = random();
@@ -221,7 +239,7 @@ export const makeSceneSetup = (sceneIndex, seed, options = defaults) => {
   const albedo = albedoRoll < notAbsorbing * 0.75 ? 1 : albedoRoll < notAbsorbing ? 0.97 + random() * 0.03 : 0.2 + random() * 0.77;
   const extent = Math.max(...medium.boxMax.map((value, axis) => value - medium.boxMin[axis]));
   const offset = [0, 1, 2].map(() => (random() - 0.5) * extent * 0.1);
-  const { grid, data, boxMin, boxMax } = buildMediumGrid(medium, { voxelDepth, albedo, offset, resolution: side });
+  const { grid, data, boxMin, boxMax } = buildMediumGrid(medium, { voxelDepth, albedo, offset, resolution: side, cubic: merged.cubic === true });
   const levels = buildMips(grid, data);
   const lightDirection = randomDirection(random);
   const points = pickPoints(grid, data, random, options.points ?? defaults.points);
@@ -339,6 +357,8 @@ if (isMainThread && isScript) {
     phase: option('phase', defaults.phase),
     absorbing: Number(option('absorbing', defaults.absorbing)),
     dense: Number(option('dense', defaults.dense)),
+    stretch: option('stretch', defaults.stretch),
+    cubic: process.argv.includes('--cubic'),
   };
   const started = Date.now();
   // K6.Nb: work of the whole run: tracer lookups, feature lookups, network evaluations

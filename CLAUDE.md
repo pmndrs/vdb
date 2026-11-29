@@ -1169,3 +1169,34 @@ From v1; details in docs/archive/handoffs/.
 - three passes a `wgslFn`'s text into the shader module verbatim: `installWgslPatch` can mutate a material's entry
   (`volume-defaults ?mutate=wgsl-longest`). A mutation of "which side" needs a grid with unequal sides (the sphere
   fixture is a cube: the harness's synthetic blob is 92 x 52 x 36).
+- K7.4d: `k3-timing` and `k3-sparse` set the phase on the VOLUME (`phase: "dual-lobe"`), which only 'volume' lighting
+  reads; 'frame' lighting takes the renderer's `settings.phase`. A change of the default phase therefore moves every
+  k3-timing 'frame' frame: `wdas-sparse-frame` of k6-frames and the two K3.9 'frame' goldens (and before D39 those frames
+  were Henyey-Greenstein g 0.8, whatever the volume said). To check which frames a default moves, run k6-frames before /
+  after; reading the harnesses missed this one.
+- K7.4d: retaking K3.9 goldens in Docker is quick: two 1080p WDAS frames in 4 min, the whole spec (6 tests) in 19 min
+  (`linux/amd64`, the images already built). Pass `-g "k3\.9-(fast|his) frame$" --update-snapshots=changed` to rewrite only
+  the ones that fail.
+- K7.4d: a worktree-isolated agent's Bash refuses `git show <ref>:<file> > <path>` (a redirect counts as "too complex").
+  Take old versions of binary files from a `git archive` copy of the commit.
+- K7.4d: screen 'neural' candidates on the CPU: `bunny-decompose.mjs table --label=<dump> --frame=<shipped frame bias>
+  --net=<train.mjs --json> --brief` runs the candidate on a dump's inputs and prints its network term and the frame it
+  would render (within 0.7 points of the Metal report on 5 networks × 4 scenes). One dump and one targets file per scene
+  serve every network; `artifacts/k6-neural/decompose/` is git-ignored and asset-derived (never commit it).
+- K7.4d: the 'neural' inputs assume cubic shadow-grid voxels. A level input is log(1 + σ̄ · h 2^k) with h the LARGEST
+  voxel side, but the mip box it reads is 2^k VOXELS on each axis, and the cascade fitter snaps each axis to its own
+  power of two. Smoke's last cascade has voxels 1 × 2 × 1, WDAS's 8 × 8 × 16 (64) or 8 × 4 × 8 (80): the boxes are half
+  as wide on one or two axes as the input says, and a network trained for the dual-lobe phase over-predicts there
+  (procedural media stretched to voxels (h/2, h, h/2): +9 to +15 points of bias on the cubic kinds, gone with a cubic
+  grid of the same media; smoke: per-voxel fit +8.1 → +1.5 % with cubic inputs). `voxel-aspect-check.mjs` and
+  `bunny-decompose.mjs table --net --cubic` measure it on a dump, `dataset.mjs --stretch` / `--cubic` on procedural media.
+  The trainer's per-kind validation bias (cumulus +9 to +15 %, the kind with a half-height box) is the same effect:
+  seeds, an EMA and the loss floor do not move it. Teaching it by example (`--stretch=aspect`) makes smoke worse.
+- K7.4d: every unscaled procedural training medium spans exactly 32 voxels of the 64 grid (box sides of 2 units; cumulus
+  and layer less on y), while an asset's box lands anywhere in (31.5, 63] voxels per axis. `dataset.mjs --stretch=size`
+  draws that range; a network trained on the unscaled set is −8.8 % on it. A network that is right there renders the thin
+  bunny at +16 % (the isotropic exit shows): a frame gate reads a corrected fluence as a loss wherever the frame was a
+  cancellation, so read the network term beside it.
+- K7.4d: `pnpm test` at load 60+ fails `points-hostile.test.ts` (200 ms budgets), `compute.test.ts`, the Lorenz-Mie
+  table, `resample.test.ts`, `wvdb-k413.test.ts` and `vdb-samples-k42.test.ts` on timeouts with no code change (27
+  failures in 6 files). Rerun those files alone on a quieter machine before reading anything into them.

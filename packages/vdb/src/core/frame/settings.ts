@@ -70,8 +70,9 @@ export interface VDBFrameSettings {
   /** `'frame'` lighting: half size of the finest cascades around the camera (default 512). */
   shadowDistance: number;
   /**
-   * The phase of every volume this renderer draws (default 'henyey-greenstein', g 0.8; his demos set 'dual-lobe'), and
-   * of `phaseG` … `phaseGExponent`: `'frame'` lighting lights all volumes with it in one pass; in `'volume'` lighting
+   * The phase of every volume this renderer draws (default 'dual-lobe' 0.8 / -0.3 / 0.2 since 0.2.0, D39: a forward
+   * lobe `phaseG` and a back lobe `phaseBackG` of weight `phaseBackWeight`; `'henyey-greenstein'` is the 0.1 default, one
+   * forward lobe), and of `phaseG` … `phaseGExponent`: `'frame'` lighting lights all volumes with it in one pass; in `'volume'` lighting
    * a volume's own phase parameters override it where set.
    */
   phase: VDBFramePhaseName;
@@ -267,7 +268,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     shadowResolutionMax: 0,
     shadowCascades: 1,
     shadowDistance: 512,
-    phase: "henyey-greenstein",
+    phase: "dual-lobe",
     phaseG: 0.8,
     phaseBackG: -0.3,
     phaseBackWeight: 0.2,

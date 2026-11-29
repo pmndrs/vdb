@@ -228,7 +228,7 @@ export class VDBFrameVolume extends THREE.Group {
   private sourceVersion: number;
   /** G16a / RV: the box is the source's (no `bbox` prop), so it follows the source. */
   private readonly boxFromSource: boolean;
-  private readonly resolvedPhase: VDBFramePhaseSettings = { phase: "henyey-greenstein", phaseG: 0.8, phaseBackG: -0.3, phaseBackWeight: 0.2, phaseGExponent: 0.0 };
+  private readonly resolvedPhase: VDBFramePhaseSettings = { phase: "dual-lobe", phaseG: 0.8, phaseBackG: -0.3, phaseBackWeight: 0.2, phaseGExponent: 0.0 };
 
   /**
    * Makes a volume over a dense or sparse source. Throws `VDB_BAD_OPTION` for a source that is neither.

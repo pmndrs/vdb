@@ -7,6 +7,11 @@ the path-traced reference unless a row says otherwise, 'frame' lighting, default
 [K6-Nb2-b](../../../archive/handoffs/K6-Nb2-b.md), [K6-Nb2-d](../../../archive/handoffs/K6-Nb2-d.md) (its WDAS rows as
 corrected) and, marked **new**, [K6-Nb2-b-a](../../../archive/handoffs/K6-Nb2-b-a.md).
 
+**Decided 2026-11-30 (D39): the owner proceeds on every suggestion below.** Correction from the flip
+([K7-4d](../../../archive/handoffs/K7-4d.md)): the #1 row's "K3.9 goldens do not move" was wrong for 'frame' lighting.
+`k3-timing` sets dual-lobe on the volume, which only 'volume' lighting reads, so its 'frame' frames used the renderer's
+default: the two K3.9 'frame' goldens and `wdas-sparse-frame` moved with the flip.
+
 ## 1. What the new measurement says (#49's settling test)
 
 The 'neural' frame bias of each gate scene, split into terms (percentage points; `bunny-decompose.mjs`):

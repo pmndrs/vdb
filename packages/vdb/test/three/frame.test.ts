@@ -50,10 +50,10 @@ describe("VDBFrameVolume (K3.1, K6.8)", () => {
     const v = new VDBFrameVolume(source, { frameRenderer });
     expect(v.isVDBFrameVolume).toBe(true);
     expect(v.extinction).toBe(100);
-    // K5.9: no own phase: the renderer's settings (his volume defaults, HG 0.8, are the renderer's defaults too)
+    // K5.9: no own phase: the renderer's settings (dual-lobe 0.8 / -0.3 / 0.2 since D39; his v0.30 default)
     expect(v.phase).toBe(null);
     expect(v.phaseG).toBe(null);
-    expect(v.getPhase()).toEqual({ phase: "henyey-greenstein", phaseG: 0.8, phaseBackG: -0.3, phaseBackWeight: 0.2, phaseGExponent: 0 });
+    expect(v.getPhase()).toEqual({ phase: "dual-lobe", phaseG: 0.8, phaseBackG: -0.3, phaseBackWeight: 0.2, phaseGExponent: 0 });
     expect(v.shadowSteps).toBe(32);
     expect(v.lights).toBe(VDB_FRAME_ALL_LIGHTS);
     expect(v.emissionColor).toBe(undefined);
@@ -87,7 +87,7 @@ describe("VDBFrameRenderer settings (K6.8: the core's)", () => {
     expect([s.lighting, s.temporal, s.multipleScattering]).toEqual(["frame", true, "neural"]);
     expect([s.scatteringOctaves, s.scatteringOctaveExtinction, s.scatteringOctaveContribution, s.scatteringOctavePhase]).toEqual([4, 0.5, 0.5, 0.5]);
     expect([s.temporalBlend, s.shadowResolution, s.shadowCascades, s.shadowDistance]).toEqual([0.2, 64, 1, 512]);
-    expect([s.phase, s.phaseG, s.phaseBackG, s.phaseBackWeight, s.phaseGExponent]).toEqual(["henyey-greenstein", 0.8, -0.3, 0.2, 0]);
+    expect([s.phase, s.phaseG, s.phaseBackG, s.phaseBackWeight, s.phaseGExponent]).toEqual(["dual-lobe", 0.8, -0.3, 0.2, 0]);
     expect([s.environmentLighting, s.environmentSamples, s.environmentShOrder]).toEqual(["directional", 8, 1]);
     expect([s.occlusion, s.ambientOcclusion]).toEqual([true, true]);
     expect(fr.mlp?.layers.length).toBeGreaterThan(0);
