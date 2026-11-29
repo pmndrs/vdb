@@ -9,8 +9,9 @@
 //   ... --verify-dir examples/dist                                    also fail if that whole dir is >= the cap
 //
 // The set is examples/assets.manifest.json: explicit file lists (derived from the demos' fixtureUrl() calls).
-// A group with `licensingRows` ships only when every named row of docs/dev/assets-licensing.md is `ok`; otherwise
-// it is skipped and the demos fall back to their procedural skies and props, as with `?gallery=0`.
+// A group with `licensingRows` ships only when every named row of docs/dev/assets-licensing.md is `ok` or
+// `accepted` (the owner accepted it with the source or terms recorded as known); otherwise it is skipped and the
+// demos fall back to their procedural skies and props, as with `?gallery=0`.
 // Fails when a listed file is missing, a file is >= maxFileMB, or the set (or --verify-dir) is >= maxTotalMB.
 
 import { createHash } from "node:crypto";
@@ -61,13 +62,16 @@ export function readLicensing() {
   return file ? parseLicensingTable(readFileSync(file, "utf8")) : {};
 }
 
-/** The groups that ship: every group without `licensingRows`, and gallery groups whose rows are all `ok`. */
+/** Row statuses that let a group ship: `ok` (source and licence confirmed) and `accepted` (owner decision, terms as recorded). */
+export const SHIPPING_STATUSES = new Set(["ok", "accepted"]);
+
+/** The groups that ship: every group without `licensingRows`, and groups whose rows are all `ok` or `accepted`. */
 export function shippedGroups(manifest, licensing) {
   const shipped = [];
   const skipped = [];
   for (const g of manifest.groups) {
     const rows = g.licensingRows ?? [];
-    const notOk = rows.filter((r) => licensing[r] !== "ok");
+    const notOk = rows.filter((r) => !SHIPPING_STATUSES.has(licensing[r]));
     if (notOk.length) skipped.push({ group: g, why: `docs/dev/assets-licensing.md: ${notOk.map((r) => `${r} is ${licensing[r] ?? "missing"}`).join(", ")}` });
     else shipped.push(g);
   }
@@ -205,17 +209,19 @@ export function sha256File(file) {
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** HTML `<li>` entries for every shipped group: title, author, source, licence (linked) and the "modified" note. */
+/** HTML `<li>` entries for every shipped group: title, author, source, licence or terms (linked), the credit line and the "modified" note. */
 export function renderAttribution(manifest = readManifest(), licensing = readLicensing()) {
   const { shipped } = shippedGroups(manifest, licensing);
   return shipped
     .map((g) => {
       const demos = (g.usedBy ?? []).map((n) => String(n).padStart(2, "0")).join(", ");
-      const source = g.source ? `<a href="${esc(g.source)}" rel="noopener">${esc(g.source)}</a>` : "";
+      const source = g.source ? `<a href="${esc(g.source)}" rel="noopener">${esc(g.source)}</a>${g.sourceNote ? ` (${esc(g.sourceNote)})` : ""}` : esc(g.sourceNote ?? "");
       const licence = g.licenceUrl ? `<a href="${esc(g.licenceUrl)}" rel="license noopener">${esc(g.licence)}</a>` : esc(g.licence);
       return (
         `<li data-asset-group="${esc(g.id)}"><strong>${esc(g.title)}</strong>` +
         `<dl><dt>Author</dt><dd>${esc(g.author)}</dd><dt>Source</dt><dd>${source}</dd><dt>Licence</dt><dd>${licence}</dd>` +
+        (g.credit ? `<dt>Credit</dt><dd>${esc(g.credit)}</dd>` : "") +
+        (g.terms ? `<dt>Terms</dt><dd>${esc(g.terms)}</dd>` : "") +
         (g.modified ? `<dt>Changes</dt><dd>${esc(g.modified)}</dd>` : "") +
         `<dt>Used by demos</dt><dd>${esc(demos)}</dd></dl></li>`
       );

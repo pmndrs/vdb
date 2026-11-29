@@ -2,22 +2,31 @@
 
 The examples gallery (demos 10–16) uses assets from mjurczyk/openvdb's examples site (pinned 75e7345,
 `src/docs/examples/public/assets/`). His repo is MIT for code, but these assets carry no attribution. They live in the
-git-ignored `fixtures/gallery/` for local development only and must not be committed or deployed until each row has a
-confirmed source and licence. If a source can't be found, swap the asset for a known-licence one.
+git-ignored `fixtures/gallery/` for local development and are never committed. An asset reaches the hosted examples
+site only when its row's **Status** lets it ship (`scripts/examples-assets.mjs`, `examples/assets.manifest.json`).
 
-Owner action: fill in **Source** and **Licence**, then set **Status** to `ok` (commit allowed), `swap` (replace it) or
-`drop`.
+**Status** values:
+
+- `ok`: source and licence confirmed; ships.
+- `accepted`: the owner accepted the asset for the hosted examples site with the source and terms as recorded here
+  (which may be "unknown"); ships. This is a decision about risk, not a licence: nothing in this file claims one.
+- `pending`: not decided; does not ship (the demos fall back).
+- `swap` / `drop`: replace it / remove it.
+
+Owner decision, 2026-11-30 (issue #38): the Stanford bunny derivatives and the six HDR skies the demos load ship on
+the examples site (`accepted`). `car.glb` and the rows no demo loads were not part of that decision and stay `pending`.
+Hosted files are served from the Pages site only: none of them is in the repository or in an npm package.
 
 | Asset | Size | Likely origin (unverified guess) | Source | Licence | Status |
 |---|---|---|---|---|---|
-| `sky-midday-HDR.jpg` (+ `-1K`) | 576 KB | HDRI site (Poly Haven?), UltraHDR JPEG | | | pending |
-| `sky-cloudy-HDR.jpg` (+ `-1K`) | 540 KB | HDRI site (Poly Haven?) | | | pending |
-| `sky-dusk-HDR.jpg` (+ `-1K`) | 444 KB | HDRI site (Poly Haven?) | | | pending |
-| `sky-night-HDR.jpg` (+ `-1K`) | 568 KB | HDRI site (Poly Haven?) | | | pending |
-| `shore-HDR.jpg` (+ `-1K`) | 2.2 MB | HDRI site (Poly Haven?) | | | pending |
+| `sky-midday-HDR.jpg` (+ `-1K`) | 576 KB | HDRI site (Poly Haven?), UltraHDR JPEG | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
+| `sky-cloudy-HDR.jpg` (+ `-1K`) | 540 KB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
+| `sky-dusk-HDR.jpg` (+ `-1K`) | 444 KB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
+| `sky-night-HDR.jpg` (+ `-1K`) | 568 KB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
+| `shore-HDR.jpg` (+ `-1K`) | 2.2 MB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
 | `desert-HDR.jpg` (+ `-1K`) | 1.1 MB | HDRI site (Poly Haven?) | | | pending |
 | `grassland-HDR.jpg` (+ `-1K`) | 1.7 MB | HDRI site (Poly Haven?) | | | pending |
-| `townsquare-HDR.jpg` (+ `-1K`) | 2.2 MB | HDRI site (Poly Haven?) | | | pending |
+| `townsquare-HDR.jpg` (+ `-1K`) | 2.2 MB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
 | `uv-1-HDR.jpg` (+ `-1K`), `uv-1-4K.jpg`, `uv-1-8K.jpg` | 0.3–3.3 MB | UV checker / test texture | | | pending |
 | `damaged_helmet.glb` | 3.9 MB | Khronos glTF sample "DamagedHelmet" (check its licence and credit line) | | | pending |
 | `car.glb` | 5.4 MB | unknown | | | pending |
@@ -27,12 +36,28 @@ Owner action: fill in **Source** and **Licence**, then set **Status** to `ok` (c
 | `depth-testing.glb` | 924 KB | unknown (possibly his own test scene) | | | pending |
 | `boat_points.wvdb` | 17 MB | unknown point simulation | | | pending |
 | `CloudPackVDB_wvdb/` | 1.0 MB | JangaFX cloud pack | JangaFX (EmberGen), LICENSE.txt in the folder | CC0 1.0 | ok |
+| `bunny.vdb` | 15.2 MB | openvdb.org sample model (level set), a derivative of the Stanford Bunny | openvdb.org sample models <https://www.openvdb.org/download/>; original: Stanford University Computer Graphics Laboratory, <https://graphics.stanford.edu/data/3Dscanrep/> (scan: Cyberware 3030 MS, reconstruction: zipper) | Stanford's repository terms, not an open licence: acknowledge the source; research use; free mirroring / redistribution; no commercial use or inclusion in a product for sale without permission. Owner accepted 2026-11-30 (#38) | accepted |
+| `bunny_cloud.vdb` | 72.8 MB | openvdb.org sample model (fog volume), a derivative of the Stanford Bunny | as `bunny.vdb` | as `bunny.vdb`; no demo loads it, so it is not in the hosted set | accepted |
+| `bunny_cloud.wvdb` | 405 KB | `k3/bunny_cloud.wvdb`: mjurczyk/openvdb's `.wvdb` bake of `bunny_cloud.vdb` (his examples site, 75e7345) | as `bunny.vdb`, baked by mjurczyk/openvdb | as `bunny.vdb` | accepted |
 
 Already handled elsewhere (not part of this review):
 
 - `ground_explosion/` — JangaFX EmberGen, CC0, with LICENSE.txt (`fixtures/k3/`, fetched locally).
-- `smoke.vdb`, `sphere.vdb`, `cube.vdb`, `utahteapot.vdb`, `bunny_cloud.vdb`, `venusstatue.vdb`, `sphere_points.vdb` (and, for gallery
-  demos 13–14, `bunny.vdb`, `icosahedron.vdb`, `waterfall_points.vdb`) —
-  openvdb.org samples, CC BY-SA 4.0, fetched by `pnpm fixtures:vdb-samples` (not committed; Stanford-bunny derivatives
-  excluded from CI).
-- Their `.wvdb` bakes are his derivatives of those samples (same licence as the source).
+- `smoke.vdb`, `sphere.vdb`, `cube.vdb`, `utahteapot.vdb`, `venusstatue.vdb`, `sphere_points.vdb`, `icosahedron.vdb`,
+  `waterfall_points.vdb` — openvdb.org samples, CC BY-SA 4.0, fetched by `pnpm fixtures:vdb-samples` (not committed).
+  The Stanford-bunny derivatives (`bunny.vdb`, `bunny_cloud.vdb`) come from the same page but carry Stanford's terms
+  (the rows above); they stay out of the automated fetch, CI, the repository and the npm packages
+  (`fixtures/ATTRIBUTION.md`).
+- Other `.wvdb` bakes are his derivatives of those samples (same licence as the source).
+
+## Rows no demo loads (proposed: drop)
+
+No demo requests these, so they cannot reach the hosted site whatever their status. Proposal for the owner: set them
+to `drop` (the local files can stay or go: they are git-ignored); nothing in the examples changes.
+
+- `desert-HDR.jpg`, `grassland-HDR.jpg` (and every `*-HDR-1K.jpg`: the demos load the 4096-wide files only)
+- `uv-1-HDR.jpg`, `uv-1-HDR-1K.jpg`, `uv-1-4K.jpg`, `uv-1-8K.jpg`
+- `damaged_helmet.glb`, `lighthouse.glb`, `shuttle.glb`, `airbus.glb`, `depth-testing.glb`
+- `boat_points.wvdb`
+
+`car.glb` is different: demo 12 loads it when present. It stays `pending`, so the hosted demo 12 keeps its barrels.

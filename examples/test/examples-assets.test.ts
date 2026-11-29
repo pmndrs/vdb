@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { assetBase, fixtureUrl } from "../src/demos/assets";
 // @ts-expect-error plain .mjs without types
-import { parseLicensingTable, readManifest, renderAttribution, resolveSet, shippedGroups, writeTar } from "../../scripts/examples-assets.mjs";
+import { parseLicensingTable, readLicensing, readManifest, renderAttribution, resolveSet, shippedGroups, writeTar } from "../../scripts/examples-assets.mjs";
 
 describe("fixtureUrl", () => {
   it("is /fixtures/ in dev and follows BASE_URL on the hosted site", () => {
@@ -24,17 +24,42 @@ describe("examples asset manifest", () => {
     expect(rows).toEqual({ "x.jpg": "pending", "Pack/": "ok" });
   });
 
-  it("ships a gallery group only when every licensing row is ok", () => {
+  it("ships a gallery group only when every licensing row is ok or accepted", () => {
     const pending = shippedGroups(manifest, { "sky-midday-HDR.jpg": "pending", "CloudPackVDB_wvdb/": "ok" });
     expect(pending.shipped.some((g: { id: string }) => g.id === "jangafx-cloudpack")).toBe(true);
     expect(pending.shipped.some((g: { id: string }) => g.id === "gallery-sky-midday")).toBe(false);
     const ok = shippedGroups(manifest, { "sky-midday-HDR.jpg": "ok", "CloudPackVDB_wvdb/": "ok" });
     expect(ok.shipped.some((g: { id: string }) => g.id === "gallery-sky-midday")).toBe(true);
+    const accepted = shippedGroups(manifest, { "sky-midday-HDR.jpg": "accepted", "bunny.vdb": "accepted", "bunny_cloud.wvdb": "pending" });
+    expect(accepted.shipped.some((g: { id: string }) => g.id === "gallery-sky-midday")).toBe(true);
+    // every row of a group must ship: one pending row holds the whole group back
+    expect(accepted.shipped.some((g: { id: string }) => g.id === "stanford-bunny")).toBe(false);
   });
 
-  it("never lists the waterfall or a Stanford bunny derivative as shipped", () => {
+  it("the repository's licensing table ships the accepted skies and the bunny, not the car (#38)", () => {
+    const { shipped, skipped } = shippedGroups(manifest, readLicensing());
+    const ids = shipped.map((g: { id: string }) => g.id);
+    for (const id of ["stanford-bunny", "gallery-sky-midday", "gallery-sky-cloudy", "gallery-sky-dusk", "gallery-sky-night", "gallery-shore", "gallery-townsquare"]) expect(ids, id).toContain(id);
+    expect(skipped.map((s: { group: { id: string } }) => s.group.id)).toEqual(["gallery-car"]);
+  });
+
+  it("an accepted group states its terms, and the bunny carries Stanford's credit line", () => {
+    const html = renderAttribution(manifest, readLicensing()) as string;
+    for (const g of manifest.groups.filter((x: { licensingRows?: string[]; id: string }) => x.licensingRows && x.id !== "jangafx-cloudpack" && x.id !== "gallery-car")) {
+      expect(g.terms, g.id).toMatch(/owner's decision \(2026-11-30\)/);
+      expect(g.source, g.id).toBeTruthy();
+    }
+    expect(html).toContain("courtesy of the Stanford University Computer Graphics Laboratory");
+    expect(html).toContain("may not be used commercially");
+    expect(html).toContain("Original source and licence unknown");
+    expect(html).not.toContain("Car model");
+  });
+
+  it("never lists the waterfall or the 73 MB bunny_cloud.vdb, and the bunny only in its own group", () => {
     const all = manifest.groups.flatMap((g: { files: string[] }) => g.files);
-    expect(all.filter((f: string) => /waterfall|bunny/.test(f))).toEqual([]);
+    expect(all.filter((f: string) => /waterfall|bunny_cloud\.vdb/.test(f))).toEqual([]);
+    const withBunny = manifest.groups.filter((g: { files: string[] }) => g.files.some((f) => /bunny/.test(f)));
+    expect(withBunny.map((g: { id: string }) => g.id)).toEqual(["stanford-bunny"]);
   });
 
   it("every shipped group carries source and licence for the attribution page", () => {

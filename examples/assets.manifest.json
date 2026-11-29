@@ -1,12 +1,12 @@
 {
-  "$comment": "The fixture files the hosted examples site ships (RELEASING.md section 4). Derived by grepping examples/src/demos for fixtureUrl(...); scripts/examples-assets.mjs copies exactly these into <build>/fixtures/ and fails if one is missing. A group with licensingRows ships only when every named row in docs/dev/assets-licensing.md is `ok`. examples/attribution.html is generated from this file.",
-  "version": 1,
+  "$comment": "The fixture files the hosted examples site ships (RELEASING.md section 4). Derived by grepping examples/src/demos for fixtureUrl(...); scripts/examples-assets.mjs copies exactly these into <build>/fixtures/ and fails if one is missing. A group with licensingRows ships only when every named row in docs/dev/assets-licensing.md is `ok` or `accepted` (an owner decision; the group's `terms` then says what is and is not known). examples/attribution.html is generated from this file.",
+  "version": 2,
   "limits": { "maxFileMB": 95, "maxTotalMB": 900 },
   "release": {
     "repo": "pmndrs/vdb",
-    "tag": "examples-assets-v1",
+    "tag": "examples-assets-v2",
     "asset": "examples-assets.tar",
-    "sha256": "c3e6c63f84cde226212b0d75019e11676d910d832c3270b046937a13790b5bf5",
+    "sha256": "2f548b41c5fc61be34d3525a97faabc88802d815c0595e1cad310705a50763d0",
     "$comment": "Owner: after `node scripts/examples-assets.mjs --pack`, put the printed sha256 here (CI checks the downloaded tarball against it)."
   },
   "groups": [
@@ -37,11 +37,7 @@
       "licenceUrl": "https://creativecommons.org/licenses/by-sa/3.0/",
       "modified": "Modified: reduced to quarter resolution and converted from OpenVDB to NanoVDB (Fp8 quantised, plus a coarse preview). The ShareAlike licence applies to these derivatives.",
       "usedBy": [2, 6, 10, 11, 15, 16, 17],
-      "files": [
-        "wdas/wdas_cloud_quarter_fp8.nvdb",
-        "wdas/wdas_cloud_quarter.coarse.nvdb",
-        "wdas/wdas_cloud_quarter.vdb"
-      ]
+      "files": ["wdas/wdas_cloud_quarter_fp8.nvdb", "wdas/wdas_cloud_quarter.coarse.nvdb", "wdas/wdas_cloud_quarter.vdb"]
     },
     {
       "id": "openvdb-samples",
@@ -62,6 +58,21 @@
       ]
     },
     {
+      "id": "stanford-bunny",
+      "title": "Stanford Bunny (level set and cloud bake)",
+      "author": "Stanford University Computer Graphics Laboratory (scanner: Cyberware 3030 MS; reconstruction: zipper)",
+      "source": "https://graphics.stanford.edu/data/3Dscanrep/",
+      "sourceNote": "The Stanford 3D Scanning Repository; volume versions from the OpenVDB sample models, https://www.openvdb.org/download/",
+      "licence": "Stanford 3D Scanning Repository terms (not an open licence)",
+      "licenceUrl": "https://graphics.stanford.edu/data/3Dscanrep/",
+      "credit": "Stanford Bunny, courtesy of the Stanford University Computer Graphics Laboratory (The Stanford 3D Scanning Repository).",
+      "terms": "Stanford asks that the source be acknowledged and allows research use and free mirroring or redistribution; the model may not be used commercially or included in a product for sale without Stanford's permission. These terms, not CC BY-SA, apply to the files served here. Hosted by the project owner's decision (2026-11-30).",
+      "modified": "Modified: bunny.vdb is the OpenVDB project's level-set conversion of the scan, served as published; bunny_cloud.wvdb is a dense-frame bake of the OpenVDB bunny_cloud.vdb fog volume made by mjurczyk/openvdb.",
+      "usedBy": [10, 13],
+      "licensingRows": ["bunny.vdb", "bunny_cloud.wvdb"],
+      "files": ["vdb-samples/bunny.vdb", "k3/bunny_cloud.wvdb"]
+    },
+    {
       "id": "embergen-ground-explosion",
       "title": "EmberGen ground explosion (200 frames)",
       "author": "JangaFX Software (created with EmberGen)",
@@ -71,7 +82,9 @@
       "modified": "Converted to the .wvdb dense-frame format.",
       "usedBy": [10, 12, 17],
       "files": ["k3/ground_explosion/frames.json", "k3/ground_explosion/LICENSE.txt", "k3/ground_explosion/README.txt"],
-      "globs": [{ "pattern": "k3/ground_explosion/ground_explosion_*.wvdb", "count": 200 }]
+      "globs": [
+        { "pattern": "k3/ground_explosion/ground_explosion_*.wvdb", "count": 200 }
+      ]
     },
     {
       "id": "embergen-fire",
@@ -83,7 +96,9 @@
       "modified": "Converted from OpenVDB to NanoVDB (Fp8, flames grid).",
       "usedBy": [5],
       "files": ["embergen/index.json", "embergen/Fire_01/manifest.json", "embergen/Fire_01/LICENSE.txt", "embergen/Fire_01/README.txt"],
-      "globs": [{ "pattern": "embergen/Fire_01/baked-fp8/*.nvdb", "count": 100 }]
+      "globs": [
+        { "pattern": "embergen/Fire_01/baked-fp8/*.nvdb", "count": 100 }
+      ]
     },
     {
       "id": "jangafx-cloudpack",
@@ -106,9 +121,12 @@
     {
       "id": "gallery-sky-midday",
       "title": "HDR sky: midday",
-      "author": "unknown (review pending)",
-      "source": "",
-      "licence": "pending",
+      "author": "unknown",
+      "source": "https://github.com/mjurczyk/openvdb",
+      "sourceNote": "examples site assets, commit 75e7345; the original photographer or HDRI site is not recorded there",
+      "licence": "unknown (no licence stated)",
+      "terms": "Original source and licence unknown: the file carries no credit or metadata. Hosted by the project owner's decision (2026-11-30). If this is your work, open an issue at github.com/pmndrs/vdb and it will be credited or removed.",
+      "modified": null,
       "usedBy": [10, 11, 15, 16],
       "licensingRows": ["sky-midday-HDR.jpg"],
       "files": ["gallery/sky-midday-HDR.jpg", "k3/sky-midday-HDR.jpg"]
@@ -116,9 +134,12 @@
     {
       "id": "gallery-sky-cloudy",
       "title": "HDR sky: cloudy",
-      "author": "unknown (review pending)",
-      "source": "",
-      "licence": "pending",
+      "author": "unknown",
+      "source": "https://github.com/mjurczyk/openvdb",
+      "sourceNote": "examples site assets, commit 75e7345; the original photographer or HDRI site is not recorded there",
+      "licence": "unknown (no licence stated)",
+      "terms": "Original source and licence unknown: the file carries no credit or metadata. Hosted by the project owner's decision (2026-11-30). If this is your work, open an issue at github.com/pmndrs/vdb and it will be credited or removed.",
+      "modified": null,
       "usedBy": [11],
       "licensingRows": ["sky-cloudy-HDR.jpg"],
       "files": ["gallery/sky-cloudy-HDR.jpg"]
@@ -126,9 +147,12 @@
     {
       "id": "gallery-sky-dusk",
       "title": "HDR sky: dusk",
-      "author": "unknown (review pending)",
-      "source": "",
-      "licence": "pending",
+      "author": "unknown",
+      "source": "https://github.com/mjurczyk/openvdb",
+      "sourceNote": "examples site assets, commit 75e7345; the original photographer or HDRI site is not recorded there",
+      "licence": "unknown (no licence stated)",
+      "terms": "Original source and licence unknown: the file carries no credit or metadata. Hosted by the project owner's decision (2026-11-30). If this is your work, open an issue at github.com/pmndrs/vdb and it will be credited or removed.",
+      "modified": null,
       "usedBy": [11, 12],
       "licensingRows": ["sky-dusk-HDR.jpg"],
       "files": ["gallery/sky-dusk-HDR.jpg"]
@@ -136,9 +160,12 @@
     {
       "id": "gallery-sky-night",
       "title": "HDR sky: night",
-      "author": "unknown (review pending)",
-      "source": "",
-      "licence": "pending",
+      "author": "unknown",
+      "source": "https://github.com/mjurczyk/openvdb",
+      "sourceNote": "examples site assets, commit 75e7345; the original photographer or HDRI site is not recorded there",
+      "licence": "unknown (no licence stated)",
+      "terms": "Original source and licence unknown: the file carries no credit or metadata. Hosted by the project owner's decision (2026-11-30). If this is your work, open an issue at github.com/pmndrs/vdb and it will be credited or removed.",
+      "modified": null,
       "usedBy": [12],
       "licensingRows": ["sky-night-HDR.jpg"],
       "files": ["gallery/sky-night-HDR.jpg"]
@@ -146,9 +173,12 @@
     {
       "id": "gallery-shore",
       "title": "HDR environment: shore",
-      "author": "unknown (review pending)",
-      "source": "",
-      "licence": "pending",
+      "author": "unknown",
+      "source": "https://github.com/mjurczyk/openvdb",
+      "sourceNote": "examples site assets, commit 75e7345; the original photographer or HDRI site is not recorded there",
+      "licence": "unknown (no licence stated)",
+      "terms": "Original source and licence unknown: the file carries no credit or metadata. Hosted by the project owner's decision (2026-11-30). If this is your work, open an issue at github.com/pmndrs/vdb and it will be credited or removed.",
+      "modified": null,
       "usedBy": [13],
       "licensingRows": ["shore-HDR.jpg"],
       "files": ["gallery/shore-HDR.jpg"]
@@ -156,9 +186,12 @@
     {
       "id": "gallery-townsquare",
       "title": "HDR environment: town square",
-      "author": "unknown (review pending)",
-      "source": "",
-      "licence": "pending",
+      "author": "unknown",
+      "source": "https://github.com/mjurczyk/openvdb",
+      "sourceNote": "examples site assets, commit 75e7345; the original photographer or HDRI site is not recorded there",
+      "licence": "unknown (no licence stated)",
+      "terms": "Original source and licence unknown: the file carries no credit or metadata. Hosted by the project owner's decision (2026-11-30). If this is your work, open an issue at github.com/pmndrs/vdb and it will be credited or removed.",
+      "modified": null,
       "usedBy": [13],
       "licensingRows": ["townsquare-HDR.jpg"],
       "files": ["gallery/townsquare-HDR.jpg"]
@@ -175,13 +208,37 @@
     }
   ],
   "excluded": [
-    { "path": "vdb-samples/waterfall_points.vdb", "reason": "149 MB: owner decision, it never ships (demo 14 offers it only when present, i.e. locally)" },
-    { "path": "vdb-samples/bunny.vdb", "reason": "Stanford bunny derivative: Stanford terms are not CC BY-SA 4.0 (fixtures/ATTRIBUTION.md); demo 13 skips the bunny when absent" },
-    { "path": "vdb-samples/bunny_cloud.vdb", "reason": "Stanford bunny derivative (as above), 73 MB" },
-    { "path": "k3/bunny_cloud.wvdb", "reason": "Stanford bunny derivative (as above); demo 10 hides that scene when absent" },
-    { "path": "gallery/boat_points.wvdb", "reason": "no demo loads it; licence pending" },
-    { "path": "vdb-samples/{cube,explosion,fire}.vdb, wdas/*.sidecar.json, primitives other than the six listed", "reason": "no hosted demo loads them (parity and unit-test fixtures)" },
-    { "path": "embergen/Clouds, embergen/SmallCampfireVDB, embergen/Fire_01/*.vdb sources, *.rar, *.zip", "reason": "raw packs: no demo plays them (demo 05 plays the baked Fire_01 frames)" },
-    { "path": "downloads/, parity/, k3-reference/, generated/", "reason": "raw archives and test corpora" }
+    {
+      "path": "vdb-samples/waterfall_points.vdb",
+      "reason": "149 MB: owner decision, it never ships (demo 14 offers it only when present, i.e. locally)"
+    },
+    {
+      "path": "gallery/car.glb",
+      "reason": "licence pending (docs/dev/assets-licensing.md): its group is skipped, the hosted demo 12 keeps its barrels"
+    },
+    {
+      "path": "vdb-samples/bunny_cloud.vdb",
+      "reason": "73 MB Stanford bunny derivative: no demo loads it (demo 10 plays the 0.4 MB k3/bunny_cloud.wvdb bake)"
+    },
+    {
+      "path": "gallery/boat_points.wvdb",
+      "reason": "no demo loads it; licence pending"
+    },
+    {
+      "path": "vdb-samples/{cube,explosion,fire}.vdb, wdas/*.sidecar.json, primitives other than the six listed",
+      "reason": "no hosted demo loads them (parity and unit-test fixtures)"
+    },
+    {
+      "path": "embergen/Clouds, embergen/SmallCampfireVDB, embergen/Fire_01/*.vdb sources, *.rar, *.zip",
+      "reason": "raw packs: no demo plays them (demo 05 plays the baked Fire_01 frames)"
+    },
+    {
+      "path": "downloads/, parity/, k3-reference/, generated/",
+      "reason": "raw archives and test corpora"
+    },
+    {
+      "path": "gallery/*-HDR-1K.jpg, gallery/{desert,grassland,uv-1}*, gallery/*.glb other than car.glb",
+      "reason": "no demo loads them; licence pending"
+    }
   ]
 }
