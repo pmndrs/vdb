@@ -16,7 +16,7 @@ export async function firstRender(renderer: THREE.WebGPURenderer, scene: THREE.S
 
     // One VDBGridNode per renderer. The ray clip the material needs is an opt-in helper.
     const grids = new VDBGridNode(renderer, pool, { helpers: ['rayClipSupport'] });
-    const material = new VDBVolumeMaterial(renderer, grids, id, { densityScale: 1, stepSize: 0.75, shadowSteps: 12 });
+    const material = new VDBVolumeMaterial(renderer, grids, id); // the defaults are sized to the grid
     scene.add(new THREE.Mesh(vdbProxyGeometry(pool.info(id)), material)); // a box around the grid's index bbox
 
     renderer.setAnimationLoop(() => {

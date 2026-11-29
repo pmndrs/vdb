@@ -290,11 +290,11 @@ async function presentFrame(): Promise<void> {
   renderer.render(scene, camera);
   const pixels = (await renderer.readRenderTargetPixelsAsync(rt, 0, 0, vw, vh)) as Uint8Array;
   renderer.setRenderTarget(null);
-  // Bottom-up rows, padded to WebGPU's 256-byte row alignment (see demo 02).
+  // Rows padded to WebGPU's 256-byte row alignment.
   const packedStride = vw * 4;
   const sourceStride = vh > 1 ? (pixels.byteLength - packedStride) / (vh - 1) : packedStride;
   for (let y = 0; y < vh; y++) {
-    const src = (vh - 1 - y) * sourceStride;
+    const src = y * sourceStride; // rows come top first (three r187)
     flip.set(pixels.subarray(src, src + packedStride), y * packedStride);
   }
   ctx2d!.putImageData(new ImageData(flip, vw, vh), 0, 0);
@@ -335,14 +335,8 @@ async function rebuildAndRender(opts: { seed: number; quantizeToFp8: boolean; ve
   if (!material) {
     // Both types the quantize toggle produces, so a toggle needs no shader rebuild.
     grids = new VDBGridNode(renderer, pool, { types: ["float", "fp8"], helpers: ["rayClipSupport"] });
-    // Test mode keeps the material's defaults (the golden image). Interactive: `densityScale` is extinction per
-    // index voxel, so aim at ~14 optical depths across the 96-voxel field, with a sun that reads against the ambient.
-    material = new VDBVolumeMaterial(
-      renderer,
-      grids,
-      gridId,
-      TEST_MODE ? { jitter: false } : { jitter: true, densityScale: 14 / DIM, shadowDensity: 2.5, sunIntensity: 14, ambient: 0.12, sunDirection: new THREE.Vector3(-0.5, 0.7, 0.5) },
-    );
+    // The material's defaults are the look (sized to the grid and its mean density); only the sun is moved to the side.
+    material = new VDBVolumeMaterial(renderer, grids, gridId, { jitter: !TEST_MODE, sunDirection: new THREE.Vector3(-0.5, 0.7, 0.5) });
   }
   const info = pool.info(gridId);
   if (currentMesh) {

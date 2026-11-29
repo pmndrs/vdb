@@ -35,6 +35,7 @@ Every entry is described in full below.
 | `.nvdb` of another NanoVDB major | `NvdbFormatError` | `VDBUnsupportedError` | Catch `VDBToolsError`, or check `code` |
 | `.vdb` strings | latin1 | UTF-8 (latin1 fallback) | Non-ASCII grid names read correctly now |
 | `VDBPoints.pointCount` | a number | also sets the drawn instance count | Set `pointCount`, never three's `count` |
+| `VDBVolumeMaterial` defaults | `densityScale` 40 per index voxel, `sunIntensity` 3, a shadow ray of `shadowSteps × stepSize` voxels | `opticalDepth` 6 across the grid's longest side at its mean density (`densityScale` 0), `sunIntensity` 16, a shadow ray of `shadowReach` 0.3 of that side | `{ densityScale: 40, sunIntensity: 3, shadowReach: 0 }` for 0.1's frames |
 
 ### Breaking (0.2.0, D36: naming)
 
@@ -62,6 +63,25 @@ Every entry is described in full below.
 
 No name changes here; the same code gives other images or other bytes.
 
+- `VDBVolumeMaterial` defaults (EX1a, #57): a material made without look options now draws a lit volume on a grid of
+  any resolution and value range. 0.1's `densityScale` 40 was extinction per INDEX voxel (opaque after one step on any
+  real grid, optical depth 360 along the 12-step shadow ray) and its sun term `3 × phase` (≈ 0.2) sat near the 0.15
+  ambient: a flat, ambient-only silhouette. Now:
+  - `densityScale` defaults to **0**, which means "use `opticalDepth`": the new `opticalDepth` (default 6) is the
+    optical depth of a ray crossing the grid's longest index side at the new `densityReference`, the mean of the
+    grid's active values (the root average statistic, read from `pool.info(id).rootAverage` at each render; 1 without
+    statistics). Both follow `pool.replace`, a `gridId` change and a coarse-first swap, so a preview and its full
+    grid look alike with no `voxelRatio` scale.
+  - the shadow ray spans the new `shadowReach` (default 0.3) of the longest index side in `shadowSteps` midpoint
+    samples, instead of `shadowSteps × stepSize` voxels (9 voxels at the defaults).
+  - `sunIntensity` defaults to **16** (was 3): the sun term is `sunIntensity × phase`, and a phase is about 1 / 4π.
+  Explicit values keep their 0.1 meaning and draw 0.1's frames byte for byte: `densityScale` > 0 is the extinction per
+  index voxel as given, and `shadowReach: 0` steps the shadow ray by `stepSize`. Migration: pass
+  `{ densityScale: 40, sunIntensity: 3, shadowReach: 0 }` for 0.1's default frames; a material that already passed
+  `densityScale` and `sunIntensity` only needs `shadowReach: 0`. `densityScale = 0` no longer hides a volume (hide the
+  mesh). A sequence that replaces its grid each frame is normalised per frame: pin it with a `densityReference` or
+  `material.densityReferenceAuto = false`. `vdbCoarseFirstApply` / `bind.material` still scale an explicit
+  `densityScale` by `voxelRatio` and leave a default material (0) alone.
 - `VDB_ALL_SCALAR_TYPES` includes `'half'` (K7.H), so a WGSL module generated with it (and a `VDBGridNode` given it) is
   larger than in 0.1.0 and has the Half decoders. Modules made with an explicit type list are byte-identical to 0.1.0's.
   Migration: pass the types you add (`types: ['float', 'fp8']`) when the module's size or bytes matter.
@@ -136,6 +156,10 @@ No name changes here; the same code gives other images or other bytes.
 - `VDBSequence` moves to the core (`@pmndrs/vdb`; engine-free); `@pmndrs/vdb/three` re-exports it.
 
 ### Added
+
+- `VDBVolumeMaterial` (EX1a): parameters and uniforms `opticalDepth`, `densityReference` and `shadowReach`, and the
+  member `densityReferenceAuto` (see "Breaking: defaults" above). `pool.info(id).rootAverage` (core): the root node's
+  average statistic, the mean of the grid's active values (NaN for an image without one).
 
 Every export new since 0.1.0 (`packages/vdb/test/api-surface/*.txt` against the 0.1.0 tag), by entry point. The entries
 after the list describe them.

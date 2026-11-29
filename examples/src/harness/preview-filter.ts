@@ -199,7 +199,7 @@ async function run(): Promise<void> {
     await pool.settled();
 
     const grids = new VDBGridNode(renderer, pool, { helpers: ["rayClipSupport"] });
-    const material = new VDBVolumeMaterial(renderer, grids, fullId, { jitter: false, densityScale: spec.densityScale });
+    const material = new VDBVolumeMaterial(renderer, grids, fullId, { jitter: false, densityScale: spec.densityScale, sunIntensity: 3, shadowReach: 0 });
     const mesh = new THREE.Mesh(vdbProxyGeometry(pool.info(fullId)), material);
     const scene = new THREE.Scene();
     scene.background = bg;

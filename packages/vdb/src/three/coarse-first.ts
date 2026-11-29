@@ -6,7 +6,7 @@
  *
  *     const res = await fetch(url);
  *     const { id } = await vdbStreamCoarseFirst(pool, res, {
- *       onGrid: (e) => { if (e.final) material.densityScale.value = base; },
+ *       onGrid: (e) => { if (e.final) console.log("full grid"); },
  *     });
  *
  *   1. `id = pool.add(preview, { capacity })`, where `capacity` is the largest
@@ -26,9 +26,12 @@
  * (the `onGrid` callback is the place, or the opt-in `bind` option, which does these
  * three steps for you after every swap):
  * - `replace` drops a brick majorant: call `pool.setMajorant` again;
- * - `VDBVolumeMaterial` marches in index voxels, so a preview with k-times
- *   larger voxels has 1/k the optical depth at the same `densityScale`;
- *   scale it by `voxelRatio` while a preview shows, and back to 1 at `final`;
+ * - a `VDBVolumeMaterial` with an explicit `densityScale` (extinction per
+ *   index voxel): a preview with k-times larger voxels has 1/k the optical
+ *   depth at the same value, so scale it by `voxelRatio` while a preview
+ *   shows, and back to 1 at `final`. A material on its defaults needs nothing
+ *   (EX1a): its `opticalDepth` is relative to the grid's index box and mean
+ *   density, both of which it reads again after the swap;
  * - the proxy mesh: a new `vdbProxyGeometry(pool.info(id))` (the preview's
  *   box is the full box grown to whole preview voxels).
  *
@@ -100,7 +103,8 @@ export interface VDBCoarseFirstBind {
   /**
    * A material to scale: `material.densityScale.value = base * event.voxelRatio`, so a preview with k-times larger
    * voxels keeps the full grid's optical depth and the full grid gets `base` back. `base` is `densityScale` below,
-   * else the material's value the first time `bind` is applied to it.
+   * else the material's value the first time `bind` is applied to it. A `VDBVolumeMaterial` on its defaults has
+   * `densityScale` 0 (its `opticalDepth` follows the grid by itself), so it stays 0: nothing to scale.
    */
   material?: { densityScale: { value: number } };
   /** The base density scale for `material`. Default: the material's current value at the first swap. */

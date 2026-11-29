@@ -1112,3 +1112,25 @@ From v1; details in docs/archive/handoffs/.
 - `kill <pid>` of a node script that owns a Playwright browser leaves the headless shell running (ppid 1, cwd = the
   script's cwd): give ad-hoc Playwright scripts a SIGTERM handler that closes the browser. `pkill -f <path>` does not
   match a script started with a relative path (`node shoot.mjs`): find the pid with `ps` and its cwd with `lsof`.
+- EX1a: `VDBVolumeMaterial`'s defaults are sized to the grid (`densityScale` 0 = "use `opticalDepth`" 6 across the longest
+  index side at the grid's mean density; `shadowReach` 0.3; `sunIntensity` 16). A harness or golden that must keep 0.1's
+  frames passes all three explicit values: `{ densityScale: <its value, 40 by default>, sunIntensity: 3, shadowReach: 0 }`
+  (byte-identical: demo 02 / 05 test modes, the coarse-first, preview-filter and three-half harnesses do). An explicit
+  `densityScale` alone still gets the new shadow ray and sun.
+- EX1a: `densityReference` (the grid's mean) is CPU state: a render-updated uniform that reads `pool.info(id).rootAverage`
+  when the pool revision or the id moved. It needs a numeric grid id and a real `VDBGridPool`; a stand-in pool without
+  `info()` or a node id leaves it at 1. In a unit test `material.densityReference.update({})` runs the render callback.
+  The longest side is read in the shader (`vdbIndexMin` / `vdbIndexMax`); the pool record has no mean, so the reference
+  cannot be (`vdbValueMax` is `march`-profile only, and a maximum is a poor reference: smoke.vdb's max is 35x its mean).
+- EX1a: the root average is over ACTIVE voxels and is not stable under box filtering: smoke.vdb's `lod48` preview has
+  mean 0.120 against the full grid's 0.163, so a default material draws the preview about 1.36x denser than the full
+  grid (demo 09: 9 % more covered pixels). A sequence is normalised per frame unless `densityReferenceAuto = false`.
+- EX1a: value ranges of the fixtures (root max / mean): sphere fog 1 / 0.91, WDAS quarter 1 / 0.50, smoke.vdb 5.7 / 0.16,
+  fire.vdb density 1.3 / 0.09, bunny_cloud 2.8 / 0.30, EmberGen `Fire_01` flames 0.18 / 0.05, EmberGen cloud 0.67 / 0.08.
+  Any look that assumes "density 1" is invisible on the last two and any per-voxel constant fails across 92 to 613 voxels.
+- Demos 02, 04, 05 and 06 flip the rows of `readRenderTargetPixelsAsync` in `?presentation=readback` (`vh - 1 - y`), but
+  three r187 returns rows top first: their readback frames (and goldens) are upside down. A flat look hid it; demos 07
+  and 09 were fixed with EX1c (their goldens moved anyway). Judge a readback frame's light direction with that in mind.
+- three passes a `wgslFn`'s text into the shader module verbatim: `installWgslPatch` can mutate a material's entry
+  (`volume-defaults ?mutate=wgsl-longest`). A mutation of "which side" needs a grid with unequal sides (the sphere
+  fixture is a cube: the harness's synthetic blob is 92 x 52 x 36).

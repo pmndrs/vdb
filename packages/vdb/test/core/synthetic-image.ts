@@ -20,6 +20,8 @@ export interface SyntheticImageOptions {
   background?: number;
   rootMin?: number;
   rootMax?: number;
+  /** Root average statistic (f32 at root + 40; a Half image keeps it at root + 36). Default 0.5. */
+  rootAverage?: number;
   /** Seeds the payload pattern so two images differ. */
   seed?: number;
 }
@@ -88,5 +90,6 @@ export function makeImage(o: SyntheticImageOptions = {}): Uint32Array {
   v.setFloat32(root + 28, o.background ?? 0, true);
   v.setFloat32(root + 32, o.rootMin ?? 0, true);
   v.setFloat32(root + 36, o.rootMax ?? 1, true);
+  v.setFloat32(root + 40, o.rootAverage ?? 0.5, true);
   return out;
 }

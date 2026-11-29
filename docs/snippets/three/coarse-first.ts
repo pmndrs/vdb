@@ -11,8 +11,8 @@ export async function coarseFirst(pool: VDBGridPool, grids: VDBGridNode, materia
     // A file baked with vdbBakeCoarseFirst() holds the preview grid first. The preview is added with the
     // full size reserved, then replaced in place when the full grid arrives: the same pool id throughout.
     const { id } = await vdbStreamCoarseFirst(pool, await fetch(url), {
-        // After each swap: pool.flush() + grids.update(), the proxy box from pool.info(id), and densityScale
-        // = its current value x voxelRatio (a preview's voxels are larger), back to the base at the full grid.
+        // After each swap: pool.flush() + grids.update() and the proxy box from pool.info(id). A material with an
+        // explicit densityScale (per index voxel) also gets it x voxelRatio while a preview shows.
         bind: { grids, material, mesh },
         onGrid: ({ action, final }) => console.log(action, final ? 'full grid' : 'preview'),
     });

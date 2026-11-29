@@ -106,7 +106,7 @@ async function run(): Promise<void> {
   pool.flush();
   await pool.settled();
   const grids = new VDBGridNode(renderer, pool, { types: ["float", "half"], helpers: ["rayClipSupport"] });
-  const material = new VDBVolumeMaterial(renderer, grids, floatId, { jitter: false, densityScale: 40 });
+  const material = new VDBVolumeMaterial(renderer, grids, floatId, { jitter: false, densityScale: 40, sunIntensity: 3, shadowReach: 0 });
   const mesh = new THREE.Mesh(vdbProxyGeometry(pool.info(floatId)), material);
   const scene = new THREE.Scene();
   scene.background = bg;
@@ -122,7 +122,7 @@ async function run(): Promise<void> {
   halfPool.flush();
   await halfPool.settled();
   const halfGrids = new VDBGridNode(renderer, halfPool, { helpers: ["rayClipSupport"] });
-  const halfMaterial = new VDBVolumeMaterial(renderer, halfGrids, onlyId, { jitter: false, densityScale: 40 });
+  const halfMaterial = new VDBVolumeMaterial(renderer, halfGrids, onlyId, { jitter: false, densityScale: 40, sunIntensity: 3, shadowReach: 0 });
   const halfScene = new THREE.Scene();
   halfScene.background = bg;
   halfScene.add(new THREE.Mesh(vdbProxyGeometry(halfPool.info(onlyId)), halfMaterial));

@@ -41,6 +41,9 @@ export const NANOVDB_OFFSETS = {
   rootBackground: 28,
   rootMin: 32,
   rootMax: 36,
+  /** The average statistic is f32 for every scalar type: after min / max (f32: 40), or at 36 after a Half grid's binary16 pair. */
+  rootAverage: 40,
+  rootHalfAverage: 36,
   /** Half (K7.H): background, min and max are binary16 at 28/30/32 (`pnanovdb_grid_type_constants` row 9). */
   rootHalfBackground: 28,
   rootHalfMin: 30,
@@ -51,6 +54,8 @@ export const NANOVDB_OFFSETS = {
 
 /** `GridData.mFlags` bit for min/max statistics (NanoVDB `GridFlags::HasMinMax`). */
 export const NANOVDB_FLAG_HAS_MIN_MAX = 1 << 2;
+/** `GridData.mFlags` bit for the average statistic (NanoVDB `GridFlags::HasAverage`). */
+export const NANOVDB_FLAG_HAS_AVERAGE = 1 << 3;
 
 /** NanoVDB ABI major this core reads. */
 export const NANOVDB_ABI_MAJOR = 32;
@@ -114,6 +119,8 @@ export interface VDBImageHeader {
   rootMin: number;
   /** Root max statistic; meaningful only when `hasStats`. */
   rootMax: number;
+  /** Root average statistic (the mean of the active values, f32), or NaN when the image has none (`GridFlags::HasAverage` clear). */
+  rootAverage: number;
 }
 
 function bad(message: string): never {
@@ -236,5 +243,7 @@ export function readImageHeader(image: Uint32Array, what = "image"): VDBImageHea
           rootMin: view.getFloat32(root + O.rootMin, true),
           rootMax: view.getFloat32(root + O.rootMax, true),
         }),
+    rootAverage:
+      (flags & NANOVDB_FLAG_HAS_AVERAGE) !== 0 ? view.getFloat32(root + (gridType === "half" ? O.rootHalfAverage : O.rootAverage), true) : Number.NaN,
   };
 }

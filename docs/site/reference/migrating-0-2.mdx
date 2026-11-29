@@ -12,7 +12,8 @@ environment irradiance, about 47 dB, differs most), and volume silhouettes can d
 
 Beyond the froxel renderer, 0.2 renames the core's GPU names and the tools' CPU readers (below), takes three helpers
 out of the tools' public API, and changes a few outputs ([Behaviour to check](#behaviour-to-check)). `VDBGridPool`,
-`VDBGridNode`, `VDBVolumeMaterial`, the level sets and the points keep their 0.1 API.
+`VDBGridNode`, `VDBVolumeMaterial`, the level sets and the points keep their 0.1 API; `VDBVolumeMaterial`'s
+defaults changed ([Behaviour to check](#behaviour-to-check)).
 
 Of the names in the first table, 0.1.0 published `vdbGridStatsGpu`, `vdbDecodeToAtlasGpu`, `VDBBoxPyramidGpu`,
 `VDBBoxPyramidGpuOptions`, `VDBFrameLoader` (from `@pmndrs/vdb/three`) and the tools rows. The other `…Gpu` names
@@ -92,6 +93,14 @@ console.log(frameRenderer.core?.outputs);
 
 ## Behaviour to check
 
+- `VDBVolumeMaterial` **defaults changed**: a material made without options now draws a lit volume on any grid.
+  `densityScale` defaults to 0, which means "use `opticalDepth`" (6 optical depths across the grid's longest index side
+  at its mean density); `sunIntensity` defaults to 16 (was 3); the shadow ray spans `shadowReach` (0.3) of the longest
+  side instead of `shadowSteps × stepSize` voxels. 0.1's default of 40 per index voxel made every real grid an opaque,
+  ambient-only silhouette. Explicit values keep their meaning; for 0.1's frames pass
+  `{ densityScale: 40, sunIntensity: 3, shadowReach: 0 }` (or your own `densityScale` and `sunIntensity`, plus
+  `shadowReach: 0`). Setting `densityScale` to 0 no longer hides a volume: hide its mesh. See
+  [The default look](/three/volume-material#the-default-look).
 - `ambientOcclusion` is **on by default** (4 direction pairs): ambient, hemisphere, light-probe and environment-irradiance
   light is now attenuated by the medium, so scenes with such lights get darker (single scattering was 35 to 148 % too bright
   against a path-traced reference with it off). Frames without those lights do not change. `settings.ambientOcclusion = false`

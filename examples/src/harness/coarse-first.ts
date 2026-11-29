@@ -219,7 +219,7 @@ async function run(): Promise<void> {
 
   function sceneFor(pool: VDBGridPool, id: number) {
     const grids = new VDBGridNode(renderer, pool, { helpers: ["rayClipSupport"] });
-    const material = new VDBVolumeMaterial(renderer, grids, id, { jitter: false, densityScale: DENSITY });
+    const material = new VDBVolumeMaterial(renderer, grids, id, { jitter: false, densityScale: DENSITY, sunIntensity: 3, shadowReach: 0 }); // explicit per-voxel values, as 0.1 drew them
     const scene = new THREE.Scene();
     scene.background = bg;
     const mesh = new THREE.Mesh(vdbProxyGeometry(pool.info(id)), material);
