@@ -48,7 +48,18 @@ renderer, the difference and its reason are listed in
 [DIVERGES.md](https://github.com/pmndrs/vdb/blob/main/docs/dev/DIVERGES.md). Read it before comparing images or bytes against
 another implementation.
 
-## Not in 0.1
+## Stability
 
-- The `majorant` WGSL profile (`VDB_BAD_OPTION`), and brick-majorant skipping built on it.
+- 0.x: a minor release may break; the [changelog](https://github.com/pmndrs/vdb/blob/main/packages/vdb/CHANGELOG.md)
+  lists every break with what to do. Each entry point's export list is frozen by a snapshot test, so nothing leaves or
+  joins the public API by accident.
+- Experimental: the network data of `multipleScattering: 'neural'` / `'mlp'` (`VDBFrameMlp`, `VDBFrameMlpLayer`,
+  `frameRenderer.mlp`). The modes and their default weights are supported; the data shape may change before 1.0.
+- Not public: anything imported from a path under `dist/` (`dist/core/internal.js` and friends). Those are test oracles
+  and A/B settings and change without notice.
+
+## Not in 0.2
+
+- `VDBGridNode` with the `majorant` profile (`VDB_BAD_OPTION`): the profile is for raw WGSL hosts
+  (`vdbModuleWgsl`, see [the WGSL module](/core/wgsl-module)).
 - A Babylon.js adapter.

@@ -1,7 +1,8 @@
 // Portions derived from mjurczyk/openvdb (MIT), commit 75e7345 (v0.26.0):
 //   src/three-openvdb/frame/webgpu/FrameRenderer.js L191–246 (the settings: names, meanings and defaults).
 // Copyright (c) mjurczyk/openvdb contributors. Licensed under the MIT License (see THIRD_PARTY_NOTICES.md).
-// Changes: engine-free (K6.1); `froxelMix` added (design §3.4). Divergences: DIVERGES.md V33, V67, K6.1 rows.
+// Changes: engine-free (K6.1); the K6 fields (occlusion, ambient occlusion, multi-scale, the adaptive shadow grid).
+// Divergences: DIVERGES.md V33, V67, K6.1 rows.
 
 /**
  * The settings of the core frame renderer (K6.1, design §2.2): his `frameRenderer.settings` (the same names, meanings
@@ -14,8 +15,8 @@ export type VDBFramePhaseName = "isotropic" | "henyey-greenstein" | "dual-lobe" 
 
 /**
  * Multiple scattering modes (his `multipleScattering`, plus K6.3: `'mlp'` and `'multi-scale'` (K7.3, his 4e2d46f)).
- * `'neural'` and `'mlp'` are EXPERIMENTAL: both run the core's generic small-MLP evaluator on `renderer.mlp` (his
- * trained network by default), whose data shape may change before 1.0.
+ * `'neural'` and `'mlp'` are EXPERIMENTAL: both run the core's generic small-MLP evaluator on `renderer.mlp` (our
+ * trained network by default, K6.N), whose data shape may change before 1.0.
  */
 export type VDBFrameMultipleScatteringMode = boolean | "two-sided" | "octaves" | "neural" | "mlp" | "multi-scale";
 
@@ -97,7 +98,7 @@ export interface VDBFrameSettings {
    * Multiple scattering in the shadow marches: false (single scattering), true (1D diffusion toward the light),
    * `'two-sided'` (2D slab diffusion toward and away from the light), `'octaves'` (indirect light octaves,
    * `scatteringOctave*`), `'multi-scale'` (diffusion from mips of the shadow grid, `multiScaleLevels`; 'frame'
-   * lighting) or `'neural'` (default, his: the scattered light of the scene light slots from his small trained network
+   * lighting) or `'neural'` (default: the scattered light of the scene light slots from our small trained network, K6.N,
    * in `'frame'` lighting, diffusion elsewhere). `'neural'` and `'mlp'` (the same evaluator by its own name) are
    * EXPERIMENTAL: they run the generic small-MLP evaluator on `renderer.mlp` (null: 1D diffusion), whose data shape may
    * change before 1.0.

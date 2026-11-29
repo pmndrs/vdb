@@ -20,8 +20,11 @@ npm install @pmndrs/vdb three    # to use @pmndrs/vdb/three
 `three` is an optional peer dependency (r187 only). `@webgpu/types` and `fflate` are regular dependencies.
 `core` and `tools` never import `three`.
 
-Coming from 0.1? 0.2.0 moved the froxel renderer into the core and renamed a few `@pmndrs/vdb/three` names:
-[Migrating from 0.1 to 0.2](https://github.com/pmndrs/vdb/blob/main/docs/site/reference/migrating-0-2.mdx).
+Coming from 0.1? 0.2.0 moved the froxel renderer into the core, dropped the `Gpu` suffix from the core's names, added
+`Cpu` to the tools' CPU readers and renamed several `@pmndrs/vdb/three` names; a few defaults change images
+(`ambientOcclusion` and `occlusion` are on, `'neural'` uses our own weights):
+[Migrating from 0.1 to 0.2](https://pmndrs.github.io/vdb/reference/migrating-0-2) and the
+[changelog](./CHANGELOG.md).
 
 ## `@pmndrs/vdb` (core) and the raw WGSL module
 
@@ -44,6 +47,14 @@ warning. `multipleScattering` defaults to `'neural'` (our trained network, K6.N,
 Demo 17 is a full raw-WebGPU page; see
 [docs/site/core/rendering-without-three.mdx](https://github.com/pmndrs/vdb/blob/main/docs/site/core/rendering-without-three.mdx).
 
+### Majorants and the lean reader (0.2.0)
+
+For delta and ratio tracking, `vdbModuleWgsl({ profile: 'majorant' })` adds `vdbMajorantInit` / `vdbMajorantNext`: a
+walk of piecewise-constant density bounds along a ray, over brick bounds built on the CPU (`vdbBrickMajorant`,
+`@pmndrs/vdb/tools`) or on the GPU (`pool.buildMajorant(id)`). `reader: 'lean'` generates a compact reader with the
+same API and values (about a fifth of the size for Float `read`). See
+[docs/site/core/wgsl-module.mdx](https://github.com/pmndrs/vdb/blob/main/docs/site/core/wgsl-module.mdx).
+
 ### What's in the box
 
 - **`vendor/pnanovdb.wgsl`** — a WGSL module with the NanoVDB root ->
@@ -51,7 +62,7 @@ Demo 17 is a full raw-WebGPU page; see
   Float/Fp4/Fp8/Fp16/FpN/Half value decoders. Import it as raw text (`?raw` in Vite,
   or read the file yourself) and splice it into your own shader.
 - **`NvdbFile`** (`@pmndrs/vdb/tools`) — parses a `.nvdb` file (header + per-grid metadata +
-  grid images), handling the NONE/ZIP codecs.
+  grid images), handling the NONE, ZIP and BLOSC codecs.
 - **A pure-TypeScript CPU reference** (`@pmndrs/vdb/tools`: `vdbReadValueCpu`, `vdbReadValueF32Cpu`,
   `vdbSampleTrilinearCpu`) — the exact same tree descent as the WGSL
   module, so you can sanity-check GPU results or read voxels with no GPU
@@ -114,7 +125,7 @@ module from it. Integrations to copy from instead of re-deriving the binding:
 |---|---|
 | `NONE` | yes |
 | `ZIP` (zlib, via `fflate`) | read and write (`writeNvdb(images, { codec: 'zip' })`) |
-| `BLOSC` | read: NanoVDB's LZ4 frames (`nanovdb_convert -b/--blosc`, any chunking) and NVIDIA Warp's BloscLZ frames. Not written yet: `writeNvdb` writes `none` or `zip` |
+| `BLOSC` | read: NanoVDB's LZ4 frames (`nanovdb_convert -b/--blosc`, any chunking) and NVIDIA Warp's BloscLZ frames. Write: `writeNvdb(images, { codec: 'blosc' })`, LZ4 frames byte-identical to native NanoVDB v14's (0.2.0) |
 
 ### The vendoring story
 
@@ -197,8 +208,11 @@ the NanoVDB `Map`.
 | `vdbQuantize` / `vdbQuantizeDetailed` | FLOAT grid image -> Fp4/Fp8/Fp16/FpN (per-leaf min/quantum; FpN bit-width picked per leaf) or Half (binary16) |
 | `vdbTransform` | Metadata-only affine edit (uniform scale + translate) on a copy; throws with a GPU-resample pointer for rotation/shear ([D6](https://github.com/pmndrs/vdb/blob/main/docs/archive/v1/DECISIONS.md#d6--browser-first-companion-service-is-an-interim-crutch-to-eliminate)) |
 | `vdbInspect` | Node counts + memory-by-section breakdown, summing to the grid's total byte size |
-| `writeNvdb` | Serializes one or more grid images into a `.nvdb` file `ArrayBuffer` (NanoVDB2, `io::Segment` layout; `{ codec: 'zip' }` for NanoVDB's ZIP codec) |
+| `writeNvdb` | Serializes one or more grid images into a `.nvdb` file `ArrayBuffer` (NanoVDB2, `io::Segment` layout; `codec: 'zip'` or `'blosc'` for NanoVDB's codecs; `segments: 'per-grid'` writes one segment per grid, which native `io::readGrid(file, n)` needs) |
 | `vdbBakeCoarseFirst` | Coarse-first `.nvdb`: a small preview grid (`<name>.lod48`, box, FpN) then the full grid, ZIP by default |
+| `vdbLevelSetMesh` / `vdbLevelSetMeshChunks` | A triangle mesh of a level set's zero surface (surface nets over the sparse leaves), whole or in chunks, for collision and export |
+| `vdbBrickMajorant` / `vdbBrickAtlas` | Brick bounds for delta and ratio tracking (`pool.add(image, { majorant })`, the `majorant` WGSL profile), and pmndrs/pathtracer's sparse brick atlas |
+| `vdbPointRenderData` | Positions, colours and other attributes of a parsed point grid as flat arrays for `VDBPoints` or the core point pass |
 | `NvdbStreamReader` / `readNvdbStream` | Reads a `.nvdb` from pushed bytes or a stream, emitting each grid as soon as its data is complete; hostile-input checks before allocation |
 | `NvdbFile` | Reads a `.nvdb` held in memory or fetched (`fromArrayBuffer` / `fromURL`); there is no separate `readNvdb` |
 

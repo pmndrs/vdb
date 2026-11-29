@@ -6,24 +6,90 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ## [Unreleased]
 
+0.2.0. The froxel renderer moves into the engine-free core (WGSL compute kernels; `@pmndrs/vdb/three` becomes a thin
+adapter), the core gains level-set and point passes, majorants and a lean reader, and the tools gain Half grids, Blosc
+writing, a level-set mesher and partial `.wvdb` streaming. Upgrade guide:
+[Migrating from 0.1 to 0.2](https://pmndrs.github.io/vdb/reference/migrating-0-2).
+
+### Upgrading from 0.1.0: the short list
+
+Every entry is described in full below.
+
+| What | 0.1.0 | 0.2.0 | What to do |
+|---|---|---|---|
+| Core GPU names | `vdbGridStatsGpu`, `vdbDecodeToAtlasGpu`, `VDBBoxPyramidGpu(Options)` | `vdbGridStats`, `vdbDecodeToAtlas`, `VDBBoxPyramid(Options)` | Rename. Alias when you also import the `./three` function of the same name |
+| Tools CPU readers | `vdbSampleTrilinear`, `vdbSampleNearest`, `vdbSampleTrilinearVec3`, `vdbReadValueF32`, `vdbReadValueVec3` | the same names with `Cpu` at the end | Rename |
+| Tools helpers | `wvdbPrefixLength`, `nvdbResponseLength`, `vdbMakeFpNLeafCodec` | not exported | No replacement (internal) |
+| Sequence loader type | `VDBFrameLoader` (`./three`) | `VDBSequenceFrameLoader` (core, re-exported by `./three`) | Rename |
+| Froxel renderer (`./three`) | TSL passes | the core's compute kernels; several settings, members and types renamed or removed | See "K6.8" below and the migration page |
+| Sources' TSL half | `vdbVolumeUniforms`, `vdbVolumeNodes`, the sparse source's pyramid and node functions | deleted | Sample a pooled grid through `VDBGridNode`; use the core sources' `wgsl()` in WGSL |
+| Emission colour | `vdbFrameBlackbodyEmission(s, e)`, a TSL hook | `VDBEmissionColor` data | `emissionColor: { spectrum: s, exponent: e }` |
+| Light bits | `vdbFrameLights`, `vdbFrameAllLights` | `VDB_FRAME_LIGHT_BITS`, `VDB_FRAME_ALL_LIGHTS` | Rename |
+| Ambient-class light on volumes | unshadowed | attenuated by the medium (`ambientOcclusion`, on) | `settings.ambientOcclusion = false` for 0.1's frames |
+| Meshes shadowing volumes | none | three's light shadow maps shadow the volumes (`occlusion`, on) | `settings.occlusion = false` for 0.1's frames |
+| `'neural'` multiple scattering (the default mode) | mjurczyk's weights | our own weights | None: frames with `'neural'` change a little. Other modes are unchanged |
+| Overlapping volumes | blended in draw order ("over") | combined order-independently | None: frames change only where two volumes share a froxel |
+| `VDB_ALL_SCALAR_TYPES` | Float, Fp4, Fp8, Fp16, FpN | adds `'half'` | A module made with it is larger; list the types you use to keep 0.1's bytes |
+| Written grid and file bytes | version 32.9.1, unsigned root order, f32 stats | version 32.11.0, native's signed root order, native's f64 stats, `nameKey` set | Values are unchanged. Retake any stored hash of a built, quantized or written grid |
+| `vdbQuantize` of a level set | dropped inactive tiles (the interior read as the background) | keeps them | Re-quantize level sets made with 0.1 |
+| `.nvdb` of another NanoVDB major | `NvdbFormatError` | `VDBUnsupportedError` | Catch `VDBToolsError`, or check `code` |
+| `.vdb` strings | latin1 | UTF-8 (latin1 fallback) | Non-ASCII grid names read correctly now |
+| `VDBPoints.pointCount` | a number | also sets the drawn instance count | Set `pointCount`, never three's `count` |
+
 ### Breaking (0.2.0, D36: naming)
 
 - `@pmndrs/vdb` (core): no name carries a `Gpu` suffix any more; the GPU is the default and `Cpu` marks the CPU twin of a
-  GPU function (`@pmndrs/vdb/tools`). `vdbGridStatsGpu` → `vdbGridStats`, `vdbDecodeToAtlasGpu` → `vdbDecodeToAtlas`,
-  `VDBBoxPyramidGpu(Options)` → `VDBBoxPyramid(Options)`, `vdbSparseSourceGpu` / `VDBSparseSourceGpu(Options)` /
-  `VDBSparseVolumeGpu(Options)` / `VDBSparseLodGpu` → `vdbSparseSource` / `VDBSparseSource(Options)` /
-  `VDBSparseVolume(Options)` / `VDBSparseLod`, `VDBFrameRendererGpu(Options)` / `VDBFrameVolumeGpu` →
-  `VDBFrameRenderer(Options)` / `VDBFrameVolume`, `vdbCreateLevelSetPassGpu` / `VDBLevelSetPassGpu(Options)` →
-  `vdbCreateLevelSetPass` / `VDBLevelSetPass(Options)`, `vdbCreatePointPassGpu` / `VDBPointPassGpu(Options)` →
-  `vdbCreatePointPass` / `VDBPointPass(Options)`. A core name may equal a `./three` name (the import path tells them
-  apart; `./three` wraps the core object): alias when you import both. `@pmndrs/vdb/three` no longer exports the type
-  `VDBFrameRendererGpu` (import `VDBFrameRenderer` from `@pmndrs/vdb`).
-- `VDBFrameLoader` → `VDBSequenceFrameLoader` (core and `./three`).
+  GPU function (`@pmndrs/vdb/tools`). The names 0.1.0 published: `vdbGridStatsGpu` → `vdbGridStats`,
+  `vdbDecodeToAtlasGpu` → `vdbDecodeToAtlas`, `VDBBoxPyramidGpu(Options)` → `VDBBoxPyramid(Options)`. A core name may
+  equal a `./three` name (the import path tells them apart; `./three` wraps the core object): alias when you import
+  both.
+- The same rule renamed names that were only ever on `main` between 0.1.0 and 0.2.0 (never on npm; listed for anyone
+  who built from the repository): `vdbSparseSourceGpu` / `VDBSparseSourceGpu(Options)` / `VDBSparseVolumeGpu(Options)` /
+  `VDBSparseLodGpu` → `vdbSparseSource` / `VDBSparseSource(Options)` / `VDBSparseVolume(Options)` / `VDBSparseLod`,
+  `VDBFrameRendererGpu(Options)` / `VDBFrameVolumeGpu` → `VDBFrameRenderer(Options)` / `VDBFrameVolume`,
+  `vdbCreateLevelSetPassGpu` / `VDBLevelSetPassGpu(Options)` → `vdbCreateLevelSetPass` / `VDBLevelSetPass(Options)`,
+  `vdbCreatePointPassGpu` / `VDBPointPassGpu(Options)` → `vdbCreatePointPass` / `VDBPointPass(Options)`; the type
+  `VDBFrameRendererGpu` that `@pmndrs/vdb/three` exported for a while is gone (import `VDBFrameRenderer` from
+  `@pmndrs/vdb`).
+- `VDBFrameLoader` (`@pmndrs/vdb/three` in 0.1.0) → `VDBSequenceFrameLoader` (core, re-exported by `./three`).
 - `@pmndrs/vdb/tools`: the CPU samplers and readers take the `Cpu` suffix like `vdbReadValueCpu`: `vdbSampleTrilinear` /
   `vdbSampleNearest` / `vdbSampleTrilinearVec3` → `vdbSampleTrilinearCpu` / `vdbSampleNearestCpu` /
   `vdbSampleTrilinearVec3Cpu`, `vdbReadValueF32` / `vdbReadValueVec3` → `vdbReadValueF32Cpu` / `vdbReadValueVec3Cpu`.
 - `wvdbPrefixLength`, `nvdbResponseLength` and `vdbMakeFpNLeafCodec` are no longer exported from `@pmndrs/vdb/tools`
   (they are in `tools/internal`).
+
+### Breaking (0.2.0: defaults and outputs that change)
+
+No name changes here; the same code gives other images or other bytes.
+
+- `VDB_ALL_SCALAR_TYPES` includes `'half'` (K7.H), so a WGSL module generated with it (and a `VDBGridNode` given it) is
+  larger than in 0.1.0 and has the Half decoders. Modules made with an explicit type list are byte-identical to 0.1.0's.
+  Migration: pass the types you add (`types: ['float', 'fp8']`) when the module's size or bytes matter.
+- Froxel renderer: three's light shadow maps shadow the volumes (`settings.occlusion`, default `true`, K6.5b). 0.1 had no
+  mesh → volume shadows, so a scene with a `castShadow` light, a shadow-casting mesh and a lit receiver now darkens the
+  volumes behind the mesh. Migration: `settings.occlusion = false` gives 0.1's frames.
+- Froxel renderer: `ambientOcclusion` is on by default, the `'neural'` network is our own, overlapping volumes combine
+  order-independently (0.1 blended them in draw order; one volume per froxel renders the same), and in
+  `'volume'` lighting the shadowed ambient-class light is weighted by the phase function (see "K6.8" and "Changed" below).
+  `ambientOcclusion = false` restores 0.1's ambient-class light in both lightings; the phase weight and the network have no
+  public switch back.
+- Froxel renderer with `spectral` on: `'neural'` (the default mode) runs once per colour channel in `'frame'` lighting
+  instead of falling back to 1D diffusion (K7.4a; "Changed" below). Those frames get brighter (0.1's were 11–57 % darker
+  than the grey render of the same medium on the report scenes). No switch back; `multipleScattering: true` is the 1D
+  diffusion.
+- Tools: the bytes of built, quantized, collapsed and written grids change (values do not). Our writers stamp NanoVDB
+  32.11.0 instead of 32.9.1 into every grid and file header (K7.5a, the version of OpenVDB v14's `PNanoVDB.h`); the root
+  table and upper nodes are in native's signed-origin order; node average and standard deviation follow native's f64
+  update; `writeNvdb` sets the FileMetaData `nameKey` to `io::stringHash(name)` (0.1 wrote 0, so native `io::hasGrid`
+  missed our grids); `vdbQuantize` keeps inactive tiles ("Fixed" below). Migration: retake stored digests or golden
+  files; files written by 0.1 still read.
+- Core: a grid's brick-majorant range in the pool buffer now starts with a 32-byte header (origin, flags, `"VDBM"`)
+  before the bounds (P1.3). No 0.1 WGSL module read the range, but a host shader of your own that read the bounds at the
+  record's majorant offset must skip the header (or use the `majorant` profile). The pool layout version stays 1.
+- Three: `VDBFrameEmissionLight.castShadow` is always `true` (an accessor; the light casts no shadow). Setting it does
+  nothing (K6.8b).
+- Three: `VDBPoints.pointCount` sets the drawn instance count (K3.7b); a host that set three's `count` itself should set
+  `pointCount` instead.
 
 ### Breaking (0.2.0, K6.8: `./three` is a thin adapter over the core frame renderer)
 
@@ -54,8 +120,9 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   - `ambientOcclusion` is **on by default** (4 direction pairs; D35): ambient, hemisphere, light-probe and environment
     light is attenuated by the medium (about 35 to 148 % too bright in single scattering without it, against the K6.R
     reference). `ambientOcclusion: false` gives 0.1's unshadowed light exactly; scenes without such lights do not change.
-  - `froxelMix` is deleted: overlapping volumes in a froxel always combine order-independently (the former
-    `'mixture'`); his draw-order `'over'` blend is gone (D35).
+  - Overlapping volumes in a froxel always combine order-independently; 0.1.0 blended them in draw order (his "over"
+    blend, gone with D35). One volume per froxel renders the same. The setting `froxelMix` of the 0.2 development builds
+    (never on npm) is deleted; its `'mixture'` is the behaviour now.
   - The internal A/B setting `ambientProbe` (`VDBFrameInternalSettings`, `'irradiance'` | `'radiance'`) is deleted with
     no deprecation (K6.Q1b): the light probe's sky up / down terms are three's irradiance along ± the sky, as the
     default always was ('radiance' moved the K6.R reference by at most 2 points). A cast that set it does nothing now.
@@ -70,14 +137,45 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Added
 
-- Core (K7.4c, internal A/B setting, default off): `msExit: 'isotropic' | 'dipole' | 'hg'` (`VDBFrameInternalSettings`,
-  `core/internal`) weights the scattered part of a scene light (total − direct, every multiple-scattering mode but octaves,
-  both lightings, grey and spectral) by its exit toward the camera: a small-angle estimate of the scattered light's mean
-  cosine along the light, then the K6.Q1c dipole form or the HG convolution. Default `'isotropic'` is his isotropic exit;
-  frames do not move. The reference A/B (K7-4bc handoff) keeps it off by default.
-- Core (K7.4a-2, internal, default off): `msExit: 'hg-chroma'` applies only the chromatic part of the `'hg'` exit (each
-  channel's factor over the green channel's), for spectral media whose phase g differs per channel; grey media and the
-  green channel exit as before. Frames do not move by default (K7-4a-2 handoff).
+Every export new since 0.1.0 (`packages/vdb/test/api-surface/*.txt` against the 0.1.0 tag), by entry point. The entries
+after the list describe them.
+
+- `@pmndrs/vdb`: values `vdbCreateFrameRenderer`, `vdbFrameDefaultSettings`, `vdbFrameDefaultVolumeParams`,
+  `vdbFrameIntegrateWgsl`, `vdbFrameIntegrateEntries`, `vdbVolumeShadowWgsl`, `vdbEmissionProbeWgsl`, `vdbSparseSource`,
+  `vdbCreateLevelSetPass`, `vdbLevelSetSurfaceWgsl`, `vdbCreatePointPass`, `vdbPointSpriteWgsl`, `VDBSequence`,
+  `vdbGridStats` and `vdbDecodeToAtlas` (the renamed `…Gpu` functions), `VDB_FRAME_LIGHT_BITS`, `VDB_FRAME_ALL_LIGHTS`,
+  `VDB_VOLUME_SHADOW_MAX_CASCADES`, `VDB_VOLUME_SHADOW_VIEW`, `VDB_EMISSION_GRID`. Types: the frame renderer's
+  (`VDBFrameRenderer`, `VDBFrameRendererOptions`, `VDBFrameVolume`, `VDBFrameVolumeParams`, `VDBFrameInput`,
+  `VDBFrameCamera`, `VDBFrameLight`, `VDBFrameEnvironment`, `VDBFrameOccluder`, `VDBFrameTargets`, `VDBFrameSettings`,
+  `VDBFrameEmissionLightSettings`, `VDBEmissionColor`, `VDBFrameMlp`, `VDBFrameMlpLayer`, `VDBFramePhaseName`,
+  `VDBFrameMultipleScatteringMode`, `VDBFrameWrap`, `VDBFrameMat4`, `VDBFrameVec3`, `VDBFrameOutputs`,
+  `VDBFrameEmissionProbes`, `VDBFrameUpdate`, `VDBFrameUpdateOptions`, `VDBFrameRedrawStats`, `VDBFrameTimestamps`,
+  `VDBFrameIntegrateWgslOptions`, `VDBFroxelLayout`, `VDBVolumeShadowMap`, `VDBVolumeShadowRequest`,
+  `VDBVolumeShadowDrawn`), the sparse source's (`VDBSparseSource`, `VDBSparseSourceOptions`, `VDBSparseSourceUpdate`,
+  `VDBSparseVolume`, `VDBSparseVolumeOptions`, `VDBSparseVolumeGrids`, `VDBSparseLod`, `VDBSparseIndexBox`,
+  `VDBVolumeSlot`), the passes' (`VDBLevelSetPass`, `VDBLevelSetPassOptions`, `VDBLevelSetPassFrame`,
+  `VDBLevelSetPassDraw`, `VDBLevelSetPassPool`, `VDBPointPass`, `VDBPointPassOptions`, `VDBPointPassFrame`,
+  `VDBPointPassData`), the sequence's (`VDBSequenceOptions`, `VDBSequenceFrameLoader`, `VDBSequenceTarget`,
+  `VDBSequencePoolLike`, `VDBSequenceRange`, `VDBSequenceLoopMode`, `VDBSequenceStats`), `VDBBoxPyramid`,
+  `VDBBoxPyramidOptions` and `VDBBrickMajorantOptions`.
+- `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbBrickMajorant`, `vdbBrickAtlas`,
+  `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
+  `wvdbDensePartialVolume`, `wvdbDenseResolve` and the five renamed `…Cpu` readers. Types `VDBLevelSetMesh`,
+  `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBBrickMajorant`,
+  `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBPointRenderAttribute`,
+  `VDBPointRenderDataProgress`, `ParseVdbOptions`, `VdbGridDescriptor`, `WvdbDenseFill`, `WvdbDensePartialFill`,
+  `WvdbDensePartialOptions`.
+- `@pmndrs/vdb/three`: `VDBLevelSetPhysicalMaterial` (`VDBLevelSetPhysicalMaterialParameters`, `VDBLevelSetBackdrop`),
+  `VDB_FRAME_LIGHT_BITS`, `VDB_FRAME_ALL_LIGHTS`, and the types `VDBFrameSettings`, `VDBFramePhaseSettings` (the phase
+  fields a volume may override), `VDBFramePhaseName`, `VDBFrameMultipleScatteringMode`, `VDBEmissionColor`,
+  `VDBFrameMlp`, `VDBFrameMlpLayer`, `VDBFrameTimestamps`, `VDBFrameUpdate`, `VDBSequenceFrameLoader`.
+
+- `@pmndrs/vdb/three` and core (K6.5b): meshes shadow volumes. `./three` passes the shadow maps three draws for its
+  directional, spot and point lights to the core as occluders (`VDBFrameInput.occluders`, `VDBFrameOccluder`: a depth
+  map and the view-projection it was drawn with), with no frame of lag; `settings.occlusion` (default `true`) turns it
+  off. three draws a light's map only when a lit mesh with `receiveShadow` is in the scene.
+- Froxel renderer (K7.3, K6.3): `multipleScattering: 'multi-scale'` (diffusion from blurred mips of the shadow grid,
+  `settings.multiScaleLevels`, `'frame'` lighting) and `'mlp'` (the generic evaluator under its own name).
 - `@pmndrs/vdb/tools` (K7.12): `writeNvdb(images, { segments: 'per-grid' })` and `vdbBakeCoarseFirst(source, { segments:
   'per-grid' })` write one `.nvdb` segment per grid, as `io::writeGrids` and `nanovdb_convert` with several inputs do, so
   native NanoVDB v14 `io::readGrid(file, n)` reads every grid (it misreads grid n >= 1 inside a multi-grid segment,
@@ -231,18 +329,6 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 - Core (K4.22a): the dense source's `vdbSrcMaxIn` returns `1.0`, the bound of its `r8unorm` texels, instead of
   `stats.max` baked into the WGSL; a `replace` whose max moved (every page of a streamed `.wvdb` LOD) rebuilt every frame
   kernel. `source.stats.max` is unchanged. No frame kernel reads `vdbSrcMaxIn`: frames are byte-identical.
-- Core (K3.2f, internal): the sparse source takes an internal `brickCache: 'f32' | 'f16'` option (`core/internal`
-  `VDBSparseSourceInternalOptions`; `./three` passes it through): level-0 density samples read a dense atlas of the
-  8³ blocks the frames touch (9³ bricks with the +x/+y/+z apron, a page table, least recently used bricks evicted)
-  instead of walking the tree. `'f32'` is bit-identical to the tree sampler; `'f16'` is one hardware-filtered fetch
-  within `vdbBrickHalfBound` of it. Off by default (it waits for the K6.T timing A/B); off, the WGSL and the frames are
-  unchanged.
-- Core (K3.2f-e, internal): two more internal brick-cache options. `brickKernels: 'all' | 'gather-marks' | 'gather-only'`
-  picks which frame kernels read and mark the cache (default `'all'`, the K3.2f behaviour and WGSL byte for byte; the
-  others leave the grid density and emission direction passes reading through without marking, or on the tree).
-  `brickMarkStats` gives every kernel its own section of the marks buffer and counts the marks per kernel
-  (`vdbSparseBrickCacheInfo(source).kernelMarks`) without changing the residency or the images. The frame kernels name
-  themselves to the source (`source.wgsl({ brickKernel })`, internal). Off, nothing changes.
 - Core (K6.Q1d, D38 (1)): in `'volume'` lighting the shadowed ambient, hemisphere and light-probe light is weighted by the
   medium's phase function (a dipole fit of the ambient-occlusion pairs: a position scatters toward the camera mostly the
   light that crossed the medium behind it). Against a path-traced reference this removes most of the ambient-class error of
@@ -290,10 +376,6 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   unchanged), binding the probe `grid` buffer through a storage stand-in; `VDBFrameEmissionProbes.grid` gains `STORAGE`
   usage. The light's `castShadow` is always `true` (it casts no shadow): three r187 rebuilds the receivers of a
   `castShadow` light when its node changes, which the light needs when the core makes a new probe stack.
-- Internal, no API change (K6.R2): the K6.R reference renderer (`core/internal`) samples an equirect environment map by
-  next-event estimation combined with the phase-sampled escape (multiple importance sampling; setting
-  `environmentSampling`, default `'mis'`): his sky-midday reference converges ~600–2000× faster per sample. The
-  reference report (repo script) adds LDR-FLIP, ported from NVIDIA's reference and checked against their published test.
 - Core frame renderer (K7.15, mjurczyk's VDB-167): 'frame' lighting's transmittance pass skips the sky up / down marches
   when nothing reads them (no light probe, hemisphere light or 'outward' environment, and no ambient-occlusion pairs);
   those entries hold 1. Frames are byte-identical.
@@ -348,6 +430,36 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   `castShadowUpdatesPerFrame` no longer slides off its shadow when the light moves (mjurczyk/openvdb 62a6e3e). The
   update budget now counts only shadow lights in the scene being rendered; a light of another scene, or one removed
   mid-frame, no longer delays the rendered scene's maps (c13f2d5) (K7.1).
+
+### Internal (not public API)
+
+Settings and options behind `src/{core,tools,three}/internal.ts`. They are not exported by the package, default to
+the behaviour described above and may change or go in any release. Listed for people who build from the repository.
+
+- Core (K7.4c, internal A/B setting, default off): `msExit: 'isotropic' | 'dipole' | 'hg'` (`VDBFrameInternalSettings`,
+  `core/internal`) weights the scattered part of a scene light (total − direct, every multiple-scattering mode but octaves,
+  both lightings, grey and spectral) by its exit toward the camera: a small-angle estimate of the scattered light's mean
+  cosine along the light, then the K6.Q1c dipole form or the HG convolution. Default `'isotropic'` is his isotropic exit;
+  frames do not move. The reference A/B (K7-4bc handoff) keeps it off by default.
+- Core (K7.4a-2, internal, default off): `msExit: 'hg-chroma'` applies only the chromatic part of the `'hg'` exit (each
+  channel's factor over the green channel's), for spectral media whose phase g differs per channel; grey media and the
+  green channel exit as before. Frames do not move by default (K7-4a-2 handoff).
+- Core (K3.2f, internal): the sparse source takes an internal `brickCache: 'f32' | 'f16'` option (`core/internal`
+  `VDBSparseSourceInternalOptions`; `./three` passes it through): level-0 density samples read a dense atlas of the
+  8³ blocks the frames touch (9³ bricks with the +x/+y/+z apron, a page table, least recently used bricks evicted)
+  instead of walking the tree. `'f32'` is bit-identical to the tree sampler; `'f16'` is one hardware-filtered fetch
+  within `vdbBrickHalfBound` of it. Off by default (it waits for the K6.T timing A/B); off, the WGSL and the frames are
+  unchanged.
+- Core (K3.2f-e, internal): two more internal brick-cache options. `brickKernels: 'all' | 'gather-marks' | 'gather-only'`
+  picks which frame kernels read and mark the cache (default `'all'`, the K3.2f behaviour and WGSL byte for byte; the
+  others leave the grid density and emission direction passes reading through without marking, or on the tree).
+  `brickMarkStats` gives every kernel its own section of the marks buffer and counts the marks per kernel
+  (`vdbSparseBrickCacheInfo(source).kernelMarks`) without changing the residency or the images. The frame kernels name
+  themselves to the source (`source.wgsl({ brickKernel })`, internal). Off, nothing changes.
+- Internal, no API change (K6.R2): the K6.R reference renderer (`core/internal`) samples an equirect environment map by
+  next-event estimation combined with the phase-sampled escape (multiple importance sampling; setting
+  `environmentSampling`, default `'mis'`): his sky-midday reference converges ~600–2000× faster per sample. The
+  reference report (repo script) adds LDR-FLIP, ported from NVIDIA's reference and checked against their published test.
 
 ### Documentation
 

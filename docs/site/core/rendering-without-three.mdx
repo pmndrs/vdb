@@ -232,6 +232,54 @@ viewport }, [{ grid }])` after the pool's update. The same pass with a light's o
 into that light's depth map. `vdbCreatePointPass` draws point grids as sprites the same way. See
 [Level sets and points](/three/level-sets-and-points) for the three.js materials over the same WGSL.
 
+{/* snippet: surface-passes */}
+```ts
+import { vdbCreateLevelSetPass, vdbCreatePointPass, type VDBGridPool } from '@pmndrs/vdb';
+import { vdbPointRenderData, type VdbPointDataGrid } from '@pmndrs/vdb/tools';
+
+// Once: one pass per attachment format pair. 'shade' is a Lambert surface; 'gbuffer' writes normal and distance.
+const levelSets = vdbCreateLevelSetPass(device, pool, { colorFormat: 'rgba16float', depthFormat: 'depth32float' });
+const points = vdbCreatePointPass(device, { colorFormat: 'rgba16float', depthFormat: 'depth32float' });
+const data = vdbPointRenderData(pointGrid, { maxPoints: 1_000_000 }); // world positions, Cd colours
+points.setPoints({ positions: data.positions, colors: data.colors, count: data.count });
+
+// Every frame, inside your render pass, after pool.update(encoder). Matrices are column-major, depth in [0, 1].
+const frame = { view: camera.view, projection: camera.projection, viewport: [0, 0, width, height] as const };
+levelSets.record(renderPass, { ...frame, light: { direction: [-0.4, -0.8, -0.45], color: [1, 1, 1] } }, [
+    { grid: levelSetId, color: [0.8, 0.75, 0.7] }, // traced per pixel; writes frag_depth
+]);
+points.record(renderPass, { ...frame, diameter: data.spacing }); // round sprites, depth-tested
+```
+
+A pass decodes the grid types the pool held when it was made; pass `types` when the pool fills later. Two passes
+with the same formats share one pipeline. To shade in your own shader instead, `vdbLevelSetSurfaceWgsl()` is the trace
+(`vdbLevelSetSurface`, composed after a `march` module with the `'levelSet'` helper) and `vdbPointSpriteWgsl()` the
+sprite's size and vertex maths; the passes above are built from them.
+
+## Settings
+
+`frame.settings` is a plain object (`VDBFrameSettings`), read at each `update()`. The field list, with defaults, is in
+[Froxel renderer](/three/frame-renderer): `@pmndrs/vdb/three`'s `frameRenderer.settings` is the same object.
+`vdbFrameDefaultSettings()` returns the defaults and `vdbFrameDefaultVolumeParams()` a volume's.
+
+{/* snippet: frame-settings */}
+```ts
+import { vdbCreateFrameRenderer, vdbFrameDefaultSettings, type VDBFrameSettings } from '@pmndrs/vdb';
+
+// The defaults as plain data (mjurczyk's, plus occlusion and ambientOcclusion on).
+const defaults: VDBFrameSettings = vdbFrameDefaultSettings();
+console.log(defaults.lighting, defaults.multipleScattering); // 'frame', 'neural'
+
+// Pass a part of them at creation, or write frame.settings at any time: the next update() reads it.
+const frame = vdbCreateFrameRenderer(device, { settings: { lighting: 'volume', multipleScattering: 'two-sided' } });
+frame.settings.temporal = false; // frees the history texture at the next update
+frame.settings.occlusion = false; // your depth maps no longer shadow the volumes
+```
+
+Values out of the device's range (`shadowResolution`, `castShadowMapSize`) clamp with a one-time console warning.
+`multipleScattering: 'neural'` (the default) and `'mlp'` run a small network through `frame.mlp`; that data shape
+(`VDBFrameMlp`) is experimental and may change before 1.0, the modes' names are not.
+
 ## Things to know
 
 - Build bind groups that read `pool.buffer` or the core's outputs **after** the updates of the frame, and rebuild them
