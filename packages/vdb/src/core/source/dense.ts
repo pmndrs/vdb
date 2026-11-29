@@ -30,7 +30,7 @@ import type { VDBSlot } from "../types.js";
 import type { WvdbDenseTexture, WvdbDenseVolume } from "../../tools/wvdb/dense.js";
 import { wvdbDenseResolveTexture } from "../../tools/wvdb/partial.js";
 import { VDBDenseFiller, vdbDenseFillFits, vdbDenseFillLayout } from "./dense-fill.js";
-import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslOptions } from "./types.js";
+import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslInternalOptions, VDBVolumeSourceWgslOptions } from "./types.js";
 
 /** `GPUTextureUsage.TEXTURE_BINDING | COPY_DST | COPY_SRC` (0x04 | 0x02 | 0x01); the globals do not exist in Node. */
 const TEXTURE_USAGE = 0x04 | 0x02 | 0x01;
@@ -345,7 +345,7 @@ fn vdbSrcLodLevels(v: u32) -> f32 {
   return ${this.#textures.density?.mip ? "vdbSrcLevelCount(textureDimensions(vdbSrcDensityMap))" : "0.0"};
 }
 `);
-    if (o.stochastic) {
+    if ((o as VDBVolumeSourceWgslInternalOptions).stochastic) {
       // Issue #2: hardware trilinear is already one fetch; the stochastic form is the deterministic one.
       lines.push(`fn vdbSrcDensityStochastic(v: u32, uvw: vec3f, lod: f32, xi: vec3f) -> f32 {
   return vdbSrcDensity(v, uvw, lod);

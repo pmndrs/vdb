@@ -71,6 +71,8 @@ export type { SparseBrickBindings } from "./source/sparse-wgsl.js";
 // K3.2f: the sparse source's brick cache (an internal option until the K6.T A/B).
 export { vdbSparseBrickCache, vdbSparseBrickCacheInfo } from "./source/sparse.js";
 export type { VDBSparseSourceInternalOptions, VDBSparseSourceWgslInternalOptions } from "./source/sparse.js";
+// Issue #2: `wgsl()` options the kernels pass beyond the public ones (`stochastic`; internal as `densityFilter` is).
+export type { VDBVolumeSourceWgslInternalOptions } from "./source/types.js";
 export { VDBSparseBrickCache, vdbBrickFillWgsl } from "./source/brick-cache.js";
 export type { VDBSparseBrickCounters, VDBSparseBrickKernelCounters, VDBSparseBrickKernelMarks, VDBSparseBrickMode, VDBSparseBrickOptions, VDBBrickVolume } from "./source/brick-cache.js";
 // K6.1: the core frame renderer's internals: kernels, specs, uniform layouts, twins' probes (the renderer is public since K6.8).

@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { VDBError, VDBGridPool } from "../../src/core/index.js";
+import type { VDBVolumeSourceWgslInternalOptions } from "../../src/core/internal.js";
 import {
   VDB_SPARSE_RECORD_BYTES,
   VDB_SPARSE_RECORD_FIELDS,
@@ -258,9 +259,12 @@ describe("the sparse WGSL", () => {
     for (const cacheAccessor of [true, false]) {
       const source = vdbSparseSource(pool, { lod: "node-average", types: ["float"], cacheAccessor });
       const plain = source.wgsl({ slot: s2, profile: "sample" });
-      expect(source.wgsl({ slot: s2, profile: "sample", stochastic: false })).toBe(plain);
+      // `stochastic` is an internal option (VDBVolumeSourceWgslInternalOptions): typed as such, not as a literal.
+      const off: VDBVolumeSourceWgslInternalOptions = { slot: s2, profile: "sample", stochastic: false };
+      const on: VDBVolumeSourceWgslInternalOptions = { slot: s2, profile: "sample", stochastic: true };
+      expect(source.wgsl(off)).toBe(plain);
       expect(plain).not.toContain("Stochastic");
-      const sto = source.wgsl({ slot: s2, profile: "sample", stochastic: true });
+      const sto = source.wgsl(on);
       expect(sto).toContain("fn vdbSrcDensityStochastic(v: u32, uvw: vec3f, lod: f32, xi: vec3f) -> f32");
       const fn = sto.slice(sto.indexOf("fn vdbSrcVoxel0"), sto.indexOf("fn vdbSrcDensityStochastic"));
       expect(fn.match(/vdbReadValue\(/g)?.length, "one tree read").toBe(1);

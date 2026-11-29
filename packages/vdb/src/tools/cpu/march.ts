@@ -474,6 +474,118 @@ export function forEachTreeRegion(gridWords: Uint32Array, visit: (r: TreeRegion)
   return { background: readValueSlot(g, g.root + gt.root_off_background), rootTiles };
 }
 
+/** Options of {@link vdbTreeNodes}. */
+export interface VDBTreeNodesOptions {
+  /** Yield the leaves. Default `true`. */
+  leaves?: boolean;
+  /**
+   * Which tiles to yield: `'active'` (default), `'all'` or `'none'`. `'all'` is every table slot without a child,
+   * so beside the inactive tiles that mean something (a level set's interior) it yields the empty slots: inactive
+   * tiles that hold the background, 32,768 less the children per upper node and 4,096 less the leaves per lower
+   * node. Filter on `value` when you want only the former.
+   */
+  tiles?: "active" | "all" | "none";
+  /** Also yield the upper and lower nodes themselves, each before what it holds. Default `false`. */
+  internalNodes?: boolean;
+}
+
+/**
+ * One entry of {@link vdbTreeNodes}: a node of the tree, or a tile (a constant block stored in a node's table in
+ * place of a child). `origin` is the index-space min corner and `size` the edge in voxels, so the entry covers the
+ * voxels `origin` to `origin + size - 1` on each axis.
+ *
+ * - `'leaf'`: level 0, size 8. `activeVoxelCount` counts its value-mask bits (0 to 512).
+ * - `'lower'`: a lower node, level 1, size 128. `'upper'`: an upper node, level 2, size 4096.
+ * - `'tile'`: `level` is the level of the node that holds it: 1 (in a lower node, size 8), 2 (in an upper node,
+ *   size 128) or 3 (in the root, size 4096). `value` is the stored value as a number (a Half grid's binary16
+ *   widened; Float and Fp grids store tiles as f32) and `active` its state.
+ */
+export type VDBTreeNode =
+  | { kind: "leaf"; level: 0; origin: Vec3; size: 8; activeVoxelCount: number }
+  | { kind: "lower"; level: 1; origin: Vec3; size: 128 }
+  | { kind: "upper"; level: 2; origin: Vec3; size: 4096 }
+  | { kind: "tile"; level: 1 | 2 | 3; origin: Vec3; size: 8 | 128 | 4096; value: number; active: boolean };
+
+function popcount32(v: number): number {
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+/**
+ * Walks the tree of a scalar grid image (Float, Half, Fp4, Fp8, Fp16, FpN): its leaves and tiles, and on request
+ * its upper and lower nodes. For drawing node boxes, counting what a grid stores, or telling where a voxel's value
+ * comes from (a leaf holds one value per voxel; a tile is one value for its whole block).
+ *
+ * The order is the image's own: root entries in table order (signed origin order: x, then y, then z), then each
+ * node's table by slot, depth first. Every entry is a new object. Space that no entry covers reads the grid's
+ * background. Voxel values are not decoded here: read them with `vdbReadValueCpu`.
+ *
+ * The image and the options are checked when the first entry is asked for, not when the function is called.
+ *
+ * @param image A NanoVDB grid image (`NvdbFile.gridImage`, `buildFromVdb`, `vdbBuildFromDense`, `vdbQuantize`…).
+ * @throws {VDBToolsError} `VDB_BAD_IMAGE` for words that are not a grid image, `VDB_UNSUPPORTED_GRID_TYPE` for a
+ *   grid type that is not scalar (vector, point and index grids), `VDB_BAD_OPTION` for an unknown `tiles` value.
+ */
+export function* vdbTreeNodes(image: Uint32Array, options: VDBTreeNodesOptions = {}): Generator<VDBTreeNode, void, undefined> {
+  const tiles = options.tiles ?? "active";
+  if (tiles !== "active" && tiles !== "all" && tiles !== "none") {
+    throw new VDBToolsError("VDB_BAD_OPTION", `vdbTreeNodes: tiles must be 'active', 'all' or 'none', got ${String(tiles)}`);
+  }
+  const leaves = options.leaves !== false;
+  const internalNodes = options.internalNodes === true;
+  const allTiles = tiles === "all";
+  const g = grid(image);
+  const gt = g.gt;
+  const count = u32(g.words, g.root + ROOT_OFF_TABLE_SIZE);
+  for (let i = 0; i < count; i++) {
+    const t = g.root + gt.root_size + i * gt.root_tile_size;
+    const key = (BigInt(u32(g.words, t + ROOT_TILE_OFF_KEY + 4)) << 32n) | BigInt(u32(g.words, t + ROOT_TILE_OFF_KEY));
+    const ox = Number((key >> 42n) & 0x1fffffn) << 12 | 0;
+    const oy = Number((key >> 21n) & 0x1fffffn) << 12 | 0;
+    const oz = Number(key & 0x1fffffn) << 12 | 0;
+    const child = childOffset(g, t + ROOT_TILE_OFF_CHILD);
+    if (child === 0 && u32(g.words, t + ROOT_TILE_OFF_CHILD + 4) === 0) {
+      if (tiles === "none") continue;
+      const active = u32(g.words, t + ROOT_TILE_OFF_STATE) !== 0;
+      if (active || allTiles) yield { kind: "tile", level: 3, origin: [ox, oy, oz], size: 4096, value: readValueSlot(g, t + gt.root_tile_off_value), active };
+      continue;
+    }
+    const upper = g.root + child;
+    if (internalNodes) yield { kind: "upper", level: 2, origin: [ox, oy, oz], size: 4096 };
+    for (let un = 0; un < 32768; un++) {
+      const isChild = maskBit(g, upper + UPPER_OFF_CHILD_MASK, un);
+      if (!isChild && tiles === "none") continue;
+      const ux = ox + ((un >> 10) & 31) * 128;
+      const uy = oy + ((un >> 5) & 31) * 128;
+      const uz = oz + (un & 31) * 128;
+      const ut = upper + gt.upper_off_table + gt.table_stride * un;
+      if (!isChild) {
+        const active = maskBit(g, upper + UPPER_OFF_VALUE_MASK, un);
+        if (active || allTiles) yield { kind: "tile", level: 2, origin: [ux, uy, uz], size: 128, value: readValueSlot(g, ut), active };
+        continue;
+      }
+      const lower = upper + childOffset(g, ut);
+      if (internalNodes) yield { kind: "lower", level: 1, origin: [ux, uy, uz], size: 128 };
+      for (let ln = 0; ln < 4096; ln++) {
+        const isLeaf = maskBit(g, lower + LOWER_OFF_CHILD_MASK, ln);
+        if (isLeaf ? !leaves : tiles === "none") continue;
+        const origin: Vec3 = [ux + ((ln >> 8) & 15) * 8, uy + ((ln >> 4) & 15) * 8, uz + (ln & 15) * 8];
+        const lt = lower + gt.lower_off_table + gt.table_stride * ln;
+        if (!isLeaf) {
+          const active = maskBit(g, lower + LOWER_OFF_VALUE_MASK, ln);
+          if (active || allTiles) yield { kind: "tile", level: 1, origin, size: 8, value: readValueSlot(g, lt), active };
+          continue;
+        }
+        const mask = lower + childOffset(g, lt) + LEAF_OFF_VALUE_MASK;
+        let activeVoxelCount = 0;
+        for (let w = 0; w < 16; w++) activeVoxelCount += popcount32(u32(g.words, mask + 4 * w));
+        yield { kind: "leaf", level: 0, origin, size: 8, activeVoxelCount };
+      }
+    }
+  }
+}
+
 /** A leaf's 512 decoded values (f32, WGSL decode order) and active flags, x-major (`n = x*64 + y*8 + z`). */
 export function leafVoxels(gridWords: Uint32Array, leafAddress: number): { values: Float32Array; active: Uint8Array } {
   const g = grid(gridWords);

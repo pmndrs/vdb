@@ -24,11 +24,16 @@ import type { VDBLevelSetMesh } from "./surface-nets.js";
 /** Options of {@link vdbLevelSetMeshDecimate}. */
 export interface VDBLevelSetMeshDecimateOptions {
   /**
-   * The bound, in voxels: every sample point (a lattice of at most 0.25 voxel) of a triangle the decimation makes
-   * lies within this distance of the iso surface of the grid's trilinear field. Default 0.1. Input triangles are
-   * left as they are where they already lie farther away (the mesher's triangles across a sharp crease can), so the
-   * result's distance to the surface is at most the larger of `error` and the input mesh's own; between lattice
-   * points up to 5 % more was measured.
+   * The bound, in voxels, on the distance from each triangle the decimation makes to the iso surface of the grid's
+   * trilinear field. Default 0.1.
+   *
+   * It is checked at sample points on each changed triangle (a lattice of at most 0.25 voxel, vertices included),
+   * not everywhere: between them up to about 5 % more was measured (2 % on float grids, 5.3 % on an Fp8 torus). It
+   * is not a hard guarantee; pass a smaller value when you need a margin.
+   *
+   * Input triangles that already lie farther away are left as they are (the mesher's triangles across a sharp
+   * crease can be 0.2 voxel off), so the result's distance to the surface is at most the larger of `error` and the
+   * input mesh's own.
    */
   error?: number;
   /** The level the mesh was made at (`vdbLevelSetMesh`'s `isoValue`). Default 0. */
@@ -187,7 +192,12 @@ class CollapseHeap {
 
 /**
  * Decimates a mesh of a level set's iso surface (`vdbLevelSetMesh` or one chunk of `vdbLevelSetMeshChunks`) against
- * the grid it came from. See the file header for the method.
+ * the grid it came from: edge collapses in quadric-error order (Garland and Heckbert 1997), each accepted only while
+ * the triangles it changes stay within `error` voxels of the iso surface, keep their side and are not needles. See
+ * the file header for the method.
+ *
+ * The bound is checked at sample points on each changed triangle; between them up to about 5 % more was measured
+ * (see {@link VDBLevelSetMeshDecimateOptions.error}).
  *
  * The result has a subset of the input's vertices (positions and normals copied bit for bit, in the input's order)
  * and the surviving triangles in the input's order. Vertices on an open boundary (a clip box or a chunk seam) and on

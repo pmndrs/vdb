@@ -37,6 +37,7 @@ type VDBLeafCodec
 type VDBLevelSetMesh
 type VDBLevelSetMeshChunk
 type VDBLevelSetMeshChunkOptions
+type VDBLevelSetMeshDecimateOptions
 type VDBLevelSetMeshOptions
 type VDBPointRenderAttribute
 type VDBPointRenderData
@@ -57,6 +58,8 @@ type VDBSampleCpuOptions
 value VDBToolsError
 type VDBToolsErrorCode
 type VDBTransformSpec
+type VDBTreeNode
+type VDBTreeNodesOptions
 value VDBUnsupportedError
 type VDBVec3
 value VDB_FLOAT_LEAF_CODEC
@@ -166,6 +169,7 @@ value vdbHalfToFloat
 value vdbInspect
 value vdbLevelSetMesh
 value vdbLevelSetMeshChunks
+value vdbLevelSetMeshDecimate
 value vdbPointRenderData
 value vdbPointRenderDataTransfer
 value vdbQuantize
@@ -182,6 +186,7 @@ value vdbSampleTrilinearCpu
 value vdbSampleTrilinearVec3Cpu
 value vdbToWvdb
 value vdbTransform
+value vdbTreeNodes
 value writeNvdb
 value writeWvdb
 value wvdbDensePartialVolume

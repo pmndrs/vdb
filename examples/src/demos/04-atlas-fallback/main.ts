@@ -45,10 +45,7 @@ import { Fn, texture3D, uniform } from "three/tsl";
 import { VolumeNodeMaterial, WebGPURenderer } from "three/webgpu";
 import type { Node } from "three/webgpu";
 import { VDBGridPool, vdbApplyValueTransform } from "@pmndrs/vdb";
-import { NvdbFile, vdbGridStatsCpu, vdbReadValueF32Cpu } from "@pmndrs/vdb/tools";
-// `getDim` (leaf voxel vs tile) is a CPU twin of the WGSL march helper, not public API (D32): this check imports it
-// from the tools internals by path.
-import { getDim } from "../../../../packages/vdb/src/tools/internal.js";
+import { NvdbFile, vdbGridStatsCpu, vdbReadValueF32Cpu, vdbTreeNodes } from "@pmndrs/vdb/tools";
 import { getDevice, vdbDecodeToAtlas, vdbGridStats } from "@pmndrs/vdb/three";
 
 interface Demo04State {
@@ -228,8 +225,8 @@ async function run(): Promise<void> {
   // result at up to 50 active sidecar coords. `box_fog_float`'s solid
   // interior is constant LOWER-level tiles even though every bbox voxel is
   // active, so per sample:
-  //   - leaf voxel (getDim 1): the value doubles;
-  //   - tile value (getDim > 1): unchanged (shared tile storage is skipped).
+  //   - leaf voxel (its 8^3 block is a leaf of `vdbTreeNodes`): the value doubles;
+  //   - tile value (no leaf there): unchanged (shared tile storage is skipped).
   // Both branches are asserted, so the leaf-vs-tile rule is enforced, not just
   // documented. Then the GPU reads the replaced grid: gridStats' max must
   // match the twin on the transformed image (the pool wrote it in place).
@@ -237,12 +234,15 @@ async function run(): Promise<void> {
   const versionBefore = pool.version;
   const transformedImage = vdbApplyValueTransform(pool, statsId, statsImage, "double");
   pool.flush();
+  const leafKey = (x: number, y: number, z: number): string => `${x >> 3},${y >> 3},${z >> 3}`;
+  const leafBlocks = new Set<string>();
+  for (const leaf of vdbTreeNodes(statsImage, { tiles: "none" })) leafBlocks.add(leafKey(...leaf.origin));
   const activeSamples = sidecar.samples.filter((s) => s.active).slice(0, MAX_TRANSFORM_SAMPLES);
   let sawLeaf = false;
   let transformOk = activeSamples.length > 0 && pool.version === versionBefore;
   for (const s of activeSamples) {
     const got = vdbReadValueF32Cpu(transformedImage, s.ijk);
-    if (getDim(statsImage, s.ijk) === 1) {
+    if (leafBlocks.has(leafKey(...s.ijk))) {
       sawLeaf = true;
       if (Math.abs(got - 2 * s.value) > TRANSFORM_VALUE_EPS) transformOk = false;
     } else if (Math.abs(got - s.value) > TRANSFORM_VALUE_EPS) {

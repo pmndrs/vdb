@@ -158,10 +158,10 @@ after the list describe them.
   `VDBPointPassData`), the sequence's (`VDBSequenceOptions`, `VDBSequenceFrameLoader`, `VDBSequenceTarget`,
   `VDBSequencePoolLike`, `VDBSequenceRange`, `VDBSequenceLoopMode`, `VDBSequenceStats`), `VDBBoxPyramid`,
   `VDBBoxPyramidOptions` and `VDBBrickMajorantOptions`.
-- `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbBrickMajorant`, `vdbBrickAtlas`,
+- `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbLevelSetMeshDecimate`, `vdbTreeNodes`, `vdbBrickMajorant`, `vdbBrickAtlas`,
   `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
   `wvdbDensePartialVolume`, `wvdbDenseResolve` and the five renamed `…Cpu` readers. Types `VDBLevelSetMesh`,
-  `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBBrickMajorant`,
+  `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBLevelSetMeshDecimateOptions`, `VDBTreeNode`, `VDBTreeNodesOptions`, `VDBBrickMajorant`,
   `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBPointRenderAttribute`,
   `VDBPointRenderDataProgress`, `ParseVdbOptions`, `VdbGridDescriptor`, `WvdbDenseFill`, `WvdbDensePartialFill`,
   `WvdbDensePartialOptions`.
@@ -221,6 +221,19 @@ after the list describe them.
   surface), `relax` (iterations of Gibson's cell-constrained relaxation, for binary-like data or better-shaped
   triangles with `project`) and `tiles` (also mesh where tiles meet tiles or the background: fog volumes, and an
   `isoValue` outside a level set's band when its tiles hold other values; a clamped band still throws there).
+- `@pmndrs/vdb/tools` (K3.7c-b, #55): `vdbLevelSetMeshDecimate(image, mesh, { error, isoValue, targetTriangles })`
+  reduces a `vdbLevelSetMesh` mesh or one chunk of `vdbLevelSetMeshChunks` by edge collapses in quadric-error order,
+  each accepted only while the changed triangles stay within `error` voxels (default 0.1) of the grid's trilinear iso
+  surface, keep their side and are not needles (type `VDBLevelSetMeshDecimateOptions`). The result's vertices are a
+  subset of the input's (positions and normals bit for bit); boundary and seam vertices are kept, so decimated chunks
+  still join. The bound is checked at sample points on each changed triangle; between them up to about 5 % more was
+  measured (5.3 % on an Fp8 torus). Sphere 17,424 → 1,874 triangles, whole teapot 3.37 M → 108 k at 0.1 voxel. No new
+  dependency (meshoptimizer is a devDependency of the comparison test only).
+- `@pmndrs/vdb/tools` (EX1b, #58): `vdbTreeNodes(image, { leaves, tiles, internalNodes })` is a generator over a scalar
+  grid image's tree: leaves (`origin`, `activeVoxelCount`), tiles (`level`, `origin`, `size`, `value`, `active`;
+  `tiles: 'active' | 'all' | 'none'`) and, with `internalNodes`, the upper and lower nodes (types `VDBTreeNode`,
+  `VDBTreeNodesOptions`). Float, Half, Fp4, Fp8, Fp16 and FpN grids. Examples: demo 06's leaf boxes and demo 04's
+  leaf-or-tile check use it, so both demos import the public API only.
 
 - `@pmndrs/vdb` (P1.3, P1.4): the `majorant` WGSL profile for delta and ratio tracking. `vdbMajorantInit(g, o, d, tMin,
   tMax)` / `vdbMajorantNext(&it)` walk a piecewise-constant bound of the sampled field along an index-space ray;
@@ -232,7 +245,7 @@ after the list describe them.
 - `@pmndrs/vdb` (P1.15): `pool.buildMajorant(id, options)` builds a grid's brick majorant on the GPU (the options of
   `vdbBrickMajorant`, `brickLog2` up to 6): the next `update(encoder)` records a compute pass into your encoder that fills
   the majorant range, equal to `vdbBrickMajorant` bit for bit; `replace` rebuilds it for the new image (sequences).
-  `pool.info()` reports `majorantOnGpu`; core re-exports `VDBBrickMajorantOptions`. Both builders now store a bound of
+  `pool.info()` reports `majorantBuilt` (true for a majorant the pool builds, false for one set from data); core re-exports `VDBBrickMajorantOptions`. Both builders now store a bound of
   -0 as +0.
 - `@pmndrs/vdb/tools` (P1.12): `vdbBrickAtlas(image, { resolution })` builds pmndrs/pathtracer's V3.2 sparse brick atlas
   and indirection from a grid's leaves and tiles, bit-identical to its `buildBrickAtlas` on the same field.
@@ -271,7 +284,8 @@ after the list describe them.
   flags, transform, index bounding box and an `unsupported` reason) covers every grid; with `select`, a grid the parser
   cannot read is reported there instead of thrown, and `select: () => false` is a listing pass that decompresses
   nothing. Without `select`, `parseVdb` behaves as in 0.1.
-- Core (issue #2): `VDBVolumeSourceWgslOptions.stochastic` asks a volume source for
+- Core internals (issue #2; not in the published API, as the frame setting `densityFilter` that uses it):
+  `VDBVolumeSourceWgslInternalOptions.stochastic` (`src/core/internal.ts`) asks a volume source for
   `vdbSrcDensityStochastic(v, uvw, lod, xi)`, the level-0 density from ONE voxel picked with probability equal to its
   trilinear weight (stochastic texture filtering; its mean over uniform `xi` is `vdbSrcDensity`). A sparse source
   reads one tree value instead of eight; a dense source returns its trilinear sample. Off by default (module bytes

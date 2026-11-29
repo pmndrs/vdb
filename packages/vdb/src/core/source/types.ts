@@ -50,6 +50,15 @@ export interface VDBVolumeSourceWgslOptions {
   readonly profile: "sample" | "march";
   /** Turn channels the source has off (compiled to constants). Channels it lacks are always constants. */
   readonly channels?: Partial<VDBVolumeChannels>;
+}
+
+/**
+ * Internal options of {@link VDBVolumeSource.wgsl} (`src/core/internal.ts`, not in the published API): what the
+ * frame and reference kernels ask of a source beyond the public options. Both core sources read them. A host's own
+ * `VDBVolumeSource` never receives one with the public settings: the kernels pass them only for internal settings
+ * (`densityFilter: 'stochastic'`, which then needs `vdbSrcDensityStochastic` from the source).
+ */
+export interface VDBVolumeSourceWgslInternalOptions extends VDBVolumeSourceWgslOptions {
   /**
    * Issue #2 (stochastic texture filtering, Pharr et al. 2024): also emit
    * `fn vdbSrcDensityStochastic(v: u32, uvw: vec3f, lod: f32, xi: vec3f) -> f32`, the density at lod 0 from ONE
@@ -58,7 +67,7 @@ export interface VDBVolumeSourceWgslOptions {
    * eight; a dense source returns `vdbSrcDensity` (its trilinear is already one hardware fetch). The pick replaces the
    * level-0 trilinear wherever `vdbSrcDensity` reads level 0 (lod `'none'`: at every lod; `'coarse-pyramid'`: below the
    * pyramid's base level, blended with the base as `vdbSrcDensity` does; `'node-average'`: at lod 0); elsewhere it is
-   * `vdbSrcDensity`. Default false (not emitted).
+   * `vdbSrcDensity`. Default false (not emitted). Internal while the frame setting that uses it (`densityFilter`) is.
    */
   readonly stochastic?: boolean;
 }
