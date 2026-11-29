@@ -928,6 +928,11 @@ From v1; details in docs/archive/handoffs/.
   way (`vdbFrameTransmittanceVoxel3d` / `vdbFrameSpectralTransmittanceVoxel3d` option). The k6-core frame probes'
   default lights march; `&distant=none|ambient` drops the ambient-class lights (`?mutate=wgsl-sky-march` /
   `sky-skip` are its mutations).
+- K7.15a: on Metal the k6-core K7.15 rows fail their absolute over gate (transmittance 6–7 %, stats ~1 %) with the same
+  counts as the pre-K7.15 build (grey default probe 1073 / 16384, spectral 1662 / 24576). That is the hardware trilinear
+  floor, so judge a Metal run against a baseline build (a `git archive` of the parent commit, served on its own port);
+  mutations there are judged by maxUlp (≈1022 vs ≤ 54). The `console: 404` line of `k6-core-hardware.mjs` is a fixture
+  probe (`collectErrors` ignores it).
 - The renderer writes whole `ArrayBuffer`s to the queue; the shared fake (`test/core/fake-gpu.ts`) writes zeros for
   them (Traps above). `test/core/frame/release.test.ts` patches its fake queue to copy them, and adds `createTexture`
   with a live set: reuse it to count a renderer's textures.
