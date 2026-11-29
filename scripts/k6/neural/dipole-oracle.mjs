@@ -26,7 +26,9 @@
 // Reported: the MS term's bias Σ est / Σ E − 1 and the frame's (ss + MS) bias against (ss + E), over the volume pixels.
 //
 //   pnpm build && node --max-old-space-size=16000 scripts/k6/neural/dipole-oracle.mjs [--scenes=a,b] [--size=96x54]
-//     [--paths=64] [--workers=12] [--seed=1] [--out=<dir>]
+//     [--paths=64] [--workers=12] [--seed=1] [--out=<dir>] [--positions]
+//   K6.Nb2-b: --positions also writes each sample's collision point x (world, 3 floats) to `<scene>-s<seed>-p<paths>.pos.bin`
+//   (the same order as the records), for bunny-decompose.mjs.
 //   scenes: bunny-thin[-hg], bunny-absorbing[-hg], wdas[-hg] (the report's), proc-<kind>-<seed>-<extinction>[-hg]
 //   (a procedural medium of media.mjs at 128³, normalised as an asset: e.g. proc-cumulus-3-40-hg)
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -285,6 +287,7 @@ if (!isMainThread) {
   const camera_ = camera(medium.lo, medium.hi);
   const toTex = (w) => [0, 1, 2].map((a) => (w[a] - medium.lo[a]) / vs[a]);
   const out = [];
+  const pos = [];
   const d = [0, 0, 0];
   const n = [0, 0, 0];
   // the scattered radiance (≥ 1 scattering) arriving at x from direction `dir` (the path leaves x along dir)
@@ -332,6 +335,7 @@ if (!isMainThread) {
     const x = toTex(cam.eye.map((e, a) => e + r[a] * (t0 + 1e-6 * (t1 - t0))));
     if (!tr.inBox(x)) continue;
     if (!tr.collide(x, r, random)) continue;
+    pos.push(...[0, 1, 2].map((a) => medium.lo[a] + x[a] * vs[a]));
     let D = 0;
     for (let i = 0; i < 4; i++) D += tr.transmittance(x, toLight, random) / 4;
     // uniform directions: F, J (J along the light's travel direction, −dir)
@@ -374,7 +378,7 @@ if (!isMainThread) {
     }
     out.push(pixel, D, F, J[0], J[1], J[2], E, r[0], r[1], r[2], paths, F2, E2, Eu, m2, m3, m4);
   }
-  parentPort.postMessage(new Float64Array(out));
+  parentPort.postMessage({ rec: new Float64Array(out), pos: new Float64Array(pos) });
 }
 
 // --- the estimators -----------------------------------------------------------------------------------------------------
@@ -492,13 +496,18 @@ if (isMainThread) {
           }),
       ),
     );
-    const rec = new Float64Array(chunks.reduce((s, c) => s + c.length, 0));
+    const rec = new Float64Array(chunks.reduce((s, c) => s + c.rec.length, 0));
+    const positions = new Float64Array(chunks.reduce((s, c) => s + c.pos.length, 0));
     let offset = 0;
+    let offsetPos = 0;
     for (const c of chunks) {
-      rec.set(c, offset);
-      offset += c.length;
+      rec.set(c.rec, offset);
+      positions.set(c.pos, offsetPos);
+      offset += c.rec.length;
+      offsetPos += c.pos.length;
     }
     writeFileSync(path.join(outDir, `${name}-s${seed}-p${paths}.bin`), Buffer.from(rec.buffer));
+    if (process.argv.includes('--positions')) writeFileSync(path.join(outDir, `${name}-s${seed}-p${paths}.pos.bin`), Buffer.from(positions.buffer));
     const r = estimates(rec, scene);
     // the error of each bias: 8 interleaved subsets of the samples, std of their biases / √8
     const groups = 8;

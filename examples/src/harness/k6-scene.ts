@@ -18,7 +18,8 @@
  * extinction, albedo and g, spectral off); the report compares it with channel c of the spectral reference.
  * K6.Nb2 `?dumpFeatures=1` (K6.Nb-c research): after the frames, the last shadow grid cascade (extinction, absorption) and
  * the 'neural' feature mips as the kernel reads them, read back (`result.features`: base64 f32 pairs, the cascade's box and
- * voxel, the network's reach) for scripts/k6/neural/scene-finetune.mjs `refeature`.
+ * voxel, the network's reach) for scripts/k6/neural/scene-finetune.mjs `refeature`. K6.Nb2-b: plus every cascade's box and the
+ * first light slot's (direct, total) of the transmittance stack (`features.cascades`, grey only) for bunny-decompose.mjs.
  * Jitter and temporal reprojection off (deterministic) unless the K6.Q1b multi-frame mode asks: `?frames=N` draws N frames
  * (default 4: the warm-up) with `?jitter=1` and / or `?temporal=1`; the image is the last frame, or with `?average=K` the
  * linear mean of the last K frames (the ensemble mean of the jittered estimator). No MSAA (no meshes).
@@ -52,7 +53,17 @@ interface Result {
   /** K6.Q1b: the 'frame' shadow grid side the renderer used (core `shadowGridResolution`). */
   shadowGridResolution?: number;
   /** K6.Nb2 `?dumpFeatures=1`: the last cascade and the feature mips (2 floats a texel: extinction, absorption). */
-  features?: { resolution: number; min: number[]; size: number[]; voxel: number[]; reach: unknown; grid: string; mips: { size: number[]; data: string }[] };
+  features?: {
+    resolution: number;
+    min: number[];
+    size: number[];
+    voxel: number[];
+    reach: unknown;
+    grid: string;
+    mips: { size: number[]; data: string }[];
+    /** K6.Nb2-b: each cascade's box and slot 0 as base64 f32 pairs (direct, slot 1's direct) and (total, slot 1's total). */
+    cascades?: { min: number[]; size: number[]; voxel: number[]; direct: string; total: string }[];
+  };
   /** K6.Q1b multi-frame mode: frames drawn, and how many the image averages (0: the last frame alone). */
   frames?: number;
   averaged?: number;
@@ -100,8 +111,9 @@ async function readLinear(renderer: WebGPURenderer, rt: THREE.RenderTarget): Pro
   return out;
 }
 
-/** K6.Nb2: an rgba16float 3D texture region (or mip) as (x, y) f32 pairs, x fastest, base64. */
-async function readPairs(device: GPUDevice, texture: GPUTexture, origin: readonly number[], size: readonly number[], mipLevel = 0): Promise<string> {
+/** K6.Nb2: an rgba16float 3D texture region (or mip) as (x, y) f32 pairs, x fastest, base64. K6.Nb2-b: `channels` picks
+ * the two channels (default x, y). */
+async function readPairs(device: GPUDevice, texture: GPUTexture, origin: readonly number[], size: readonly number[], mipLevel = 0, channels: readonly [number, number] = [0, 1]): Promise<string> {
   const [w, h, d] = size as [number, number, number];
   const bytesPerRow = Math.ceil((w * 8) / 256) * 256;
   const buffer = device.createBuffer({ size: bytesPerRow * h * d, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -116,8 +128,8 @@ async function readPairs(device: GPUDevice, texture: GPUTexture, origin: readonl
       for (let x = 0; x < w; x++) {
         const at = ((z * h + y) * bytesPerRow) / 2 + x * 4;
         const i = (x + w * (y + h * z)) * 2;
-        out[i] = vdbHalfToFloat(src[at]!);
-        out[i + 1] = vdbHalfToFloat(src[at + 1]!);
+        out[i] = vdbHalfToFloat(src[at + channels[0]]!);
+        out[i + 1] = vdbHalfToFloat(src[at + channels[1]]!);
       }
   buffer.unmap();
   buffer.destroy();
@@ -346,6 +358,18 @@ async function main(): Promise<void> {
       grid: await readPairs(device, grid.textures.shadow, grid.textures.shadowLayout.origins[last]!, [r, r, r]),
       mips,
     };
+    // K6.Nb2-b: every cascade's box and the first light slot's (direct, total) as the gathers read them (grey stack: target
+    // 4c + 2 channel x the direct, target 4c channel z the total)
+    if (grid.textures.transmittance && !grid.textures.groups) {
+      const tex = grid.textures.transmittance;
+      const origins = grid.textures.transmittanceLayout.origins;
+      result.features.cascades = [];
+      for (let c = 0; c < grid.count; c++) {
+        const direct = await readPairs(device, tex, origins[4 * c + 2]!, [r, r, r], 0, [0, 1]);
+        const total = await readPairs(device, tex, origins[4 * c]!, [r, r, r], 0, [2, 3]);
+        result.features.cascades.push({ min: grid.gridMin[c]!, size: grid.gridSize[c]!, voxel: grid.gridVoxel[c]!, direct, total });
+      }
+    }
   }
   log(`${NAME} ${LIGHTING} ms ${String(MS)}: ${W}x${H}`, "ok");
   volume.dispose();

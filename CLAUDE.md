@@ -965,3 +965,14 @@ From v1; details in docs/archive/handoffs/.
   must not read the froxel textures after. A fail-before of "a host binds a retired texture" needs updates AFTER the
   destroy (two updates past the release, in a later task): the update that destroys submits before the timer fires
   (`k6-core ?scene=smoke&release=1` looks away for 124 updates for that).
+- K6.Nb2-b: a dense medium's 'neural' frame bias is several terms that cancel; decompose before retraining
+  (`scripts/k6/neural/bunny-decompose.mjs`: exit with a perfect fluence, network vs full-medium targets at the voxels the
+  gather reads, the stack's direct, the gather residual). Absorbing bunny at 64: the shadow grid's box-filtered medium (one
+  voxel ≈ 3 texels) darkens the lit skin's direct by 31 % (a fine quadrature in the same grid medium too: not the march),
+  hiding the isotropic exit's +14.5 %; at 96 the exit shows (+11.6 %). The network's own term is +1 … +2 points.
+- K6.Nb2-b: `k6-scene ?dumpFeatures=1` also reads every cascade's box and the first slot's (direct, total) of a GREY stack
+  (`features.cascades`; target 4c + 2 x, target 4c z). The CPU network (`features.mjs`) on the dumped inputs equals the
+  kernel's total − direct within 0.13 %: a disagreement larger than that is a feature or reach bug, not f16.
+- dipole-oracle.mjs's single-scattering share equals the report reference's to 0.1 point on the bunnies (59.3 / 59.2 %
+  dual-lobe, 45.6 / 45.5 % HG): its frame-bias columns compare directly with report rows of the same scene and camera.
+  `--positions` writes each sample's collision point beside the records.
