@@ -57,8 +57,9 @@ jobs:
 
       # RELEASING section 4: the examples site at /vdb/examples/. The volumes are too big to fetch in CI (WDAS is a
       # 2.8 GB zip plus a conversion), so a prebuilt tarball comes from a GitHub Release on this repo
-      # (examples-assets-v1, asset examples-assets.tar; the owner uploads it with scripts/examples-assets.mjs --pack,
-      # RELEASING.md section 4). Its sha256 is pinned in examples/assets.manifest.json. Until the owner publishes it
+      # (the tag in examples/assets.manifest.json `release.tag`: examples-assets-v2 since #38, asset
+      # examples-assets.tar; the owner uploads it with scripts/examples-assets.mjs --pack, RELEASING.md section 4).
+      # Its sha256 is pinned in examples/assets.manifest.json. Until the owner publishes it
       # (sha256 null) the docs deploy alone and the examples are skipped with a warning; once pinned, a missing or
       # mismatched tarball fails the job, so a broken examples site never deploys.
       - uses: pnpm/action-setup@v6

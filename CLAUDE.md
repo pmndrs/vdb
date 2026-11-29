@@ -243,6 +243,13 @@ From v1; details in docs/archive/handoffs/.
   console error passes locally (fixtures present) and fails on CI (demos 10, 15, 16 did).
 - Never write a `/fixtures/` literal in a demo: use `fixtureUrl("wdas/x.nvdb")` (`examples/src/demos/assets.ts`; Vite `BASE_URL` + `fixtures/`, or `VITE_VDB_ASSET_BASE`). The hosted site lives under `/vdb/examples/`, so an absolute `/fixtures/...` fetch 404s there. A new fixture a demo loads goes in `examples/assets.manifest.json` too (with source and licence), or the hosted build lacks it; `pnpm examples:build && pnpm examples:smoke` checks.
 - Every demo entry imports `../webgpu-gate.js` first (top-level await: without WebGPU the page shows a card and the demo never runs). Don't add a demo `main.ts` without it; `e2e/no-webgpu.spec.ts` lists the demos.
+- Hosted assets (#38): a `docs/dev/assets-licensing.md` row ships when its status is `ok` (licence confirmed) or
+  `accepted` (owner decision; write what is known, never a guessed licence). A demo that loads a new fixture needs it in
+  `examples/assets.manifest.json`, or `pnpm examples:smoke` fails on the 404: only `gallery/car.glb` and the waterfall
+  may be missing (`ALLOWED_404`). A changed set needs a new release tag and sha256 in the manifest
+  (`node scripts/examples-assets.mjs --pack --pack-dir ~/.cache/pmndrs-vdb-examples/<tag>`; deterministic): once that
+  pin is on `main`, `pages.yml` fails (no deploy, the old site stays) until the owner uploads the release.
+  `WEBVDB_SMOKE_SHOTS=<dir>` makes the smoke save a screenshot per demo.
 - The hosted build sets `HOSTED` (`import.meta.env.PROD`): `ui.note` is silent there, since the notes name local-only fixtures. Test notes in dev.
 - Links in demo HTML are relative (`../../../` for "all demos", `./src/demos/..` on the home page) and the shell's use `HOME_URL`: never `href="/"`.
 - A `HalfGrid` (`Tree_half_5_4_3`) parses with `valueType: 'float'` (halves widen exactly; V70): filter on `gridType` to tell it from a FloatGrid. Its values are 2 bytes everywhere (background, tiles, inactive fill) and it never takes the `HalfReader<true>` empty-array rule (K4.7): `isRealFormat` is false for `f16`.

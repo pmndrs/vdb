@@ -7,7 +7,8 @@ import { expect, test, type Page } from "@playwright/test";
  *
  * Per demo: the page loads, reaches its ready state (the same condition as its own spec) with no `error`, logs no
  * console errors, and requests nothing outside /vdb/. A 404 is allowed only for the assets that are intentionally
- * not hosted (gallery HDR skies and the car, `k3/sky-*`, the Stanford bunny, the waterfall): demos fall back.
+ * not hosted (the gallery car, the waterfall): demos fall back. Since #38 (2026-11-30) the HDR skies and the Stanford
+ * bunny are hosted, so a 404 on one of them fails.
  */
 const SITE = process.env["WEBVDB_EXAMPLES_SITE_URL"];
 
@@ -42,7 +43,7 @@ const DEMOS: DemoCase[] = [
 const SOURCE_ROOT = "https://github.com/pmndrs/vdb/tree/main/examples/src/demos/";
 
 /** Assets deliberately not hosted (see examples/assets.manifest.json `excluded` and the pending gallery rows). */
-const ALLOWED_404 = /\/fixtures\/(gallery\/(?!CloudPackVDB_wvdb)|k3\/(sky-|bunny_cloud)|vdb-samples\/(bunny|waterfall))/;
+const ALLOWED_404 = /\/fixtures\/(gallery\/car\.glb|vdb-samples\/waterfall)/;
 
 test.skip(!SITE, "set WEBVDB_EXAMPLES_SITE_URL (pnpm examples:smoke builds the server for you)");
 test.use({ viewport: { width: 480, height: 320 } });
@@ -111,6 +112,11 @@ test.describe("examples site", () => {
     expect(await items.count()).toBeGreaterThanOrEqual(6);
     const text = await page.locator("#assets").innerText();
     for (const needle of ["WDAS", "CC BY-SA 3.0", "CC BY-SA 4.0", "CC0 1.0", "JangaFX", "Modified"]) expect(text).toContain(needle);
+    // #38: the bunny with Stanford's credit and terms, the six skies with "unknown" stated, and no car.
+    for (const needle of ["courtesy of the Stanford University Computer Graphics Laboratory", "may not be used commercially", "Original source and licence unknown"]) expect(text).toContain(needle);
+    expect(await page.locator("#assets > li[data-asset-group^='gallery-']").count()).toBe(6);
+    expect(await page.locator("#assets > li[data-asset-group='stanford-bunny']").count()).toBe(1);
+    expect(await page.locator("#assets > li[data-asset-group='gallery-car']").count()).toBe(0);
     expect(seen.errors).toEqual([]);
     expect(seen.outside).toEqual([]);
   });
@@ -143,6 +149,7 @@ test.describe("examples site", () => {
       if (home.length) expect(home[0]).toBe(`${new URL(SITE!).origin}/vdb/examples/`);
       const source = await page.$$eval("a", (as) => as.filter((a) => (a.textContent ?? "").trim() === "source").map((a) => (a as HTMLAnchorElement).href));
       expect(source, "each demo links its source on GitHub").toEqual([`${SOURCE_ROOT}${demo.dir}`]);
+      if (process.env["WEBVDB_SMOKE_SHOTS"]) await page.screenshot({ path: `${process.env["WEBVDB_SMOKE_SHOTS"]}/hosted-demo-${demo.n}.png` });
       console.log(`demo ${demo.n}: ok; intentionally missing: ${[...new Set(seen.missing)].join(", ") || "none"}`);
       if (demo.n === "14") {
         expect(state.info?.["model"]).toBe("sphere");
@@ -150,8 +157,83 @@ test.describe("examples site", () => {
         expect(caption).not.toMatch(/waterfall/i);
         expect(caption).toMatch(/9,802/);
       }
+      // #38: the hosted demos draw under the HDR skies, not the procedural fallbacks.
+      const top = state as unknown as { sky?: string; hdr?: boolean; missing?: unknown[]; available?: string[] };
+      if (demo.n === "10") {
+        expect(top.missing, "every scene of demo 10 is hosted").toEqual([]);
+        expect(top.available).toContain("bunny");
+      }
+      if (demo.n === "11") expect(top.sky).toBe("hdr");
+      if (demo.n === "12") {
+        expect(top.sky).toBe("night");
+        expect(top.missing, "only the car is not hosted").toEqual(["car.glb"]);
+      }
+      if (demo.n === "13") expect(state.info?.["env"]).toBe("shore");
+      if (demo.n === "15") expect(top.hdr).toBe(true);
+      if (demo.n === "16") expect(top.sky).toBe("sky-midday-HDR.jpg");
     });
   }
+
+  // #38 (owner decision 2026-11-30): the Stanford bunny derivatives and the six HDR skies are hosted; the car is not.
+  test("the accepted skies and bunny files are served, the pending car is not", async ({ page }) => {
+    const hosted = [
+      "gallery/sky-midday-HDR.jpg",
+      "gallery/sky-cloudy-HDR.jpg",
+      "gallery/sky-dusk-HDR.jpg",
+      "gallery/sky-night-HDR.jpg",
+      "gallery/shore-HDR.jpg",
+      "gallery/townsquare-HDR.jpg",
+      "k3/sky-midday-HDR.jpg",
+      "k3/bunny_cloud.wvdb",
+      "vdb-samples/bunny.vdb",
+    ];
+    for (const f of hosted) expect((await page.request.get(`${SITE}/fixtures/${f}`)).status(), f).toBe(200);
+    for (const f of ["gallery/car.glb", "vdb-samples/bunny_cloud.vdb", "vdb-samples/waterfall_points.vdb"]) expect((await page.request.get(`${SITE}/fixtures/${f}`)).status(), f).toBe(404);
+  });
+
+  test("demo 10 draws its bunny scene from the built site", async ({ page }) => {
+    const seen = watch(page);
+    await page.goto(`${SITE}/src/demos/10-frame-renderer/index.html?presentation=readback&quality=low&play=0&scene=bunny&sky=hdr`);
+    await page.waitForFunction(
+      () => {
+        const s = (window as unknown as { __DEMO10__?: { error?: unknown; ready?: boolean } }).__DEMO10__;
+        return !!s && ((s.error !== undefined && s.error !== null && s.error !== "") || s.ready === true);
+      },
+      undefined,
+      { timeout: Number(process.env["WEBVDB_SMOKE_TIMEOUT_MS"] ?? 900_000) },
+    );
+    const state = await page.evaluate(() => (window as unknown as { __DEMO10__: { error?: unknown; scene?: string } }).__DEMO10__);
+    const detail = JSON.stringify({ error: state.error, scene: state.scene, errors: seen.errors, outside: seen.outside }, null, 2);
+    expect(state.error ?? null, detail).toBeFalsy();
+    expect(state.scene, detail).toBe("bunny");
+    expect(seen.errors, detail).toEqual([]);
+    expect(seen.missing, detail).toEqual([]);
+    expect(seen.outside, detail).toEqual([]);
+    if (process.env["WEBVDB_SMOKE_SHOTS"]) await page.screenshot({ path: `${process.env["WEBVDB_SMOKE_SHOTS"]}/hosted-demo-10-bunny.png` });
+  });
+
+  test("demo 13 shows the bunny level set under the shore sky from the built site", async ({ page }) => {
+    const seen = watch(page);
+    await page.goto(`${SITE}/src/demos/13-level-sets/index.html?presentation=readback&still=1&load=icosahedron,bunny&model=bunny`);
+    await page.waitForFunction(
+      () => {
+        const s = (window as unknown as { __DEMO13__?: { error?: unknown; ready?: boolean } }).__DEMO13__;
+        return !!s && ((s.error !== undefined && s.error !== null && s.error !== "") || s.ready === true);
+      },
+      undefined,
+      { timeout: Number(process.env["WEBVDB_SMOKE_TIMEOUT_MS"] ?? 900_000) },
+    );
+    const state = await page.evaluate(() => (window as unknown as { __DEMO13__: { error?: unknown; info: Record<string, unknown> } }).__DEMO13__);
+    const detail = JSON.stringify({ error: state.error, info: state.info, errors: seen.errors, outside: seen.outside }, null, 2);
+    expect(state.error ?? null, detail).toBeFalsy();
+    expect(state.info["loaded"], detail).toContain("bunny");
+    expect(state.info["model"], detail).toBe("bunny");
+    expect(state.info["env"], detail).toBe("shore");
+    expect(seen.errors, detail).toEqual([]);
+    expect(seen.missing, detail).toEqual([]);
+    expect(seen.outside, detail).toEqual([]);
+    if (process.env["WEBVDB_SMOKE_SHOTS"]) await page.screenshot({ path: `${process.env["WEBVDB_SMOKE_SHOTS"]}/hosted-demo-13-bunny.png` });
+  });
 
   // The hosted set ships the baked EmberGen Fire_01 frames: the sequence demo plays them unless asked otherwise.
   test("demo 05 plays the hosted EmberGen sequence by default", async ({ page }) => {

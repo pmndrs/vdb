@@ -46,6 +46,24 @@ Those restrictions are not equivalent to CC BY-SA 4.0. Bunny derivatives are
 therefore excluded from the automated fixture fetch, repository, parity corpus,
 and all npm package tarballs.
 
+Hosted examples (owner decision, 2026-11-30, issue #38): the examples site
+serves `bunny.vdb` (demo 13) and `k3/bunny_cloud.wvdb` (demo 10, mjurczyk's
+dense bake of `bunny_cloud.vdb`) under Stanford's terms, free of charge, with
+this credit on its attribution page: **Stanford Bunny, courtesy of the Stanford
+University Computer Graphics Laboratory (The Stanford 3D Scanning
+Repository)**. The exclusions above are unchanged.
+
+## HDR sky images of the gallery demos
+
+`sky-{midday,cloudy,dusk,night}-HDR.jpg`, `shore-HDR.jpg` and
+`townsquare-HDR.jpg` (UltraHDR JPEG, 4096 × 2048) are copied from the examples
+site of <https://github.com/mjurczyk/openvdb> (commit 75e7345,
+`src/docs/examples/public/assets/`). That repository is MIT for its code and
+records no author, source or licence for these images, and the files carry no
+metadata: their original source and terms are unknown. The owner accepted
+hosting them on the examples site on 2026-11-30 (issue #38); they are never
+committed or packaged. `docs/dev/assets-licensing.md` holds the per-file rows.
+
 One exception (K4.10, lead-approved 2026-11-28, owner to confirm): the
 test sidecar `packages/vdb/test/tools/fixtures/native-probes/bunny_cloud.density.json`
 holds native reference measurements of `bunny_cloud.vdb` (about 200 probe

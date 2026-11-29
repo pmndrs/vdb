@@ -129,7 +129,7 @@ test.describe("demo 13 — level-set gallery", () => {
   test("gallery assets on: the HDR sky loads and the piece draws", async ({ page }) => {
     const errors = collectErrors(page);
     const hdr = await page.request.head("/fixtures/gallery/shore-HDR.jpg");
-    test.skip(!hdr.ok(), "fixtures/gallery/ (local only, licences pending) has no shore-HDR.jpg");
+    test.skip(!hdr.ok(), "fixtures/gallery/ (git-ignored) has no shore-HDR.jpg");
     const state = await open(page, "env=shore");
     const detail = () => JSON.stringify({ state, errors }, null, 2);
     test.skip(state.error?.includes("No level-set fixtures") === true, "fixtures/vdb-samples/icosahedron.vdb missing");

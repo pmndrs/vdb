@@ -113,7 +113,7 @@ async function run(): Promise<void> {
   const notes: string[] = [];
   if (missing.length) notes.push(`Not shown (fixture missing): ${missing.map((d) => d.label).join(", ")}.`);
   if (envAvailable.length === 1)
-    notes.push(GALLERY_ASSETS ? "HDR skies not found (fixtures/gallery/, local only): procedural studio lighting." : "Gallery assets off (?gallery=0): procedural studio lighting.");
+    notes.push(GALLERY_ASSETS ? "HDR skies not found (fixtures/gallery/shore-HDR.jpg, townsquare-HDR.jpg): procedural studio lighting." : "Gallery assets off (?gallery=0): procedural studio lighting.");
   ui.note(notes.join("\n"));
 
   // --- viewer --------------------------------------------------------------------------------------------------

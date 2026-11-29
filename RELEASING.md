@@ -62,17 +62,22 @@ with `fixtureUrl("wdas/x.nvdb")` (`examples/src/demos/assets.ts`): Vite `BASE_UR
       which copies the manifest's file set into the build and fails if any file is ≥ 95 MB or the examples dir passes
       900 MB (the Pages limits are 100 MB and 1 GB). `pnpm examples:build` builds and copies; the 0.1 set is
       327 files, 296.5 MB (298.7 MB site). **[agent]**
-- [x] Asset set: everything the demos load **except** `waterfall_points.vdb` (149 MB, it never ships), the Stanford
-      bunny derivatives and the pending gallery assets. Demo 14 hosted opens on `sphere_points` and describes the model
+- [x] Asset set: everything the demos load **except** `waterfall_points.vdb` (149 MB, it never ships) and the
+      pending `car.glb`. Since 2026-11-30 (#38) it includes the Stanford bunny files two demos load (`bunny.vdb`,
+      `k3/bunny_cloud.wvdb`) and the six HDR skies, accepted by the owner: 336 files, 319.1 MB (322.0 MB site).
+      Demo 14 hosted opens on `sphere_points` and describes the model
       on screen; it offers the waterfall only when present (local dev). Unused files (zips, `downloads/`, raw
       EmberGen packs, frames no demo plays) stay out. **[agent]**
 - [x] Attribution page `examples/attribution.html`, generated from the manifest at build time (source, author,
       licence link, "modified" note per asset; WDAS CC BY-SA 3.0, openvdb.org samples CC BY-SA 4.0, EmberGen CC0),
       linked from the examples home and each showcase caption. **[agent]**
-- [ ] Gallery assets (HDR skies, the car GLB, `boat_points.wvdb`): every row in `docs/dev/assets-licensing.md` set to `ok`,
-      or the asset swapped. The manifest ships a gallery group only when its rows are `ok` (the JangaFX CloudPack
-      already is); until then the hosted gallery uses its procedural skies and props. Also decide the Stanford bunny
-      (Stanford's terms are not CC BY-SA; excluded for now, demos 10 and 13 skip it). **[owner]**
+- [x] Gallery assets and the Stanford bunny: decided 2026-11-30 (#38). The owner accepted the bunny derivatives
+      (Stanford's terms, not CC BY-SA) and the six HDR skies the demos load (source and licence unknown) for the
+      examples site: their rows in `docs/dev/assets-licensing.md` are `accepted`, and the attribution page says what
+      is known (Stanford's credit line and terms; "unknown" for the skies). The manifest ships a group only when its
+      rows are `ok` or `accepted`. **[owner]**
+- [ ] Still open: `car.glb` is `pending` (the hosted demo 12 keeps its barrels), and the rows no demo loads
+      (`desert`, `grassland`, `uv-1`, the other GLBs, `boat_points.wvdb`) are proposed as `drop`. **[owner]**
 - [x] Vite `base` for the Pages sub-path (`/vdb/examples/`, `VDB_EXAMPLES_BASE` overrides); every demo loads from the
       built site. `pnpm examples:build && pnpm examples:smoke` serves the build under `/vdb/examples/` and runs
       `e2e/examples-site.spec.ts` (home and attribution links, all 16 demos reach their ready state without errors and
@@ -81,16 +86,20 @@ with `fixtureUrl("wdas/x.nvdb")` (`examples/src/demos/assets.ts`): Vite `BASE_UR
       imported first by every demo (`e2e/no-webgpu.spec.ts`). **[agent]**
 - [x] Publish the asset tarball (the CI cannot fetch WDAS and friends), then run the workflow by hand. **[owner]**
       Done 2026-11-26: `examples-assets-v1` (sha256 `c3e6c63f…5bf5`, 327 files, 296.5 MB; the pending gallery groups skipped).
+      **To do (#38):** the manifest now pins `examples-assets-v2` (sha256 `2f548b41…63d0`, 336 files, 319.1 MB: v1 plus
+      the bunny files and the six skies). Upload it before (or right after) the commit that pins it reaches `main`:
+      until the release exists `pages.yml` fails at the download and the live site stays on its last deploy.
       ```sh
       node scripts/examples-assets.mjs --pack        # needs the local fixtures; writes artifacts/examples-assets/
       # put the printed sha256 into examples/assets.manifest.json (release.sha256) and commit it
-      gh release create examples-assets-v1 artifacts/examples-assets/examples-assets.tar \
-        --repo pmndrs/vdb --title "Examples assets v1" \
+      gh release create examples-assets-v2 artifacts/examples-assets/examples-assets.tar \
+        --repo pmndrs/vdb --title "Examples assets v2" \
         --notes "Volumes for the hosted examples (scripts/examples-assets.mjs --pack). Licences: examples/attribution.html."
       ```
       `pages.yml` downloads `examples-assets.tar` from that release, checks its sha256 against the manifest and fails
       (no deploy) when the release, the asset or the checksum is missing. A new set means a new tag
-      (`examples-assets-v2`) and the tag and sha256 in the manifest.
+      (`examples-assets-v3`, …) and the tag and sha256 in the manifest; keep the old release until the new deploy is
+      live. The tarball is deterministic: `--pack` on the same files gives the same sha256.
 - [ ] Bandwidth: Pages has a soft 100 GB/month limit and the WDAS demos pull 30–90 MB per visit. Fine for launch;
       if traffic grows, move the volumes to object storage behind the same asset base URL
       (`VITE_VDB_ASSET_BASE` at build time). **[owner]** decides when.
