@@ -49,6 +49,9 @@
 // K6.Q1d: 'dipole' is the 'volume' default (D38 (1)): the scene groups' explicit row is now the isotropic one
 // (`aoPhase=isotropic`); 'frame' rows with the per-voxel dipole (`aoPhase=dipole` sets `ambientPhaseFrame`): ms off, octaves,
 // neural (unweighted diffusion-class totals: should not move) and the size-adaptive grid (`shadowResMax=200`).
+// K7.4a-2: every spectral scene group adds each channel as a grey medium (`greyChannel=c`: read entry c of its rgb bias),
+// the K7.4c exit 'hg' and its chromatic part 'hg-chroma'; groups `bunny-spectral-only-ext|-only-albedo|-only-g` (one medium
+// property spectral at a time), `bunny-spectral-white-smoke`, `bunny-spectral-haze` (his other presets with a per-channel g).
 // K6.R2: the reference gathers an environment map by NEE with MIS (`envSampling`, default 'mis'; `--refQuery=envSampling=phase`
 // renders the K6.R1 estimator). FLIP (LDR-FLIP, NVIDIA's reference ported in scripts/k6/flip.mjs and validated against
 // their published test) of the whole frame and of the volume rectangle, at the pixels per degree of his 1280-wide frame
@@ -160,6 +163,18 @@ const sceneRows = (scene) => [
   k6("frame core ms octaves, phase dipole", `scene=${scene}&lighting=frame&ms=octaves&aoPhase=dipole`, { lighting: "frame" }),
   k6("frame core ms neural, phase dipole", `scene=${scene}&lighting=frame&ms=neural&aoPhase=dipole`, { lighting: "frame" }),
   ...coreMsRows((label, query, extra) => k6(`frame ${label}`, query, extra), `scene=${scene}&lighting=frame`),
+];
+// K7.4a-2: the extra rows of a spectral scene group: each channel as a grey medium ('neural' and ms off; compare entry c of
+// the rgb bias with the spectral row's), the spectral 'neural' row with the K7.4c exit 'hg' and with its chromatic part
+// ('hg-chroma'), and 'volume' ms on with 'hg-chroma' (vs the group's 'volume core ms on')
+const SPECTRAL_CHANNELS = ["r", "g", "b"];
+const spectralRows = (scene) => [
+  ...SPECTRAL_CHANNELS.map((name, c) => k6(`frame core ms neural, grey channel ${name}`, `scene=${scene}&lighting=frame&ms=neural&greyChannel=${c}`, { lighting: "frame" })),
+  ...SPECTRAL_CHANNELS.map((name, c) => k6(`frame core ms off, grey channel ${name}`, `scene=${scene}&lighting=frame&ms=0&greyChannel=${c}`, { lighting: "frame", vsSingle: true })),
+  k6("frame core ms neural, exit hg", `scene=${scene}&lighting=frame&ms=neural&msExit=hg`, { lighting: "frame" }),
+  // K7.4a-2: only the chromatic part of the 'hg' exit (green as his)
+  k6("frame core ms neural, exit hg-chroma", `scene=${scene}&lighting=frame&ms=neural&msExit=hg-chroma`, { lighting: "frame" }),
+  k6("volume core ms on, exit hg-chroma", `scene=${scene}&lighting=volume&ms=1&msExit=hg-chroma`, { lighting: "volume" }),
 ];
 // K7.4c: the exits of the k74 groups' extra rows (`--exits=dipole,hg`; `--exits=` none)
 const EXITS = String(arg("exits", "dipole,hg")).split(",").filter(Boolean);
@@ -372,7 +387,13 @@ const GROUP_DEFS = {
       // K6.Q1b: a spectral medium (his 'dark-smoke' preset on the bunny); the reference renders each channel
       ["bunny-spectral", "spectral 'dark-smoke' bunny (extinction 20), sun", "bunny"],
       ["bunny-spectral-hemi", "spectral 'dark-smoke' bunny, sun + hemisphere light (per-channel shadowed ambient)", "bunny"],
-    ].map(([scene, title, asset, falloff]) => [scene, { kind: "scene", title, scene, asset, falloff: !!falloff, spectral: scene.includes("spectral"), rows: sceneRows(scene) }]),
+      // K7.4a-2: one medium property spectral at a time (the others at the green channel's), sun
+      ["bunny-spectral-only-ext", "'dark-smoke' bunny, only the extinction spectral, sun", "bunny"],
+      ["bunny-spectral-only-albedo", "'dark-smoke' bunny, only the albedo spectral, sun", "bunny"],
+      ["bunny-spectral-only-g", "'dark-smoke' bunny, only the phase g spectral, sun", "bunny"],
+      ["bunny-spectral-white-smoke", "spectral 'white-smoke' bunny (extinction 20), sun", "bunny"],
+      ["bunny-spectral-haze", "spectral 'haze' bunny (extinction 20), sun", "bunny"],
+    ].map(([scene, title, asset, falloff]) => [scene, { kind: "scene", title, scene, asset, falloff: !!falloff, spectral: scene.includes("spectral"), rows: [...sceneRows(scene), ...(scene.includes("spectral") ? spectralRows(scene) : [])] }]),
   ),
   // K6.Q1b (V128 evidence): distant light alone, single scattering only. In the isotropic groups the reference is the
   // solid-angle mean of transmittance the shadowed ambient estimates; the scene-phase group adds the phase weighting.

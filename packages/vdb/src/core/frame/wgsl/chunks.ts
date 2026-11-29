@@ -330,7 +330,8 @@ fn vdbFrameMsExitLobe(phase: vec4f, spectrum: vec3f, g: f32) -> vec3f {
   return mix(clamp(scale * g, vec3f(-0.99), vec3f(0.99)), vec3f(${MIE_ASYMMETRY}), vec3f(min(phase.w, 1.0)));
 }
 // the factor on the scattered light of each channel over the isotropic exit: mode 1 'dipole' mix_i max(1 + 3 g_i m cos, 0),
-// mode 2 'hg' mix_i HG(g_i m, cos) (m the mean cosine above, cos the direct term's)
+// mode 2 'hg' mix_i HG(g_i m, cos) (m the mean cosine above, cos the direct term's); K7.4a-2 mode 3 'hg-chroma': the 'hg'
+// factor over its green channel's (the chromatic part only: green, and every channel of a grey medium, exit as his)
 fn vdbFrameMsExit(mode: f32, phase: vec4f, spectrum: vec3f, cosTheta: f32, direct: vec3f, scattered: vec3f, albedo: vec3f) -> vec3f {
   let g0 = vdbFrameMsExitLobe(phase, spectrum, phase.x);
   let g1 = vdbFrameMsExitLobe(phase, spectrum, phase.y);
@@ -344,7 +345,11 @@ fn vdbFrameMsExit(mode: f32, phase: vec4f, spectrum: vec3f, cosTheta: f32, direc
     let k = m * (3.0 * cosTheta);
     return mix(max(vec3f(1.0) + g0 * k, vec3f(0.0)), max(vec3f(1.0) + g1 * k, vec3f(0.0)), vec3f(phase.z));
   }
-  return mix(vdbFrameHenyeyGreensteinColor(cosTheta, g0 * m), vdbFrameHenyeyGreensteinColor(cosTheta, g1 * m), vec3f(phase.z));
+  let hg = mix(vdbFrameHenyeyGreensteinColor(cosTheta, g0 * m), vdbFrameHenyeyGreensteinColor(cosTheta, g1 * m), vec3f(phase.z));
+  if (mode > 2.5) {
+    return hg / max(hg.y, 1e-6);
+  }
+  return hg;
 }
 `,
     },

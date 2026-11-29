@@ -1503,9 +1503,10 @@ fn vdbFrameDensitySums(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> VdbFrameSums 
       if (octaves.x > 0.0) {
         slot[i] = vdbFrameShadowedLight(vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, octaves, cosTheta, vec2f(direct[i], slot[i])).y * visibility;
       } else {
-        // K7.4c (internal msExit; 0: his isotropic exit): the scattered part (total - direct) x its exit factor (green)
+        // K7.4c (internal msExit; 0: his isotropic exit): the scattered part (total - direct) x its exit factor (green;
+        // K7.4a-2 'hg-chroma' (3): 1, his)
         var total = slot[i] - direct[i] * (1.0 - visibility);
-        if (vdbFrame.spectral.z > 0.5) {
+        if (vdbFrame.spectral.z > 0.5 && vdbFrame.spectral.z < 2.5) {
           let exitAlbedo = clamp(dot(albedo, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
           let exit = vdbFrameMsExit(vdbFrame.spectral.z, vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, cosTheta, vec3f(direct[i]), vec3f(slot[i] - direct[i]), vec3f(exitAlbedo));
           total = direct[i] * visibility + (slot[i] - direct[i]) * exit.y;

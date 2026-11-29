@@ -236,8 +236,10 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * direct transmittance, S the scattered total, α the albedo, ḡ the phase's mean cosine: small-angle transport with
    * Poisson scattering orders), weights the scattered part by mix_i max(1 + 3 g_i μ cos θ, 0) (`'dipole'`, the K6.Q1c form)
    * or mix_i HG(g_i μ, cos θ) (`'hg'`, the HG convolution). An A/B setting (K7-4bc handoff, `tools/frame/ms-exit.ts`).
+   * K7.4a-2 `'hg-chroma'`: the `'hg'` factor of each channel over the green channel's, so only the chromatic part of the
+   * exit acts (media whose g differs per channel: `phaseGExponent`); green and grey media exit as `'isotropic'`.
    */
-  msExit: "isotropic" | "dipole" | "hg";
+  msExit: "isotropic" | "dipole" | "hg" | "hg-chroma";
 }
 
 /** His v0.26 defaults (`FrameRenderer.js` L191–246, as `VDBFrameRenderer.settings`), plus `occlusion: true` and the K6.Q1 ambient occlusion (on since D35). */

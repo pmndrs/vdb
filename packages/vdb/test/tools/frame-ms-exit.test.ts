@@ -4,6 +4,7 @@ import {
   vdbFrameMsExitCode,
   vdbFrameMsExitFactor,
   vdbFrameMsExitFactorGrey,
+  vdbFrameMsExitGrey,
   vdbFrameMsExitMean,
   vdbFrameShadowAbsorption,
   vdbFrameShadowDepth,
@@ -115,7 +116,7 @@ describe("K7.4c vdbFrameMsExitFactor", () => {
   const grey: V3 = [1, 1, 0];
   it("code 0 (his isotropic exit) is 1; the codes", () => {
     expect(vdbFrameMsExitFactor(0, hg, grey, -1, [0.3, 0.3, 0.3], [0.5, 0.5, 0.5], [1, 1, 1])).toEqual([1, 1, 1]);
-    expect([vdbFrameMsExitCode("isotropic"), vdbFrameMsExitCode("dipole"), vdbFrameMsExitCode("hg"), vdbFrameMsExitCode(undefined)]).toEqual([0, 1, 2, 0]);
+    expect([vdbFrameMsExitCode("isotropic"), vdbFrameMsExitCode("dipole"), vdbFrameMsExitCode("hg"), vdbFrameMsExitCode("hg-chroma"), vdbFrameMsExitCode(undefined)]).toEqual([0, 1, 2, 3, 0]);
   });
   it("'hg' is the HG convolution: lobe g_i × μ at cos θ, and averages to 1 over the sphere (moves no energy)", () => {
     const direct = 0.6;
@@ -168,5 +169,36 @@ describe("K7.4c vdbFrameMsExitFactor", () => {
     const lum = 0.2126 * 0.9 + 0.7152 * 0.5 + 0.0722 * 0.2;
     const g = vdbFrameMsExitFactorGrey(2, hg, grey, -0.6, 0.5, 0.3, albedo);
     expect(g).toBeCloseTo(vdbFrameMsExitFactor(2, hg, grey, -0.6, [0.5, 0.5, 0.5], [0.3, 0.3, 0.3], [lum, lum, lum])[1], 14);
+  });
+});
+
+describe("K7.4a-2 'hg-chroma': the chromatic part of the 'hg' exit", () => {
+  // his 'dark-smoke' preset: HG g 0.577 at 550 nm, phaseGExponent 0.513 (red g 0.530, blue 0.639)
+  const smoke: V4 = [0.577, 0, 0, 0];
+  const spectrum: V3 = [Math.pow(650 / 550, -0.513), Math.pow(450 / 550, -0.513), 1];
+  const direct: V3 = [0.4, 0.3, 0.2];
+  const scattered: V3 = [0.35, 0.4, 0.45];
+  const albedo: V3 = [0.84, 0.86, 0.88];
+  it("is the 'hg' factor of each channel over the green channel's (green exactly 1)", () => {
+    for (const cos of [-0.9, -0.2, 0.5]) {
+      const hgF = vdbFrameMsExitFactor(2, smoke, spectrum, cos, direct, scattered, albedo);
+      const chroma = vdbFrameMsExitFactor(3, smoke, spectrum, cos, direct, scattered, albedo);
+      expect(chroma[1]).toBe(1);
+      expect(chroma[0]).toBeCloseTo(hgF[0] / hgF[1], 14);
+      expect(chroma[2]).toBeCloseTo(hgF[2] / hgF[1], 14);
+    }
+    // a back-lobe view (the report scenes' sun): the most forward channel (blue) sees the least, red the most
+    const back = vdbFrameMsExitFactor(3, smoke, spectrum, -0.8, [0.3, 0.3, 0.3], [0.4, 0.4, 0.4], [0.86, 0.86, 0.86]);
+    expect(back[0]).toBeGreaterThan(1);
+    expect(back[2]).toBeLessThan(1);
+  });
+  it("is exactly 1 for a grey medium (equal channels, no phase spectrum), so it moves no grey frame", () => {
+    for (const phase of [smoke, [0.8, -0.3, 0.2, 0] as V4]) {
+      for (const cos of [-1, -0.4, 0.3, 1]) {
+        expect(vdbFrameMsExitFactor(3, phase, [1, 1, 0], cos, [0.3, 0.3, 0.3], [0.5, 0.5, 0.5], [0.9, 0.9, 0.9])).toEqual([1, 1, 1]);
+      }
+    }
+    // the grey 'frame' slots skip codes 0 and 3 (green factor 1: his code path), and apply 1 and 2
+    expect([0, 1, 2, 3].map(vdbFrameMsExitGrey)).toEqual([false, true, true, false]);
   });
 });

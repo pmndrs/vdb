@@ -13,7 +13,9 @@
  * K6.Nb: `?mlpReach=grid|world` (the MLP feature reaches, internal; default 'world'), `?mlpUrl=/fixtures/<x>.tza` (another
  * network for 'neural': research weights such as scripts/k6/neural/scene-finetune.mjs's, never shipped; `&mlpExtra=g|phase`: an
  * `extra: 'g'` network, the anisotropy input).
- * K7.4c: `?msExit=isotropic|dipole|hg` (the exit of the scene lights' scattered part, internal).
+ * K7.4c: `?msExit=isotropic|dipole|hg|hg-chroma` (K7.4a-2; the exit of the scene lights' scattered part, internal).
+ * K7.4a-2: `?greyChannel=0|1|2` renders channel c of a spectral scene as a grey medium (`k6GreyChannelScene`: that channel's
+ * extinction, albedo and g, spectral off); the report compares it with channel c of the spectral reference.
  * K6.Nb2 `?dumpFeatures=1` (K6.Nb-c research): after the frames, the last shadow grid cascade (extinction, absorption) and
  * the 'neural' feature mips as the kernel reads them, read back (`result.features`: base64 f32 pairs, the cascade's box and
  * voxel, the network's reach) for scripts/k6/neural/scene-finetune.mjs `refeature`.
@@ -28,7 +30,7 @@ import * as THREE from "three";
 import { WebGPURenderer } from "three/webgpu";
 import { VDBFrameRenderer, VDBFrameVolume, VDBGridNode, vdbDenseTextures, vdbSparseSource, type VDBFrameMultipleScatteringMode, type VDBSparseLod, type VDBThreeVolumeSource } from "@pmndrs/vdb/three";
 import { VDBGridPool } from "@pmndrs/vdb";
-import { K6_SCENES, k6LoadAsset, k6SceneFrame, k6SparseBox, type K6Lighting } from "./k6-scenes.js";
+import { K6_SCENES, k6GreyChannelScene, k6LoadAsset, k6SceneFrame, k6SparseBox, type K6Lighting } from "./k6-scenes.js";
 import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
 import { vdbFrameMlpFromTza, vdbHalfToFloat } from "../../../packages/vdb/src/tools/internal.js";
 import { vdbFrameRendererGrid, vdbFrameRendererScattering } from "../../../packages/vdb/src/core/internal.js";
@@ -141,8 +143,12 @@ function encodeImage(linear: Float32Array): string {
 
 async function main(): Promise<void> {
   root.textContent = "";
-  const def = K6_SCENES[NAME];
-  if (!def) throw new Error(`unknown ?scene=${NAME}; known: ${Object.keys(K6_SCENES).join(", ")}`);
+  const named = K6_SCENES[NAME];
+  if (!named) throw new Error(`unknown ?scene=${NAME}; known: ${Object.keys(K6_SCENES).join(", ")}`);
+  // K7.4a-2 `?greyChannel=c`: channel c of a spectral scene as a grey medium
+  const greyChannel = params.has("greyChannel") ? Number(params.get("greyChannel")) : -1;
+  if (greyChannel >= 0 && (!named.spectral || !(greyChannel <= 2))) throw new Error(`?greyChannel=${greyChannel} needs a spectral scene and 0, 1 or 2`);
+  const def = greyChannel >= 0 ? k6GreyChannelScene(named, greyChannel) : named;
   result.scene = NAME;
   const warn = console.warn.bind(console);
   console.warn = (...a: unknown[]) => {
@@ -189,8 +195,8 @@ async function main(): Promise<void> {
     const phase = params.get("aoPhase");
     Object.assign(cs, { ambientPhase: phase === "dipole" ? "dipole" : phase === "dipole-ms" ? "dipole-ms" : "isotropic", ambientPhaseFrame: phase === "dipole" ? "dipole" : "isotropic" });
   }
-  // K7.4c `?msExit=isotropic|dipole|hg`: the exit of the scene lights' scattered part (internal A/B; default 'isotropic')
-  if (params.has("msExit")) Object.assign(cs, { msExit: params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : "isotropic" });
+  // K7.4c `?msExit=isotropic|dipole|hg` (K7.4a-2: `|hg-chroma`): the exit of the scene lights' scattered part (internal A/B; default 'isotropic')
+  if (params.has("msExit")) Object.assign(cs, { msExit: params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : params.get("msExit") === "hg-chroma" ? "hg-chroma" : "isotropic" });
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

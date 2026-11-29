@@ -274,6 +274,10 @@ const K63_PROBES: { name: string; query: string; keys: K63Key[]; mutations: Reco
   { name: "gather, exit 'dipole' (K7.4c)", query: "?probe=gather&msExit=dipole", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
   { name: "gather, exit 'hg' (K7.4c)", query: "?probe=gather&msExit=hg", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
   { name: "gather spectral, exit 'hg' (K7.4c)", query: "?probe=gather&spectral=1&msExit=hg", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit": "stats" } },
+  // K7.4a-2: 'hg-chroma' (the 'hg' factor over the green channel's; the probes' phase exponent 0.5 gives each channel its g):
+  // `ms-exit` gives the twins his isotropic exit, `wgsl-ms-exit-chroma` the kernel the whole 'hg' factor
+  { name: "frame spectral, exit 'hg-chroma', 'neural' per channel, henyey-greenstein (K7.4a-2)", query: "?probe=frame&spectral=1&ms=neural&msExit=hg-chroma&phase=henyey-greenstein", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit-chroma": "stats" } },
+  { name: "gather spectral, exit 'hg-chroma' (K7.4a-2)", query: "?probe=gather&spectral=1&msExit=hg-chroma", keys: ["stats"], mutations: { "ms-exit": "stats", "wgsl-ms-exit-chroma": "stats" } },
 ];
 
 // K7.4b: his 1D diffusion total (frameShadowDepth) adds no scattered light where sqrt(3 a (a + alpha m)) >= 1 (a = 1 - alpha,

@@ -44,7 +44,7 @@ import {
   type Vec3,
   type Vec4,
 } from "./index.js";
-import { vdbFrameMsExitFactorGrey } from "./ms-exit.js";
+import { vdbFrameMsExitFactorGrey, vdbFrameMsExitGrey } from "./ms-exit.js";
 
 /** A writable 3-vector (three's `Vector3` fits). */
 export interface VDBVec3Like {
@@ -824,9 +824,10 @@ function densityFroxelTail(
   ];
   const octaves = p.octaves ?? vdbFrameOctavesOff;
   const phaseSpectrum = p.phaseSpectrum ?? [1, 1, 0];
-  // K7.4c: the slot's total with the scattered part (total − direct) × its exit factor (green); code 0: his
+  // K7.4c: the slot's total with the scattered part (total − direct) × its exit factor (green); code 0 (and K7.4a-2's 3,
+  // whose green factor is 1): his
   const msExitTotal = (direct: number, total: number, v: number, ray: Vec3, lightDir: Vec3) =>
-    (p.msExit ?? 0) > 0.5
+    vdbFrameMsExitGrey(p.msExit ?? 0)
       ? direct * v + (total - direct) * vdbFrameMsExitFactorGrey(p.msExit!, p.phase, phaseSpectrum, ray[0] * lightDir[0] + ray[1] * lightDir[1] + ray[2] * lightDir[2], direct, total - direct, albedo)
       : total - direct * (1 - v);
   slotRef.forEach(([s, c], index) => {
