@@ -981,7 +981,7 @@ ${write}
   }
 ${write}`;
 
-  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "shadow", "octaves", "spectral", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
+  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "msExit", "shadow", "octaves", "spectral", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
 @group(1) @binding(${b.volumes}) var<uniform> vdbFrameVolumes: VdbFrameVolumes;
 @group(1) @binding(${b.group}) var<uniform> vdbFrameGroup: VdbFrameGroup;
 @group(1) @binding(${b.scatter}) var vdbFrameScatter: texture_storage_3d<rgba16float, write>;
@@ -1231,7 +1231,12 @@ fn vdbFrameSpectralLightFroxel(sums: VdbFrameSums, f: VdbFrameFroxel) -> VdbFram
     var light: vec3f;
     if (hasSlot && octaves.x <= 0.0) {
       let entry = slots[min(i, 5u)];
-      light = vdbFrameSpectralShadowedLight(vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, octaves, cosTheta, VdbFrameSpectralShadow(entry.y * visibility, entry.x - entry.y * (1.0 - visibility)), albedo);
+      // K7.4c (internal msExit; 0: his isotropic exit): the scattered part (total - direct) x its exit factor
+      var total = entry.x - entry.y * (1.0 - visibility);
+      if (vdbFrame.spectral.z > 0.5) {
+        total = entry.y * visibility + (entry.x - entry.y) * vdbFrameMsExit(vdbFrame.spectral.z, vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, cosTheta, entry.y, entry.x - entry.y, clamp(albedo, vec3f(0.0), vec3f(1.0)));
+      }
+      light = vdbFrameSpectralShadowedLight(vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, octaves, cosTheta, VdbFrameSpectralShadow(entry.y * visibility, total), albedo);
     } else {
       var shadow = VdbFrameSpectralShadow(vec3f(1.0), vec3f(1.0));
       if (hasSlot) {
@@ -1321,7 +1326,7 @@ export function vdbFrameLightingGatherWgsl(o: { multi: boolean; channels: VDBVol
   }
   textureStore(vdbFrameScatter, cell, out);`;
 
-  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "shadow", "octaves", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
+  return `${frameChunksWgsl(["constants", "mat3", "froxel", "noise", "fade", "box", "lod", "phase", "ambientPhase", "msExit", "shadow", "octaves", "sh", "envSh", "grid", ...(o.stochastic ? (["rand"] as const) : [])])}
 @group(1) @binding(${b.volumes}) var<uniform> vdbFrameVolumes: VdbFrameVolumes;
 @group(1) @binding(${b.group}) var<uniform> vdbFrameGroup: VdbFrameGroup;
 @group(1) @binding(${b.scatter}) var vdbFrameScatter: texture_storage_3d<rgba16float, write>;
@@ -1495,7 +1500,14 @@ fn vdbFrameDensitySums(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> VdbFrameSums 
       if (octaves.x > 0.0) {
         slot[i] = vdbFrameShadowedLight(vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, octaves, cosTheta, vec2f(direct[i], slot[i])).y * visibility;
       } else {
-        slot[i] = vdbFrameShadowedLight(vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, octaves, cosTheta, vec2f(direct[i] * visibility, slot[i] - direct[i] * (1.0 - visibility))).y;
+        // K7.4c (internal msExit; 0: his isotropic exit): the scattered part (total - direct) x its exit factor (green)
+        var total = slot[i] - direct[i] * (1.0 - visibility);
+        if (vdbFrame.spectral.z > 0.5) {
+          let exitAlbedo = clamp(dot(albedo, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          let exit = vdbFrameMsExit(vdbFrame.spectral.z, vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, cosTheta, vec3f(direct[i]), vec3f(slot[i] - direct[i]), vec3f(exitAlbedo));
+          total = direct[i] * visibility + (slot[i] - direct[i]) * exit.y;
+        }
+        slot[i] = vdbFrameShadowedLight(vdbFrame.framePhase, vdbFrame.framePhaseSpectrum.xyz, octaves, cosTheta, vec2f(direct[i] * visibility, total)).y;
       }
     } else {
       slot[i] = vdbFrameShadowTotal(slot[i], octaves);

@@ -13,6 +13,7 @@
  * K6.Nb: `?mlpReach=grid|world` (the MLP feature reaches, internal; default 'world'), `?mlpUrl=/fixtures/<x>.tza` (another
  * network for 'neural': research weights such as scripts/k6/neural/scene-finetune.mjs's, never shipped; `&mlpExtra=g`: an
  * `extra: 'g'` network, the anisotropy input).
+ * K7.4c: `?msExit=isotropic|dipole|hg` (the exit of the scene lights' scattered part, internal).
  * Jitter and temporal reprojection off (deterministic) unless the K6.Q1b multi-frame mode asks: `?frames=N` draws N frames
  * (default 4: the warm-up) with `?jitter=1` and / or `?temporal=1`; the image is the last frame, or with `?average=K` the
  * linear mean of the last K frames (the ensemble mean of the jittered estimator). No MSAA (no meshes).
@@ -155,6 +156,8 @@ async function main(): Promise<void> {
     const phase = params.get("aoPhase");
     Object.assign(cs, { ambientPhase: phase === "dipole" ? "dipole" : phase === "dipole-ms" ? "dipole-ms" : "isotropic", ambientPhaseFrame: phase === "dipole" ? "dipole" : "isotropic" });
   }
+  // K7.4c `?msExit=isotropic|dipole|hg`: the exit of the scene lights' scattered part (internal A/B; default 'isotropic')
+  if (params.has("msExit")) Object.assign(cs, { msExit: params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : "isotropic" });
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

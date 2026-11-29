@@ -42,6 +42,7 @@ import {
   vdbFrameAmbientDipoleMatrix,
   vdbFrameAmbientPhaseFactor,
   vdbFramePhaseLobes,
+  vdbFrameMsExitFactor,
   type VDBFrameEnvironmentGpuResult,
   type VDBFrameVec2,
   type VDBFrameVec3,
@@ -145,7 +146,11 @@ export type TwinMutation =
   // K7.4a: the spectral kernel's networks all read the green channel's voxel features
   | "wgsl-mlp-channel"
   // K7.4a: the spectral kernel without the network (diffusion totals, the pre-K7.4a spectral 'mlp')
-  | "wgsl-mlp-spectral-off";
+  | "wgsl-mlp-spectral-off"
+  // K7.4c: the twins exit the scattered light isotropically (his) while the kernel runs `?msExit=dipole|hg`; the WGSL
+  // patch halves the kernel's forward lobe g (WGSL_PATCHES)
+  | "ms-exit"
+  | "wgsl-ms-exit";
 
 /** The source as the twin reads it: the `vdbSrc*` functions on the CPU (uvw already offset and wrapped). */
 export interface TwinSampler {
@@ -241,6 +246,8 @@ export interface TwinFrame {
   ambientOcclusion?: { directions: V3[]; steps: number; phase?: 0 | 1 | 2 } | null;
   /** Issue #2 step 2: the stochastic density filter in the slice march, with the frame seed (the frame id). */
   stochastic?: { seed: number } | null;
+  /** K7.4c (internal `msExit`): the exit code of the scene lights' scattered part (0 isotropic, 1 dipole, 2 hg). */
+  msExit?: number;
 }
 
 const sub = (a: readonly number[], b: readonly number[]): V3 => [a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!];
@@ -458,7 +465,14 @@ export function volumeFroxelTwin(frame: TwinFrame, r: TwinVolume, cell: V3, muta
     const s = march(r, local, direction, maxDistance, lod, maxTexels, albedo, shadowNoise, mutate, octaves);
     // K6.3 two-sided: the slab between the light side and the far side (a march away from the light)
     if (frame.twoSided && mutate !== "two-sided") s[1] = vdbFrameTwoSidedDiffusion(s[0], s[2], s[3], march(r, local, scale(direction, -1), 1e6, lod, maxTexels, albedo, shadowNoise, mutate, octaves)[2]);
-    const light = vdbFrameShadowedLightColor(phase, r.phaseSpectrum, octaves, rayDirection, lightDirection, [s[0], s[1]]);
+    let light = vdbFrameShadowedLightColor(phase, r.phaseSpectrum, octaves, rayDirection, lightDirection, [s[0], s[1]]);
+    // K7.4c: the scattered part (total − direct) × its exit factor of each channel (luminance albedo)
+    const exitCode = mutate === "ms-exit" ? 0 : (frame.msExit ?? 0);
+    if (exitCode > 0 && !(octaves[0] > 0)) {
+      const lum = Math.min(1, Math.max(0, albedo[0] * 0.2126 + albedo[1] * 0.7152 + albedo[2] * 0.0722));
+      const e = vdbFrameMsExitFactor(exitCode, phase, r.phaseSpectrum, dot(rayDirection, lightDirection), [s[0], s[0], s[0]], [s[1] - s[0], s[1] - s[0], s[1] - s[0]], [lum, lum, lum]);
+      light = add(light, scale(add(e, [-1, -1, -1]), s[1] - s[0]));
+    }
     irradiance = add(irradiance, scale(mul3([l.color[0], l.color[1], l.color[2]], light), spot));
   }
   const lit = scale(mul3(albedo, irradiance), 1 / Math.PI);
@@ -594,6 +608,13 @@ export function volumeFroxelSpectralTwin(frame: TwinFrame, r: TwinVolume, cell: 
     if (frame.twoSided && mutate !== "two-sided") {
       const back = march(local, scale(direction, -1), 1e6);
       s.y = [0, 1, 2].map((c) => vdbFrameTwoSidedDiffusion(s.x[c]!, s.z[c]!, s.w[c]!, back.z[c]!)) as V3;
+    }
+    // K7.4c: the scattered part (total − direct) × its exit factor of each channel
+    const exitCode = mutate === "ms-exit" ? 0 : (frame.msExit ?? 0);
+    if (exitCode > 0 && !(octaves[0] > 0)) {
+      const scattered = sub(s.y, s.x);
+      const e = vdbFrameMsExitFactor(exitCode, r.phase, r.phaseSpectrum, dot(rayDirection, lightDirection), s.x, scattered, albedo);
+      s.y = add(s.x, mul3(scattered, e));
     }
     const light = vdbFrameSpectralShadowedLight(r.phase, r.phaseSpectrum, octaves, rayDirection, lightDirection, { x: s.x, y: s.y }, albedo);
     irradiance = add(irradiance, scale(mul3([l.color[0], l.color[1], l.color[2]], light), spot));

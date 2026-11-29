@@ -763,6 +763,8 @@ async function main(): Promise<void> {
     const phase = params.get("aoPhase");
     Object.assign(s, { ambientPhase: phase === "dipole" ? "dipole" : phase === "dipole-ms" ? "dipole-ms" : "isotropic", ambientPhaseFrame: phase === "dipole" ? "dipole" : "isotropic" });
   }
+  // K7.4c `?msExit=isotropic|dipole|hg`: the exit of the scene lights' scattered part (internal A/B; default 'isotropic')
+  if (params.has("msExit")) Object.assign(s, { msExit: params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : "isotropic" });
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

@@ -308,6 +308,48 @@ fn vdbFrameAmbientPhaseFactor(sumUp: vec3f, sumDown: vec3f, dipole: vec3f, pairs
     },
   ],
   [
+    "msExit",
+    {
+      deps: ["phase"],
+      code: `// K7.4c (internal msExit, V229; tools/frame/ms-exit.ts): the exit of a light's scattered part (total - direct). Its mean
+// cosine along the light's travel: the small-angle first moment D^(1 - albedo g) - D over the scattered total, clamped
+// between 0 and g (the first order's); 0 without scattered light
+fn vdbFrameMsExitMean(direct: f32, scattered: f32, albedo: f32, g: f32) -> f32 {
+  if (!(scattered > 1e-6) || !(direct > 0.0)) {
+    return 0.0;
+  }
+  let flux = exp(log(direct) * (1.0 - clamp(albedo, 0.0, 1.0) * g)) - direct;
+  return clamp(flux / scattered, min(g, 0.0), max(g, 0.0));
+}
+// one lobe's g of each channel (as vdbFrameAmbientPhaseFactor)
+fn vdbFrameMsExitLobe(phase: vec4f, spectrum: vec3f, g: f32) -> vec3f {
+  if (phase.w > ${MIE_RGB_MODE - 0.5}) {
+    return vec3f(${MIE_ASYMMETRY});
+  }
+  let scale = select(vec3f(1.0), vec3f(spectrum.x, 1.0, spectrum.y), spectrum.z > 0.5);
+  return mix(clamp(scale * g, vec3f(-0.99), vec3f(0.99)), vec3f(${MIE_ASYMMETRY}), vec3f(min(phase.w, 1.0)));
+}
+// the factor on the scattered light of each channel over the isotropic exit: mode 1 'dipole' mix_i max(1 + 3 g_i m cos, 0),
+// mode 2 'hg' mix_i HG(g_i m, cos) (m the mean cosine above, cos the direct term's)
+fn vdbFrameMsExit(mode: f32, phase: vec4f, spectrum: vec3f, cosTheta: f32, direct: vec3f, scattered: vec3f, albedo: vec3f) -> vec3f {
+  let g0 = vdbFrameMsExitLobe(phase, spectrum, phase.x);
+  let g1 = vdbFrameMsExitLobe(phase, spectrum, phase.y);
+  let gMean = mix(g0, g1, vec3f(phase.z));
+  let m = vec3f(
+    vdbFrameMsExitMean(direct.x, scattered.x, albedo.x, gMean.x),
+    vdbFrameMsExitMean(direct.y, scattered.y, albedo.y, gMean.y),
+    vdbFrameMsExitMean(direct.z, scattered.z, albedo.z, gMean.z),
+  );
+  if (mode < 1.5) {
+    let k = m * (3.0 * cosTheta);
+    return mix(max(vec3f(1.0) + g0 * k, vec3f(0.0)), max(vec3f(1.0) + g1 * k, vec3f(0.0)), vec3f(phase.z));
+  }
+  return mix(vdbFrameHenyeyGreensteinColor(cosTheta, g0 * m), vdbFrameHenyeyGreensteinColor(cosTheta, g1 * m), vec3f(phase.z));
+}
+`,
+    },
+  ],
+  [
     "shadow",
     {
       deps: [],
@@ -671,7 +713,7 @@ fn vdbFrameSrgbEotf(color: vec3f) -> vec3f {
 const BY_NAME = new Map(CHUNKS);
 
 /** Names of the chunks {@link frameChunksWgsl} knows. */
-export type VDBFrameChunk = "constants" | "mat3" | "sliceDepth" | "viewPosition" | "froxel" | "noise" | "rand" | "fade" | "box" | "lod" | "phase" | "ambientPhase" | "shadow" | "octaveTotal" | "octaves" | "spectral" | "sh" | "envSh" | "grid" | "srgb";
+export type VDBFrameChunk = "constants" | "mat3" | "sliceDepth" | "viewPosition" | "froxel" | "noise" | "rand" | "fade" | "box" | "lod" | "phase" | "ambientPhase" | "msExit" | "shadow" | "octaveTotal" | "octaves" | "spectral" | "sh" | "envSh" | "grid" | "srgb";
 
 /** The closure of `roots` (with dependencies), in the fixed chunk order. */
 export function frameChunksWgsl(roots: Iterable<VDBFrameChunk>): string {

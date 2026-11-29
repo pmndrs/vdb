@@ -915,3 +915,14 @@ From v1; details in docs/archive/handoffs/.
 - The renderer writes whole `ArrayBuffer`s to the queue; the shared fake (`test/core/fake-gpu.ts`) writes zeros for
   them (Traps above). `test/core/frame/release.test.ts` patches its fake queue to copy them, and adds `createTexture`
   with a live set: reuse it to count a renderer's textures.
+- K7.4c: `scripts/k6/reference-report.mjs` once rendered every frame from ANOTHER worktree's Vite: its `--port` was taken, our
+  `--strictPort` server failed, and the readiness fetch got the other server's page (the `msExit` rows came out equal to the
+  baseline). It now refuses a port that already answers; with a server of your own, start it from the frozen copy, check
+  `lsof -a -p <pid> -d cwd`, and pass `--base=`. A row that should move but equals its baseline byte for byte is this.
+- His 1D diffusion total (`frameShadowDepth`, and K7.3 'multi-scale' per level) adds NO scattered light where
+  sqrt(3 a (a + α m)) ≥ 1 (a = 1 − α, m = 1 − ḡ): albedo ≤ ~0.52 dual-lobe, ≤ ~0.47 HG 0.8 (V228). Absorbing-medium frames
+  of diffusion / 'multi-scale' equal ms off byte for byte in both lightings: not a bug (K7.4b). Use 'neural' or
+  'two-sided' to see multiple scattering at albedo 0.5; k6-core `?probe=frame&albedo=` counts the scattered voxels.
+- K7.4c `msExit` (internal) is applied in the GATHERS (the slot totals' scattered part), not in the transmittance kernels:
+  a new multiple-scattering mode that writes slot totals is covered without changes; one that phases its own light
+  (octaves) must stay excluded. The uniform is `vdbFrame.spectral.z` (0 isotropic, 1 dipole, 2 hg).

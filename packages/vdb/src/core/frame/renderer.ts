@@ -82,6 +82,7 @@ import { vdbFrameScatteringOctaves } from "../../tools/frame/index.js";
 import { VDB_FRAME_AMBIENT_MAX_PAIRS, vdbFrameAmbientDipoleMatrix, vdbFrameAmbientDirections } from "../../tools/frame/ambient.js";
 import { vdbFrameMlpFromNeural, vdbFrameMlpPhaseG, type VDBFrameMlp } from "../../tools/frame/mlp.js";
 import { vdbFrameNeuralWeights } from "../../tools/frame/neural-weights.js";
+import { vdbFrameMsExitCode } from "../../tools/frame/ms-exit.js";
 import { vdbFrameDefaultInternalSettings, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
 import { vdbFrameMultipleScatteringValue, vdbFramePhaseSpectrum, vdbFramePhaseVector, type VDBFramePhaseFields } from "./phase.js";
 import {
@@ -645,7 +646,7 @@ class FrameRenderer implements VDBFrameRenderer {
     fw.set(U, 0, "octaves", vdbFrameScatteringOctaves(s));
     fw.set(U, 0, "lighting", [0, s.multipleScattering === "two-sided" ? 1 : 0, 0, 0]);
     // K6.4: spectral, slot groups in use ('frame' rewrites the groups in #frameGrid)
-    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? 1 : 0, 0, 0]);
+    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? 1 : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), 0]);
     // K6.2b: the environment kernels this update runs (reduced on the GPU; no readback)
     this.#env.prepare(frame.environment, s);
     // K6.Q1c (D37 (5)): the ambient ring is fixed (K6.Q1a turned it per frame with jitter + temporal)
@@ -964,7 +965,7 @@ class FrameRenderer implements VDBFrameRenderer {
             fw.f32[base + 2] = o[2];
           }
     }
-    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? groups : 0, 0, 0]);
+    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? groups : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), 0]);
     fw.set(U, 0, "gridLayout", [count, resolution, vdbFrameAtlasLayout(resolution, resolution, resolution * cascades).columns, shadowSlots]);
     fw.set(U, 0, "lighting", [ms, twoSided ? 1 : 0, count > 0 ? 1 : 0, diffusion ? 1 : 0]);
     fw.set(U, 0, "framePhase", phase);
