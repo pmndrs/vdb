@@ -265,10 +265,20 @@ export function levelSetHitReference(
 
 /**
  * Twin of `vdbLevelSetGradient(acc, xyz, h)`: central differences of the f32
- * trilinear sample at +/- `h` index voxels, in SDF units per voxel.
+ * trilinear sample at +/- `h` index voxels, in SDF units per voxel. `h <= 0`
+ * (G13c-a): the exact gradient of the trilinear cell holding `xyz`, per axis the
+ * difference of the samples on the cell's two faces through `xyz`.
  */
 export function levelSetGradient(gridWords: Uint32Array, xyz: readonly number[], h = 1): Vec3 {
   const p: Vec3 = [f(xyz[0]!), f(xyz[1]!), f(xyz[2]!)];
+  if (!(h > 0)) {
+    const face = (axis: number, end: number) => {
+      const q: Vec3 = [p[0], p[1], p[2]];
+      q[axis] = Math.floor(p[axis]!) + end;
+      return sampleTrilinearF32(gridWords, q);
+    };
+    return [f(face(0, 1) - face(0, 0)), f(face(1, 1) - face(1, 0)), f(face(2, 1) - face(2, 0))];
+  }
   const s = (dx: number, dy: number, dz: number) => sampleTrilinearF32(gridWords, [f(p[0] + dx), f(p[1] + dy), f(p[2] + dz)]);
   const hh = f(h);
   const den = f(2 * hh);
@@ -323,7 +333,7 @@ export interface LevelSetSurface {
 
 /** Options of {@link levelSetSurface}. */
 export interface LevelSetSurfaceOptions extends LevelSetHitOptions {
-  /** Central-difference step of the normal in index voxels. Default 1. */
+  /** Central-difference step of the normal in index voxels. Default 1; `<= 0`: the trilinear cell's exact gradient. */
   normalStep?: number;
 }
 

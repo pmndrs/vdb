@@ -32,12 +32,14 @@
  * (`wgsl-ls-ortho`: the pass ignores the orthographic flag).
  *
  * Query: `?w=&h=`, `?twin=1`, `?aniso=1` (a rotated, non-uniformly scaled instance transform on top of his placement), `?timing=N` (N shaded frames, median submit-to-done ms; provisional, D25),
- * `?maxSamples=`, `?normalStep=`, `?file=` (another level set or point `.vdb` under /fixtures/).
+ * `?maxSamples=`, `?normalStep=` (0: the trilinear cell's exact gradient, G13c-a), `?file=` (another level set or point `.vdb` under /fixtures/).
+ * G13c-a: `&sparkle=4&sparkleArms=base,aa,h0,x2` (candidate arms, `sparkleArmsCheck`), `&sparkleEnv=studio|shore` (demo 13's
+ * lighting), `&sparkleDiag=1` (each speck against the brute-force trace), `&sparkleImages=1`, `&sparkleShow=<arm>|ref`.
  * Results: `window.__VDB_K3_LEVELSET__` (e2e/k3-levelset.spec.ts writes PNGs to artifacts/k3/ours-step7/).
  */
 import * as THREE from "three";
 import { installWgslPatch, type VDBWgslPatches } from "./wgsl-patch.js";
-import { Mesh, PhysicalLightingModel, WebGPURenderer } from "three/webgpu";
+import { Mesh, PhysicalLightingModel, PMREMGenerator, WebGPURenderer } from "three/webgpu";
 import * as TSL from "three/tsl";
 import { VDBGridPool } from "@pmndrs/vdb";
 import { VDBGridNode, VDBLevelSetMaterial, VDBLevelSetPhysicalMaterial, VDBPoints, vdbProxyGeometry, type VDBTslNode } from "@pmndrs/vdb/three";
@@ -45,6 +47,7 @@ import { vdbLevelSetShadowTint, type VDBLevelSetShadowTintInputs } from "../../.
 import {
   buildFromVdb,
   levelSetHit,
+  levelSetHitReference,
   levelSetNdcDepth,
   levelSetNormal,
   levelSetPixelUv,
@@ -64,6 +67,9 @@ import {
 } from "../../../packages/vdb/src/tools/internal.js";
 import { vdbPointPixelScale } from "../../../packages/vdb/src/core/internal.js";
 import { renderLevelSetCore, renderPointsCore, spriteProbe, type SpriteMutation } from "./k6-surface-core.js";
+import { aces } from "../demos/showcase-ui.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { UltraHDRLoader } from "three/addons/loaders/UltraHDRLoader.js";
 
 type V3 = [number, number, number];
 
@@ -141,6 +147,10 @@ interface Result {
    * RMS error at offset 0 against an NxN supersampled render without it (box-averaged).
    */
   sparkle?: { factor: number; offsets: number; pixels: number; flickerOn: number; flickerOff: number; fireflyOn: number; fireflyOff: number; maxFlickerOn: number; maxFlickerOff: number; rmsOn: number; rmsOff: number; dotsOn: number; dotsOff: number; dotsRef: number };
+  /** G13c-a `&sparkleArms=`: the lid-sparkle A/B of candidate arms (see `sparkleArmsCheck`). */
+  sparkleArms?: { factor: number; pixels: number; ref: { dotsReinhard: number; dotsAces: number; darkDotsAces: number }; arms: SparkleArmStats[]; diag?: unknown };
+  /** G13c-a `&sparkleImages=1`: each arm's offset-0 frame (and the references) in ACES display, RGBA8 base64. */
+  sparkleImages?: Record<string, string>;
   /** K3.7b `?scene=points-wvdb`: per stream event, the streamed VDBPoints vs one built from the whole list at the same count. */
   wvdb?: { points: number; lods: number; events: number; drawn: number[]; identical: number; differing: number[] };
   warnings: string[];
@@ -215,6 +225,8 @@ const WGSL_PATCHES: VDBWgslPatches = {
   "wgsl-ls-ortho": ["vdbLsFrame.cameraWorld, vdbLsFrame.flags.x != 0u)", "vdbLsFrame.cameraWorld, false)"],
   // K3.7b: VDBLevelSetMaterial ignores the orthographic flag (shadow maps would trace perspective rays).
   "wgsl-three-ortho": ["vdbLevelSetViewRay(uv, projection_inverse, camera_world, orthographic != 0u)", "vdbLevelSetViewRay(uv, projection_inverse, camera_world, false)"],
+  // G13c-a: the normalStep-0 gradient spans two cells (floor - 1 .. floor + 1) instead of the hit's cell.
+  "wgsl-ls-cell": ["lo[axis] + select(0.0, 1.0, sgn > 0.0)", "lo[axis] + select(-1.0, 1.0, sgn > 0.0)"],
 };
 
 /**
@@ -506,7 +518,12 @@ async function levelSetScene(renderer: WebGPURenderer, device: GPUDevice): Promi
     result.glassBehind = stats;
     display = picture;
   }
-  if (params.get("sparkle")) {
+  if (params.get("sparkle") && params.get("sparkleArms")) {
+    const arms = await sparkleArmsCheck(renderer, grids, id, geometry, Number(params.get("sparkle")), params.get("sparkleArms")!.split(","), image, info.worldToIndex, shaded.sdfToIndex.value);
+    result.sparkleArms = arms.stats;
+    if (arms.images) result.sparkleImages = arms.images;
+    display = arms.picture;
+  } else if (params.get("sparkle")) {
     const { stats, picture } = await sparkleCheck(renderer, grids, id, geometry, camera, Number(params.get("sparkle")));
     result.sparkle = stats;
     display = picture;
@@ -1224,6 +1241,415 @@ async function sparkleCheck(
     },
     picture,
   };
+}
+
+/** G13c-a `&sparkleArms=`: one candidate arm of the lid-sparkle A/B (see {@link sparkleArmsCheck}). */
+interface SparkleArmSpec {
+  name: string;
+  /** `aa`: `specularAntialiasing`. */
+  aa: boolean;
+  /** `h<x>`: `normalStep` x (index voxels; 0 is the exact gradient of the trilinear cell). */
+  normalStep: number;
+  /** `s<n>`: `maxSamples` n (default 512). */
+  maxSamples: number;
+  /** `x<k>`: k×k rays per pixel, box-averaged (a device pixel ratio of k, resolved before tone mapping). Default 1. */
+  scale: number;
+}
+
+/** Arm names are tokens joined by `_` (not `+`: URLSearchParams decodes it as a space): `base`, `aa`, `h<x>`, `s<n>`, `x<k>`. */
+function parseSparkleArm(name: string): SparkleArmSpec {
+  const spec: SparkleArmSpec = { name, aa: false, normalStep: 1, maxSamples: 512, scale: 1 };
+  for (const token of name.split("_")) {
+    if (token === "base") continue;
+    else if (token === "aa") spec.aa = true;
+    else if (/^h[0-9.]+$/.test(token)) spec.normalStep = Number(token.slice(1));
+    else if (/^s[0-9]+$/.test(token)) spec.maxSamples = Number(token.slice(1));
+    else if (/^x[0-9]+$/.test(token)) spec.scale = Number(token.slice(1));
+    else throw new Error(`?sparkleArms: unknown token '${token}' in '${name}' (base, aa, h<x>, s<n>, x<k>)`);
+  }
+  return spec;
+}
+
+/** Per-arm numbers of {@link sparkleArmsCheck}. */
+interface SparkleArmStats {
+  name: string;
+  /** Mean over interior pixels of the per-pixel display std over the 8 offsets: Reinhard, ACES (sRGB-encoded). */
+  flickerReinhard: number;
+  flickerAces: number;
+  /** Interior pixels whose display std exceeds 0.1. */
+  fireflyReinhard: number;
+  fireflyAces: number;
+  /** Largest per-pixel linear luminance std. */
+  maxFlickerLinear: number;
+  /** RMS against the supersampled base frame (`h1`, no AA): linear colour, ACES display (sRGB-encoded). */
+  rmsLinear: number;
+  rmsAces: number;
+  /** Mean linear luminance over the interior, over the supersampled base frame's (energy). */
+  energy: number;
+  /** Isolated bright pixels at offset 0: display luminance above the median of the 8 neighbours by 0.15. */
+  dotsReinhard: number;
+  dotsAces: number;
+  /** Isolated dark pixels at offset 0 (ACES display below the neighbours' median by 0.15): a thin groove aliased. */
+  darkDotsAces: number;
+  /** Holes at offset 0: pixels the trace missed with at least 6 of their 8 neighbours hit (the background shows through). */
+  holes: number;
+  /** Holes summed over the 8 offsets. */
+  holesFlicker: number;
+  /** Arms with another normal: the same against the supersampled frame of that normal (no AA). */
+  own?: { rmsLinear: number; rmsAces: number; energy: number; dotsReinhard: number; dotsAces: number; darkDotsAces: number };
+}
+
+/**
+ * G13c-a `&sparkleArms=a,b,…` (with `&sparkle=N`): the lid-sparkle scene of {@link sparkleCheck} (same camera, porcelain,
+ * sun) for several candidate arms. Per arm: flicker over the 8 sub-pixel offsets in Reinhard and ACES display (three's
+ * ACESFilmic curve, exposure 1, then the sRGB OETF: what demo 13 shows), the largest linear std; at offset 0 the RMS
+ * error against the NxN supersampled base frame (`h1`, no AA; box-averaged linear colour, displayed after the average as
+ * three resolves before tone mapping) in linear and ACES display, the energy ratio and the isolated bright pixels. An arm
+ * with another normal (`h<x>` ≠ 1) is also compared with the supersampled frame of its own normal. Interior pixels: hit in
+ * every render of every arm and every subsample, eroded by two. `&sparkleShow=<arm>|ref` picks the ACES picture.
+ */
+async function sparkleArmsCheck(
+  renderer: WebGPURenderer,
+  grids: VDBGridNode,
+  id: number,
+  geometry: THREE.BufferGeometry,
+  factor: number,
+  names: string[],
+  image: Uint32Array,
+  worldToIndex: ArrayLike<number>,
+  sdfToIndex: number,
+): Promise<{ stats: { factor: number; pixels: number; ref: { dotsReinhard: number; dotsAces: number; darkDotsAces: number }; arms: SparkleArmStats[]; diag?: unknown }; picture: Uint8Array; images?: Record<string, string> }> {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const size = box.getSize(new THREE.Vector3());
+  const lid = new THREE.Vector3((box.min.x + box.max.x) / 2, box.max.y - 0.12 * size.y, (box.min.z + box.max.z) / 2);
+  const camera = new THREE.PerspectiveCamera(30, W / H, 0.01 * size.length(), 10 * size.length());
+  camera.position.copy(lid).add(new THREE.Vector3(-0.55, 0.45, 0.7).normalize().multiplyScalar(0.85 * size.length()));
+  camera.lookAt(lid);
+  camera.updateMatrixWorld(true);
+  const specs = names.map(parseSparkleArm);
+  // `&sparkleEnv=studio|shore`: demo 13's lighting (G13c-a): its sun, environment (RoomEnvironment through PMREM, or the
+  // shore HDR sky), environment intensity, fill and ACES exposure. Default `none`: the G13c scene (sun 4, hemisphere 0.4,
+  // no environment; grazing clearcoat pixels then reflect black).
+  const envName = params.get("sparkleEnv") ?? "none";
+  let environment: THREE.Texture | null = null;
+  let exposure = 1;
+  let sunIntensity = 4;
+  let sunPosition = new THREE.Vector3(100, 200, 100);
+  let envIntensity = 1;
+  let fill: [number, number, number] | null = [0x88aaff, 0x443322, 0.4];
+  const equirectDirection = (u: number, vDown: number) => {
+    const az = (u - 0.5) * 2 * Math.PI;
+    const el = (0.5 - vDown) * Math.PI;
+    return new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+  };
+  if (envName === "studio") {
+    environment = new PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+    exposure = 1;
+    sunIntensity = 2.6;
+    sunPosition = equirectDirection(0.62, 0.22).multiplyScalar(12);
+    envIntensity = 0.55;
+    fill = [0xdfe6ff, 0x3b342c, 0.35];
+  } else if (envName === "shore") {
+    environment = await new UltraHDRLoader().loadAsync("/fixtures/gallery/shore-HDR.jpg");
+    environment.mapping = THREE.EquirectangularReflectionMapping;
+    exposure = 0.85;
+    sunIntensity = 3.2;
+    sunPosition = equirectDirection(0.6, 0.34).multiplyScalar(12);
+    envIntensity = 1;
+    fill = null;
+  } else if (envName !== "none") throw new Error(`?sparkleEnv=${envName}: none, studio or shore`);
+  const sceneOf = (spec: Pick<SparkleArmSpec, "aa" | "normalStep" | "maxSamples">) => {
+    const material = new VDBLevelSetPhysicalMaterial(renderer, grids, id, {
+      color: 0xf2efe8,
+      roughness: 0.35,
+      metalness: 0,
+      clearcoat: 1,
+      clearcoatRoughness: 0.04,
+      toneMapped: false,
+      specularAntialiasing: spec.aa,
+      normalStep: spec.normalStep,
+      maxSamples: spec.maxSamples,
+      maxSamplesCap: Math.max(spec.maxSamples, 1024),
+    });
+    const scene = new THREE.Scene();
+    scene.add(new Mesh(geometry, material));
+    const sun = new THREE.DirectionalLight(0xffffff, sunIntensity);
+    sun.position.copy(sunPosition);
+    scene.add(sun);
+    if (fill) scene.add(new THREE.HemisphereLight(fill[0], fill[1], fill[2]));
+    if (environment) {
+      scene.environment = environment;
+      scene.environmentIntensity = envIntensity;
+    }
+    return scene;
+  };
+  const render = async (scene: THREE.Scene, scale: number, ox = 0, oy = 0): Promise<Float32Array> => {
+    const rt = new THREE.RenderTarget(W * scale, H * scale, { type: THREE.HalfFloatType, depthBuffer: true, samples: 0 });
+    if (ox !== 0 || oy !== 0) camera.setViewOffset(W, H, ox, oy, W, H);
+    else camera.clearViewOffset();
+    renderer.setClearColor(0x000000, 0);
+    await renderTo(renderer, scene, camera, rt);
+    camera.clearViewOffset();
+    const out = await readHalf(renderer, rt);
+    rt.dispose();
+    return out;
+  };
+  const lum = (a: ArrayLike<number>, i: number) => 0.2126 * a[i * 4]! + 0.7152 * a[i * 4 + 1]! + 0.0722 * a[i * 4 + 2]!;
+  const tone = [0, 0, 0];
+  const srgb = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v < 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+  /** ACES (the environment's exposure) then the sRGB OETF, per channel, as RGBA in [0, 1]. */
+  const acesDisplay = (img: Float32Array): Float32Array => {
+    const out = new Float32Array(img.length);
+    for (let i = 0; i < W * H; i++) {
+      aces(img[i * 4]!, img[i * 4 + 1]!, img[i * 4 + 2]!, exposure, tone);
+      out.set([srgb(tone[0]!), srgb(tone[1]!), srgb(tone[2]!), 1], i * 4);
+    }
+    return out;
+  };
+  const reinhardLum = (img: Float32Array, i: number) => {
+    const l = lum(img, i);
+    return l / (1 + l);
+  };
+  const OFFSETS: [number, number][] = [[-0.375, -0.125], [-0.125, 0.375], [0.125, -0.375], [0.375, 0.125], [-0.25, 0.25], [0.25, -0.25], [0, 0.4375], [0.4375, 0]];
+  const hit = new Uint8Array(W * H).fill(1);
+  /** Misses with at least 6 of 8 neighbours hit (so a hole, not the silhouette): they are not interior, so count them here. */
+  const holesOf = (img: Float32Array): number[] => {
+    const out: number[] = [];
+    const on = (i: number) => img[i * 4 + 3]! > 0.999;
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (on(i)) continue;
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && on(i + dy * W + dx)) n++;
+        if (n >= 6) out.push(i);
+      }
+    }
+    return out;
+  };
+  const markHits = (img: Float32Array) => {
+    const holes = new Set(holesOf(img));
+    for (let i = 0; i < W * H; i++) if (!(img[i * 4 + 3]! > 0.999) && !holes.has(i)) hit[i] = 0;
+  };
+  // Supersampled references per normal (no AA, no footprint), box-averaged.
+  const refs = new Map<number, Float32Array>();
+  const refOf = async (normalStep: number): Promise<Float32Array> => {
+    let ref = refs.get(normalStep);
+    if (ref) return ref;
+    // The reference traces with 8192 samples: no ray runs out (a run-out ray misses and shows the background).
+    const big = await render(sceneOf({ aa: false, normalStep, maxSamples: 8192 }), factor);
+    ref = new Float32Array(W * H * 4);
+    const bw = W * factor;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        for (let sy = 0; sy < factor; sy++) {
+          for (let sx = 0; sx < factor; sx++) {
+            const j = (y * factor + sy) * bw + x * factor + sx;
+            if (!(big[j * 4 + 3]! > 0.999)) hit[i] = 0;
+            for (let c = 0; c < 3; c++) ref[i * 4 + c]! += big[j * 4 + c]! / (factor * factor);
+          }
+        }
+        ref[i * 4 + 3] = 1;
+      }
+    }
+    refs.set(normalStep, ref);
+    return ref;
+  };
+  /** A k×k render box-averaged to W×H (alpha: 1 only where every subsample hit). */
+  const boxDown = (big: Float32Array, k: number): Float32Array => {
+    if (k === 1) return big;
+    const out = new Float32Array(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        let alpha = 1;
+        for (let sy = 0; sy < k; sy++) {
+          for (let sx = 0; sx < k; sx++) {
+            const j = (y * k + sy) * W * k + x * k + sx;
+            if (!(big[j * 4 + 3]! > 0.999)) alpha = 0;
+            for (let c = 0; c < 3; c++) out[i * 4 + c]! += big[j * 4 + c]! / (k * k);
+          }
+        }
+        out[i * 4 + 3] = alpha;
+      }
+    }
+    return out;
+  };
+  interface ArmData {
+    spec: SparkleArmSpec;
+    still: Float32Array;
+    reinhardStd: Float32Array;
+    acesStd: Float32Array;
+    linearStd: Float32Array;
+    holesFlicker: number;
+  }
+  const data: ArmData[] = [];
+  for (const spec of specs) {
+    const scene = sceneOf(spec);
+    const n = OFFSETS.length;
+    const sums = [new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H)];
+    let holesFlicker = 0;
+    for (const [ox, oy] of OFFSETS) {
+      const img = boxDown(await render(scene, spec.scale, ox, oy), spec.scale);
+      markHits(img);
+      holesFlicker += holesOf(img).length;
+      const shown = acesDisplay(img);
+      for (let i = 0; i < W * H; i++) {
+        const values = [reinhardLum(img, i), lum(shown, i), lum(img, i)];
+        for (let k = 0; k < 3; k++) {
+          sums[2 * k]![i]! += values[k]!;
+          sums[2 * k + 1]![i]! += values[k]! * values[k]!;
+        }
+      }
+    }
+    const std = (k: number) => {
+      const out = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i++) out[i] = Math.sqrt(Math.max(0, sums[2 * k + 1]![i]! / n - (sums[2 * k]![i]! / n) ** 2));
+      return out;
+    };
+    const still = boxDown(await render(scene, spec.scale), spec.scale);
+    markHits(still);
+    data.push({ spec, still, reinhardStd: std(0), acesStd: std(1), linearStd: std(2), holesFlicker });
+  }
+  const base = await refOf(1);
+  for (const spec of specs) if (spec.normalStep !== 1) await refOf(spec.normalStep);
+  const inside = erode(erode(hit));
+  let pixels = 0;
+  for (let i = 0; i < W * H; i++) pixels += inside[i]!;
+  const p = Math.max(pixels, 1);
+  const dots = (display: (i: number) => number, sign = 1): number => {
+    let count = 0;
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (!inside[i]) continue;
+        const nb: number[] = [];
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) nb.push(display(i + dy * W + dx));
+        nb.sort((a, b) => a - b);
+        if (sign * (display(i) - (nb[3]! + nb[4]!) / 2) > 0.15) count++;
+      }
+    }
+    return count;
+  };
+  const dotsOf = (img: Float32Array) => {
+    const shown = acesDisplay(img);
+    return { dotsReinhard: dots((i) => reinhardLum(img, i)), dotsAces: dots((i) => lum(shown, i)), darkDotsAces: dots((i) => lum(shown, i), -1) };
+  };
+  const meanLum = (img: Float32Array) => {
+    let s = 0;
+    for (let i = 0; i < W * H; i++) if (inside[i]) s += lum(img, i);
+    return s / p;
+  };
+  const compare = (img: Float32Array, ref: Float32Array) => {
+    const a = acesDisplay(img);
+    const b = acesDisplay(ref);
+    let sl = 0;
+    let sa = 0;
+    for (let i = 0; i < W * H; i++) {
+      if (!inside[i]) continue;
+      for (let c = 0; c < 3; c++) {
+        sl += (img[i * 4 + c]! - ref[i * 4 + c]!) ** 2;
+        sa += (a[i * 4 + c]! - b[i * 4 + c]!) ** 2;
+      }
+    }
+    return { rmsLinear: Math.sqrt(sl / (3 * p)), rmsAces: Math.sqrt(sa / (3 * p)), energy: meanLum(img) / meanLum(ref) };
+  };
+  const arms: SparkleArmStats[] = data.map(({ spec, still, reinhardStd, acesStd, linearStd, holesFlicker }) => {
+    let flickerReinhard = 0;
+    let flickerAces = 0;
+    let fireflyReinhard = 0;
+    let fireflyAces = 0;
+    let maxFlickerLinear = 0;
+    for (let i = 0; i < W * H; i++) {
+      if (!inside[i]) continue;
+      flickerReinhard += reinhardStd[i]!;
+      flickerAces += acesStd[i]!;
+      if (reinhardStd[i]! > 0.1) fireflyReinhard++;
+      if (acesStd[i]! > 0.1) fireflyAces++;
+      maxFlickerLinear = Math.max(maxFlickerLinear, linearStd[i]!);
+    }
+    const stats: SparkleArmStats = {
+      name: spec.name,
+      flickerReinhard: flickerReinhard / p,
+      flickerAces: flickerAces / p,
+      fireflyReinhard,
+      fireflyAces,
+      maxFlickerLinear,
+      ...compare(still, base),
+      ...dotsOf(still),
+      holes: holesOf(still).length,
+      holesFlicker,
+    };
+    if (spec.normalStep !== 1) {
+      const own = refs.get(spec.normalStep)!;
+      stats.own = { ...compare(still, own), ...dotsOf(own) };
+    }
+    return stats;
+  });
+  // `&sparkleDiag=1`: the first arm's dark and bright dots (ACES display off the neighbours' median by 0.15) against the
+  // CPU twin's trace and the brute-force reference march (`levelSetHitReference`, 0.05-voxel steps) of the same pixel ray.
+  let diag: unknown;
+  if (params.get("sparkleDiag") === "1") {
+    const still = data[0]!.still;
+    const shown = acesDisplay(still);
+    const rows: unknown[] = [];
+    let wrongHits = 0;
+    let checked = 0;
+    const dIndexLen = (d: V3) => Math.hypot(...affine(worldToIndex, d, 0));
+    // World units per unit t across one pixel at the frame centre (perspective).
+    const pixelAngle = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / H;
+    const probe = (x: number, y: number, kind: string) => {
+      const { o, d } = pixelRay(camera, x, y);
+      const oi = affine(worldToIndex, o, 1);
+      const di = affine(worldToIndex, d, 0);
+      const twin = levelSetHit(image, oi, di, [0, 1e30], { sdfToIndex, maxSamples: 512 });
+      const ref = levelSetHitReference(image, oi, di, [0, 1e30], { step: 0.05 });
+      const len = dIndexLen(d);
+      const n = twin.hit ? levelSetNormal(image, affine(worldToIndex, [o[0] + d[0] * twin.t, o[1] + d[1] * twin.t, o[2] + d[2] * twin.t], 1), worldToIndex, 1) : [0, 0, 0];
+      const nRef = ref.hit ? levelSetNormal(image, affine(worldToIndex, [o[0] + d[0] * ref.t, o[1] + d[1] * ref.t, o[2] + d[2] * ref.t], 1), worldToIndex, 1) : [0, 0, 0];
+      const facing = -(n[0]! * d[0] + n[1]! * d[1] + n[2]! * d[2]);
+      const dtVoxels = twin.hit && ref.hit ? (twin.t - ref.t) * len : NaN;
+      const footprintVoxels = twin.hit ? twin.t * len * pixelAngle : NaN;
+      return { kind, x, y, footprintVoxels, lum: lum(shown, y * W + x), twinHit: twin.hit, refHit: ref.hit, dtVoxels, samples: twin.samples, facing, nTwin: n, nRef, angleDeg: angleDeg(n, nRef) };
+    };
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        if (!inside[i]) continue;
+        const nb: number[] = [];
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) nb.push(lum(shown, i + dy * W + dx));
+        nb.sort((a, b) => a - b);
+        const m = (nb[3]! + nb[4]!) / 2;
+        const v = lum(shown, i);
+        if (v - m > 0.15 || m - v > 0.15) rows.push(probe(x, y, v > m ? "bright" : "dark"));
+      }
+    }
+    // A sample of interior pixels: how often does the twin's first crossing differ from the reference's?
+    for (let i = 0; i < W * H; i += 37) {
+      if (!inside[i]) continue;
+      checked++;
+      const r = probe(i % W, Math.floor(i / W), "sample");
+      if (!(Math.abs(r.dtVoxels) < 0.25)) wrongHits++;
+    }
+    diag = { dots: rows, sampled: checked, sampledWrongHits: wrongHits };
+  }
+  const show = params.get("sparkleShow") ?? specs[0]!.name;
+  const shownImage = show === "ref" ? base : data.find((d) => d.spec.name === show)?.still ?? data[0]!.still;
+  const toBytes = (img: Float32Array) => {
+    const shown = acesDisplay(img);
+    const out = new Uint8Array(W * H * 4);
+    for (let i = 0; i < W * H * 4; i++) out[i] = (i & 3) === 3 ? 255 : Math.round(shown[i]! * 255);
+    return out;
+  };
+  let images: Record<string, string> | undefined;
+  if (params.get("sparkleImages") === "1") {
+    images = { ref: toBase64(toBytes(base)) };
+    for (const d of data) images[d.spec.name] = toBase64(toBytes(d.still));
+    for (const [h, ref] of refs) if (h !== 1) images[`ref_h${h}`] = toBase64(toBytes(ref));
+  }
+  return { stats: { factor, pixels, ref: dotsOf(base), arms, ...(diag ? { diag } : {}) }, picture: toBytes(shownImage), ...(images ? { images } : {}) };
 }
 
 /**

@@ -35,7 +35,8 @@
  * - `vdbLevelSetSurface`: traces grid `g` along `ray` (`vdbLevelSetHit` in the grid's index space;
  *   `sdfToIndex` index voxels per SDF unit, 1 / voxel size for a level set in its own units; `maxSamples`
  *   trilinear samples). On a hit: `t`, the world hit `origin + dir · t`, the outward world unit normal
- *   (`vdbLevelSetNormal`, central differences at `normalStep` index voxels through `W^T`), and the NDC depth
+ *   (`vdbLevelSetNormal`, central differences at `normalStep` index voxels through `W^T`; `normalStep <= 0`: the
+ *   exact gradient of the trilinear cell at the hit), and the NDC depth
  *   `clip.z / clip.w` of `viewProjection · (world, 1)` (WebGPU depth: 0 near, 1 far, or reversed when the
  *   host's projection is). On a miss every field is zero and `hit` is false.
  *

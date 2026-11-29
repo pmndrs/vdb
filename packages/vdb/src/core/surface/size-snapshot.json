@@ -2,19 +2,19 @@
   "unit": "bytes of minified WGSL (scripts/lib/wgsl-variants.mjs wgslSizes)",
   "passes": {
     "level-set pass gbuffer (float)": {
-      "raw": 42523,
-      "min": 33588,
-      "gz": 6896
+      "raw": 42645,
+      "min": 33684,
+      "gz": 6939
     },
     "level-set pass shade (float)": {
-      "raw": 42647,
-      "min": 33704,
-      "gz": 6931
+      "raw": 42769,
+      "min": 33800,
+      "gz": 6974
     },
     "level-set pass shade (all scalar types)": {
-      "raw": 48608,
-      "min": 38760,
-      "gz": 7634
+      "raw": 48730,
+      "min": 38856,
+      "gz": 7676
     },
     "point pass": {
       "raw": 1450,

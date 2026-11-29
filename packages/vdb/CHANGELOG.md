@@ -105,6 +105,10 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   antialiasing of the traced normal (Tokuyoshi and Kaplanyan), so low-roughness highlights and clearcoats on sharp
   creases spread over the pixel instead of hitting a few pixels with extreme values. The materials set `roughnessNode`
   (and `clearcoatRoughnessNode`) for it.
+- `@pmndrs/vdb/three`, core level-set pass and helper (G13c-a): `normalStep: 0` shades with the exact gradient of the
+  trilinear cell the trace hits (the surface the trace found; it never faces away from the ray, but it jumps across
+  cell faces). Opt-in; the default stays the central difference at 1 voxel. The `'levelSet'` helper's module grows by
+  96 bytes (minified).
 - `@pmndrs/vdb/tools` (K3.7c): `vdbLevelSetMesh(image, options)` meshes a level set's zero surface (table-free surface
   nets over the sparse leaves; world or index space, optional normals, iso value, clip box) for collision and export.
   Replaces mjurczyk's `LevelSetMesh`.

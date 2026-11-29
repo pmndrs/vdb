@@ -50,10 +50,10 @@ interface Result {
   [k: string]: unknown;
 }
 
-async function run(page: Page, query: string): Promise<Result> {
+async function run(page: Page, query: string, timeout = 400_000): Promise<Result> {
   await page.goto(`${PAGE_URL}${query}`);
   await page.waitForFunction(() => (window as { __VDB_K3_LEVELSET__?: { done: boolean } }).__VDB_K3_LEVELSET__?.done === true, undefined, {
-    timeout: 400_000,
+    timeout,
   });
   return (await page.evaluate(() => (window as { __VDB_K3_LEVELSET__?: unknown }).__VDB_K3_LEVELSET__)) as Result;
 }
@@ -131,6 +131,31 @@ test("K3.7 level set: under a rotated, non-uniformly scaled instance the normals
   expect(t.analytic!.maxDeg, detail).toBeLessThan(1);
   console.log(`[k3-levelset] sphere, anisotropic instance: analytic W^T normal mean ${t.analytic!.meanDeg.toFixed(3)}° max ${t.analytic!.maxDeg.toFixed(3)}°; twin IoU ${t.iou.toFixed(5)}`);
 });
+
+// G13c-a: `normalStep: 0` is the exact gradient of the trilinear cell at the hit (`vdbLevelSetGradient` with h <= 0).
+// GPU vs the CPU twin through three's material and through the core's raw pass. `K3_LS_MUTATE=wgsl-ls-cell` (the
+// gradient spans two cells, a plausible normal) must fail both.
+for (const backend of ["three", "core"] as const) {
+  test(`G13c-a level set: normalStep 0 (the trilinear cell's exact gradient) matches the CPU twin (${backend})`, async ({ page }) => {
+    test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
+    test.setTimeout(600_000);
+    const r = await run(page, `?scene=teapot&twin=1&normalStep=0${backend === "core" ? "&backend=core" : ""}${process.env.K3_LS_MUTATE ? `&mutate=${process.env.K3_LS_MUTATE}` : ""}`);
+    const detail = detailOf(r);
+    expect(r.error, detail).toBeUndefined();
+    expect(r.uncaptured, detail).toEqual([]);
+    const t = r.twin!;
+    expect(t.gpuHits, detail).toBeGreaterThan(5_000);
+    expect(t.iou, detail).toBeGreaterThanOrEqual(0.99);
+    expect(t.hitMaxVoxels, detail).toBeLessThan(0.01);
+    // Same bars as the central difference's (SwiftShader: mean 0.0000°, p99 0.0002°, max 0.00° on both paths). The
+    // cell gradient jumps across cell faces, so a hit a few 1e-3 voxels off could land in the next cell: gate p99.
+    expect(t.normalMeanDeg, detail).toBeLessThan(0.01);
+    expect(t.normalP99Deg, detail).toBeLessThan(0.01);
+    console.log(
+      `[k3-levelset] G13c-a normalStep 0 (${backend}): twin IoU ${t.iou.toFixed(5)}, normal mean ${t.normalMeanDeg.toFixed(4)}° p99 ${t.normalP99Deg.toFixed(4)}° max ${t.normalMaxDeg.toFixed(2)}°`,
+    );
+  });
+}
 
 // Fail-before runs: K3_LS_MUTATE=<name> appends `&mutate=<name>` to the G13a / K3.7b queries below (each must fail).
 const MUTATE_QUERY = process.env.K3_LS_MUTATE ? `&mutate=${process.env.K3_LS_MUTATE}` : "";
@@ -267,6 +292,33 @@ test("G13c specular antialiasing: the clearcoat's 1x linear image is closer to a
   // Tone-mapped: no worse (it barely moves: the residual bright pixels are the supersampled frame's too).
   expect(k.flickerOn, detail).toBeLessThan(G13C_SPARKLE_DISPLAY * k.flickerOff);
   expect(k.dotsOn, detail).toBeLessThanOrEqual(k.dotsOff + 2);
+});
+
+// G13c-a: the lid-sparkle A/B of candidate arms (`K3_LS_SPARKLE_ARMS=base,aa,h0,h2_aa,…`; tokens joined by `_`). Writes
+// artifacts/k3/g13c-a/arms.json and the arms' ACES frames; no gate (an exploration run, see docs/archive/handoffs/G13c-a.md).
+test("G13c-a sparkle arms: lid-sparkle numbers of candidate normals and roughness terms (exploration)", async ({ page }) => {
+  test.skip(!process.env.K3_LS_SPARKLE_ARMS, "set K3_LS_SPARKLE_ARMS=<arm,arm,...> to run the exploration");
+  test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
+  test.setTimeout(14_400_000);
+  const extra = process.env.K3_LS_SPARKLE_QUERY ?? "";
+  // An environment (`&sparkleEnv=`) makes each SwiftShader frame much slower: allow hours.
+  const r = await run(page, `?scene=teapot&sparkle=4&sparkleArms=${process.env.K3_LS_SPARKLE_ARMS}&sparkleImages=1${extra}${MUTATE_QUERY}`, 14_000_000);
+  const detail = detailOf({ ...r, sparkleImages: undefined });
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  const out = path.join(repoRoot, "artifacts", "k3", "g13c-a", process.env.K3_LS_SPARKLE_OUT ?? "run");
+  mkdirSync(out, { recursive: true });
+  writeFileSync(path.join(out, "arms.json"), JSON.stringify({ query: extra, adapter: r.adapter, ...(r.sparkleArms as object) }, null, 2));
+  for (const [name, b64] of Object.entries((r.sparkleImages ?? {}) as Record<string, string>)) {
+    writeFileSync(path.join(out, `${name}.png`), Buffer.from(encodePng({ width: r.width!, height: r.height!, data: new Uint8Array(Buffer.from(b64, "base64")) }) as Uint8Array));
+  }
+  const k = r.sparkleArms as { pixels: number; ref: { dotsReinhard: number; dotsAces: number }; arms: Record<string, number | string | Record<string, number>>[] };
+  const f = (v: unknown, d = 4) => (typeof v === "number" ? v.toFixed(d) : String(v));
+  const lines = k.arms.map((a) => {
+    const own = a.own as Record<string, number> | undefined;
+    return `${String(a.name).padEnd(14)} flickR ${f(a.flickerReinhard)} flickA ${f(a.flickerAces)} >0.1 R/A ${a.fireflyReinhard}/${a.fireflyAces} maxLin ${f(a.maxFlickerLinear, 2)} rmsLin ${f(a.rmsLinear)} rmsA ${f(a.rmsAces)} E ${f(a.energy, 3)} dots R/A/dark ${a.dotsReinhard}/${a.dotsAces}/${a.darkDotsAces} holes ${a.holes}/${a.holesFlicker}${own ? ` | own rmsLin ${f(own.rmsLinear)} rmsA ${f(own.rmsAces)} E ${f(own.energy, 3)} dots R/A/dark ${own.dotsReinhard}/${own.dotsAces}/${own.darkDotsAces}` : ""}`;
+  });
+  console.log(`[k3-levelset] G13c-a sparkle arms (${r.adapter}), ${k.pixels} px; SS ref dots R/A/dark ${k.ref.dotsReinhard}/${k.ref.dotsAces}/${(k.ref as { darkDotsAces?: number }).darkDotsAces}\n${lines.join("\n")}`);
 });
 
 test("K3.7b points: a .wvdb points grid streamed LOD by LOD into VDBPoints draws as the whole list at each count", async ({ page }) => {

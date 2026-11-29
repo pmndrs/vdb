@@ -35,6 +35,7 @@ import {
   parseVdb,
   vdbPointRenderData,
   vdbQuantize,
+  vdbReadValueF32Cpu,
   type VdbPointDataGrid,
   type VdbPointList,
 } from "../../src/tools/internal.js";
@@ -263,6 +264,89 @@ describe("levelSetNormal (twin of vdbLevelSetNormal)", () => {
     expect(Math.abs(g[1]) + Math.abs(g[2])).toBeLessThan(1e-3);
     // Far outside: every tap is the background, the gradient is 0.
     expect(levelSetNormal(SPHERE, [200, 200, 200], [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0])).toEqual([0, 1, 0]);
+  });
+});
+
+describe("levelSetGradient with h <= 0: the trilinear cell's exact gradient (G13c-a, twin of vdbLevelSetGradient)", () => {
+  /** Oracle: the partial derivatives of the trilinear interpolant of the cell's 8 taps, f64, from the textbook formula. */
+  const cellGradient = (image: Uint32Array, p: readonly number[]): V3 => {
+    const b = p.map(Math.floor) as V3;
+    const [u, v, w] = [p[0]! - b[0], p[1]! - b[1], p[2]! - b[2]];
+    const c = (i: number, j: number, k: number) => vdbReadValueF32Cpu(image, [b[0] + i, b[1] + j, b[2] + k]);
+    let gx = 0;
+    let gy = 0;
+    let gz = 0;
+    for (let i = 0; i < 2; i++) {
+      for (let j = 0; j < 2; j++) {
+        for (let k = 0; k < 2; k++) {
+          const wx = i ? u : 1 - u;
+          const wy = j ? v : 1 - v;
+          const wz = k ? w : 1 - w;
+          const val = c(i, j, k);
+          gx += (i ? 1 : -1) * wy * wz * val;
+          gy += (j ? 1 : -1) * wx * wz * val;
+          gz += (k ? 1 : -1) * wx * wy * val;
+        }
+      }
+    }
+    return [gx, gy, gz];
+  };
+
+  it("equals the oracle at 2,000 points in the torus's band (f32 rounding only)", () => {
+    let s = 11;
+    const rnd = () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648);
+    let worst = 0;
+    let checked = 0;
+    while (checked < 2000) {
+      const p: V3 = [(rnd() - 0.5) * 50, (rnd() - 0.5) * 22, (rnd() - 0.5) * 50];
+      if (Math.abs(torusSdf(p)) > 2) continue;
+      const q = p.map((x) => Math.fround(x)) as V3;
+      const g = levelSetGradient(TORUS, q, 0);
+      const e = cellGradient(TORUS, q);
+      worst = Math.max(worst, Math.hypot(g[0] - e[0], g[1] - e[1], g[2] - e[2]) / Math.max(Math.hypot(...e), 1e-6));
+      checked++;
+    }
+    expect(worst).toBeLessThan(1e-5);
+    // A negative step means the same.
+    expect(levelSetGradient(TORUS, [16.3, 0.4, 2.2], -1)).toEqual(levelSetGradient(TORUS, [16.3, 0.4, 2.2], 0));
+  });
+
+  it("never faces away from the ray at the trace's hit (the surface the trace found), sphere and torus", () => {
+    const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    for (const [image, centre] of [
+      [SPHERE, C],
+      [TORUS, [0, 0, 0] as V3],
+    ] as const) {
+      let hits = 0;
+      let worstCell = -1;
+      for (const { o, d } of rays(800, centre, 60, 40, 13)) {
+        const h = levelSetHit(image, o, d, [0, 1e30], { sdfToIndex: 1 / VOXEL });
+        if (!h.hit) continue;
+        hits++;
+        const q: V3 = [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t];
+        const n = levelSetNormal(image, q, I, 0);
+        worstCell = Math.max(worstCell, n[0] * d[0] + n[1] * d[1] + n[2] * d[2]);
+      }
+      expect(hits).toBeGreaterThan(300);
+      // The trilinear value falls through 0 along d at the crossing, so its gradient has d . n <= 0 (f32 slack).
+      expect(worstCell).toBeLessThan(1e-3);
+    }
+  });
+
+  it("is radial on the sphere to within the trilinear facets, and levelSetSurface takes normalStep 0", () => {
+    let worst = 0;
+    for (const { o, d } of rays(300, C, 60, 30, 5)) {
+      const h = levelSetHit(SPHERE, o, d, [0, 1e30], { sdfToIndex: 1 / VOXEL });
+      if (!h.hit) continue;
+      const q: V3 = [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t];
+      worst = Math.max(worst, angleDeg(levelSetNormal(SPHERE, q, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], 0), [q[0] - C[0], q[1] - C[1], q[2] - C[2]]));
+    }
+    expect(worst).toBeLessThan(3);
+    const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    const ray = { origin: [C[0] - 40, C[1] + 3.3, C[2] + 2.1] as V3, dir: [1, 0, 0] as V3, span: [0, 1e30] as [number, number] };
+    const s = levelSetSurface(SPHERE, ray, I, new Matrix4().elements, { sdfToIndex: 1 / VOXEL, normalStep: 0 });
+    expect(s.hit).toBe(true);
+    expect(s.normal).toEqual(levelSetNormal(SPHERE, s.world, I, 0));
   });
 });
 
