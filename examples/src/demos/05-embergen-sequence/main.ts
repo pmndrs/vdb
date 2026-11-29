@@ -1,6 +1,5 @@
 /**
- * Demo 05 — embergen-sequence: animated NanoVDB playback (docs/archive/v1/PLAN.md Phase 7,
- * SPEC §3.5) on the K2 three adapter. Plays a looping volume sequence through
+ * Demo 05 — embergen-sequence: animated NanoVDB playback with the three adapter. Plays a looping volume sequence through
  * ONE pool grid and ONE `VDBVolumeMaterial`: `VDBSequence` swaps each frame in
  * with `pool.replace(id, frame)`, scheduled by its prefetch ring + frame-time
  * clock.
@@ -13,22 +12,19 @@
  * `replace`), `pool.flush()` (writes it), `grids.update()` (rebinds only after
  * a growth), then three renders.
  *
- * ## Frames: synthetic here, EmberGen on a network-open machine
+ * ## Frames: an EmberGen pack when it is there, synthetic otherwise
  *
- * In-sandbox there is no EmberGen download, so frames are authored with the
- * project's own serializer (`frames.ts` -> `@pmndrs/vdb/tools.vdbBuildFromDense`). Two
- * real loader paths are exercised:
+ * By default the page looks for a baked pack (`fixtures/embergen/index.json` lists manifests: a JSON
+ * `{ kind: "temporal-sequence", fps, frames: [...] }` beside its `.nvdb` frames; the hosted site ships JangaFX's
+ * `Fire_01`, 100 Fp8 frames) and plays it. Without one, or with `?src=synthetic`, it plays frames authored in the
+ * page with the project's own serializer (`frames.ts` -> `vdbBuildFromDense`). `?src=embergen` or
+ * `?manifest=<url>` asks for a pack and says so when there is none. The loader paths:
  *
- *   - Interactive default: an in-memory `loader` override hands the sequence
- *     pre-built frame images (no fetch) — the fast path a memory-resident pack uses.
- *   - `?test=1`: frames are written to `.nvdb` and served as Blob URLs, read by
+ *   - EmberGen: every frame is fetched and checked up front (`NvdbFile.fromURL`), then handed to the sequence
+ *     from memory by a `loader` override.
+ *   - Synthetic: an in-memory `loader` override hands the sequence pre-built frame images (no fetch).
+ *   - `?test=1`: synthetic frames are written to `.nvdb` and served as Blob URLs, read by
  *     the default loader (`NvdbFile.fromURL` fetch+parse).
- *   - EmberGen manifests resolve real fixture URLs.
- *
- * Pass `?src=embergen` to probe `/fixtures/embergen/<pack>/manifest.json`
- * (a JSON `{ kind: "temporal-sequence", fps, frames: [...] }`). If unavailable, the demo shows
- * the "run pnpm fixtures:embergen" note and falls back to synthetic frames; on
- * a machine with a baked pack it plays the real sequence over the same code.
  *
  * ## Presentation
  *
@@ -50,7 +46,7 @@
  * are 0 when the reserved capacity held every frame.
  */
 import "../webgpu-gate.js";
-import { fixtureUrl } from "../assets.js";
+import { fixtureUrl, HOSTED } from "../assets.js";
 import * as THREE from "three/webgpu";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { VDBGridPool } from "@pmndrs/vdb";
@@ -102,7 +98,11 @@ const FPS = 24;
 
 const params = new URLSearchParams(location.search);
 const TEST_MODE = params.get("test") === "1";
-const WANT_EMBERGEN = params.get("src") === "embergen" || params.has("manifest");
+/** `?src=embergen` (or `?manifest=`) asks for a baked pack, `?src=synthetic` for the in-page frames; default: the pack when it is there. */
+const SRC = params.get("src") ?? (params.has("manifest") ? "embergen" : "auto");
+const WANT_EMBERGEN = SRC === "embergen" || SRC === "auto";
+/** EmberGen look: extinction per index voxel at flame value 1 (`?density=`). */
+const FIRE_DENSITY = Number(params.get("density") ?? "0.3");
 const VALIDATE_CYCLE = params.get("validate") === "cycle";
 const PRESENTATION = params.get("presentation") === "readback" ? "readback" : "direct";
 
@@ -283,12 +283,12 @@ async function presentFrame(): Promise<void> {
 
   if (PRESENTATION === "direct") {
     renderer.setRenderTarget(null);
-    await renderer.renderAsync(scene, camera);
+    renderer.render(scene, camera);
     return;
   }
 
   renderer.setRenderTarget(rt);
-  await renderer.renderAsync(scene, camera);
+  renderer.render(scene, camera);
   const pixels = (await renderer.readRenderTargetPixelsAsync(rt, 0, 0, vw, vh)) as Uint8Array;
   renderer.setRenderTarget(null);
   // Bottom-up rows, padded to WebGPU's 256-byte row alignment (see demo 02).
@@ -377,11 +377,15 @@ async function runInteractive(frames: SyntheticFrames, sourceLabel: string): Pro
   // In-memory loader: hand the sequence a pre-built frame image per index (no fetch).
   const loader: VDBSequenceFrameLoader = (_url, i) => Promise.resolve(frames.memImages[i % frames.memImages.length]!);
 
+  // `densityScale` is per index voxel: about 14 optical depths across the 64-voxel domain, with a sun strong
+  // enough to read against the ambient term (see demo 02).
   const { id, material } = await makeVolume(frames.memImages[0]!, frames.maxFrameBytes, {
-    densityScale: 60,
+    densityScale: 14 / domainExtent(),
+    shadowDensity: 2,
     stepSize: 0.6,
     shadowSteps: 8,
-    sunIntensity: 4,
+    sunIntensity: 14,
+    ambient: 0.12,
     jitter: true,
   });
   scene.add(domainMesh(material));
@@ -553,10 +557,11 @@ async function run(): Promise<void> {
     throw new Error("test=1 requires presentation=readback for frame hash verification");
   await initRenderer();
 
-  // Always show the synthetic-frames note (and the EmberGen how-to).
-  noteEl.innerHTML =
-    "synthetic frames — run <code>pnpm fixtures:embergen</code> for real EmberGen packs, " +
-    "then load with <code>?src=embergen</code>.";
+  // What the synthetic frames are (and, in a local checkout, how to get a real pack).
+  const syntheticNote =
+    "Synthetic frames, built in this page with <code>vdbBuildFromDense</code> and <code>writeNvdb</code>." +
+    (HOSTED ? "" : " Run <code>pnpm fixtures:embergen</code> for a real EmberGen pack (played by default when present).");
+  noteEl.innerHTML = syntheticNote;
 
   const frames = buildSyntheticFrames();
 
@@ -572,9 +577,7 @@ async function run(): Promise<void> {
       await runEmberGen(manifest);
       return;
     }
-    noteEl.innerHTML =
-      "no EmberGen pack found at <code>/fixtures/embergen/**/manifest.json</code> — " +
-      "run <code>pnpm fixtures:embergen</code> on a network-open machine. Playing synthetic frames.";
+    if (SRC === "embergen") noteEl.innerHTML = `No EmberGen pack found. ${syntheticNote}`;
   }
 
   await runInteractive(frames, "synthetic (in-memory)");
@@ -593,6 +596,10 @@ async function runEmberGen(manifest: EmberGenManifest): Promise<void> {
   let maxFrameBytes = 0;
   let expectedGridType: string | undefined;
 
+  noteEl.innerHTML =
+    `JangaFX EmberGen <code>Fire_01</code> (CC0): ${manifest.urls.length} NanoVDB Fp8 frames at ${manifest.fps} fps, each swapped into ` +
+    `one pool grid with <code>pool.replace</code>. <a href="?src=synthetic">Play the synthetic sequence</a> instead (no download).`;
+  let loadedBytes = 0;
   for (let index = 0; index < manifest.urls.length; index++) {
     const url = manifest.urls[index]!;
     const file = await NvdbFile.fromURL(url);
@@ -610,12 +617,24 @@ async function runEmberGen(manifest: EmberGenManifest): Promise<void> {
     const image = file.gridImage(0);
     maxFrameBytes = Math.max(maxFrameBytes, image.byteLength);
     images.push(image);
+    loadedBytes += image.byteLength;
+    statsEl.textContent = `loading frame ${index + 1}/${manifest.urls.length} (${(loadedBytes / 1048576).toFixed(1)} MiB)…`;
   }
 
   if (images.length !== manifest.urls.length || images.length === 0)
     throw new Error(`EmberGen preflight loaded ${images.length}/${manifest.urls.length} frames`);
 
-  const { id, material } = await makeVolume(images[0]!, maxFrameBytes, { jitter: true });
+  // The pack's grid is the flames channel, so draw it as fire: no shadow march, an orange "sun" that every sample
+  // scatters, and a thin medium (`densityScale` is per index voxel) so the hot core adds up to yellow-white.
+  const { id, material } = await makeVolume(images[0]!, maxFrameBytes, {
+    jitter: true,
+    densityScale: FIRE_DENSITY,
+    shadowSteps: 0,
+    sunColor: new THREE.Color(1, 0.42, 0.08),
+    sunIntensity: 60,
+    anisotropy: 0,
+    ambient: 0.02,
+  });
   if (pool.info(id).capacity < maxFrameBytes)
     throw new Error(`pool capacity ${pool.info(id).capacity} is smaller than sequence maximum ${maxFrameBytes}`);
 
@@ -627,7 +646,7 @@ async function runEmberGen(manifest: EmberGenManifest): Promise<void> {
   const diag = size.length();
   camera.near = diag * 0.01;
   camera.far = diag * 20;
-  camera.position.set(center.x + diag, center.y + diag * 0.6, center.z + diag);
+  camera.position.set(center.x + diag * 0.62, center.y + diag * 0.25, center.z + diag * 0.62);
   camera.lookAt(center);
   controls.target.copy(center);
   controls.update();
@@ -696,6 +715,7 @@ async function runEmberGen(manifest: EmberGenManifest): Promise<void> {
 
   await sequence.preload();
   sequence.start({ pool, id });
+  wireControls();
 
   let busy = false;
   let published = false;
@@ -708,7 +728,7 @@ async function runEmberGen(manifest: EmberGenManifest): Promise<void> {
     presentFrame()
       .then(() => {
         busy = false;
-        updateHud(sequence!.stats, manifest.fps, `embergen (${manifest.urls.length} frames)`);
+        updateHud(sequence!.stats, manifest.fps, `EmberGen Fire_01 (${manifest.urls.length} frames)`);
         if (!published) {
           published = true;
           window.__DEMO05__ = {

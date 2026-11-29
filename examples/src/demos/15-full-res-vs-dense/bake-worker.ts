@@ -99,7 +99,7 @@ async function bake(asset: AssetId, resolution: number): Promise<void> {
   let bytes = a.bakes.get(resolution);
   const options = { resolution, fileName: fileName(ASSETS[asset].url) };
   if (!bytes) {
-    post({ type: "status", text: `baking a ${resolution} .wvdb (his bake: point sampling, 8-bit)…` });
+    post({ type: "status", text: `baking a ${resolution} .wvdb (point sampling, 8-bit)…` });
     bytes = (a.bakeFrom.kind === "vdb" ? vdbToWvdb(a.bakeFrom.file, options) : nvdbToWvdb(a.bakeFrom.image, options)).bytes;
     a.bakes.set(resolution, bytes);
   }

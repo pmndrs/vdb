@@ -1,6 +1,6 @@
 /**
- * Demo 04 — atlas-fallback: the compute toolset end to end (SPEC §3.3/§5;
- * K2.3 port onto the engine-free core + three adapter).
+ * Demo 04 — atlas-fallback: the compute toolset end to end, on the engine-free
+ * core through the three adapter.
  *
  * `vdbDecodeToAtlas` (core compute on a `VDBGridPool`, through the three
  * wrapper) turns `sphere_fog_fp8.nvdb` into a dense `Data3DTexture`, rendered
@@ -369,12 +369,12 @@ async function run(): Promise<void> {
   async function presentFrame(): Promise<void> {
     if (PRESENTATION === "direct") {
       renderer.setRenderTarget(null);
-      await renderer.renderAsync(scene, camera);
+      renderer.render(scene, camera);
       return;
     }
 
     (renderer as WebGPURenderer).setRenderTarget(rt);
-    await (renderer as WebGPURenderer).renderAsync(scene, camera);
+    (renderer as WebGPURenderer).render(scene, camera);
     const pixels = (await (renderer as WebGPURenderer).readRenderTargetPixelsAsync(rt, 0, 0, vw, vh)) as Uint8Array;
     (renderer as WebGPURenderer).setRenderTarget(null);
     const stride = vw * 4;

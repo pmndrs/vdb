@@ -1027,3 +1027,24 @@ From v1; details in docs/archive/handoffs/.
   of the new function (same block in both) and only typecheck caught it. Assert `s.count(old) == 1`.
 - Port 5413 was held by another agent's frozen copy (K7.16a `mut/examples`) mid-task: a run then 404s every fixture
   (`fetch /fixtures/...: 404`), which looks like a missing fixture. Check `lsof` before each run, not once.
+- Examples home (`examples/index.html`): one card per demo (`ul.demos > li` with `a.demo`, a relative link, and `a.src`,
+  the demo's folder on GitHub). `e2e/examples-site.spec.ts` checks every row of its `DEMOS` list has exactly one card and
+  that each demo page has exactly one link whose text is `source`: a new demo needs the card, the `DEMOS` row and the
+  `e2e/no-webgpu.spec.ts` entry (the gallery shell makes the source link from the page path).
+- `VDBVolumeMaterial`'s defaults draw a flat grey silhouette on any real grid (EX1a): `densityScale` (40) is per INDEX
+  voxel, and the sun term is `sunIntensity × phase` (phase ≈ 0.06). A demo that should read as a lit volume passes
+  `densityScale ≈ 14 / longest side in voxels`, `shadowDensity ≈ longest / (4 × shadowSteps × stepSize)` and
+  `sunIntensity` 14–18 (demo 02 interactive). Test modes keep their own pinned values: the goldens are theirs.
+- Demo 06's golden includes its panel (test mode hides only `#dropzone` and `.interactive-only`): put new panel
+  controls in `.interactive-only`, and check a change with a pixel diff of the `?test=1&sample=nvdb` page before and
+  after (EX1: 0 px). A `[hidden]` attribute loses to a `display: flex` class rule: the page has `[hidden] { display: none !important }`.
+- One `VDBGridNode` with `VDB_ALL_SCALAR_TYPES`, profile `'march'` and both materials' helpers compiled for 208 s on
+  loaded SwiftShader (the three-type `'sample'` module: 35–48 s). A page that makes a new material per load anyway
+  (demo 06) makes a new node per load with the pool's own types and the one helper that material calls.
+- Demos 05 (interactive) and 06 publish their state before the first frame is presented (SwiftShader compiles the
+  shader for 20–150 s after that): a screenshot or a "drawn" check waits for `__DEMO06__.frames ≥ 1`
+  (`__DEMO07__.ready` is set by the first presented frame). Demo 05 fetches the whole EmberGen pack (70 MB, 100 frames)
+  before it draws when the pack is there (the hosted site ships it); `?src=synthetic` is the instant path.
+- `kill <pid>` of a node script that owns a Playwright browser leaves the headless shell running (ppid 1, cwd = the
+  script's cwd): give ad-hoc Playwright scripts a SIGTERM handler that closes the browser. `pkill -f <path>` does not
+  match a script started with a relative path (`node shoot.mjs`): find the pid with `ps` and its cwd with `lsof`.

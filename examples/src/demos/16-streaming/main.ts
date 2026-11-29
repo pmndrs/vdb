@@ -170,7 +170,7 @@ const MODE: Mode = params.get("mode") === "direct" ? "direct" : "stream";
 const PARTIAL_MODES: readonly PartialMode[] = ["upsample", "upsample-box", "background", "off"];
 const PARTIAL_LABEL: Record<PartialMode, string> = {
   upsample: "partial LODs: upsample",
-  "upsample-box": "partial LODs: upsample, his mips",
+  "upsample-box": "partial LODs: upsample, box mips",
   background: "partial LODs: empty",
   off: "whole LODs only",
 };
@@ -952,7 +952,7 @@ async function run(): Promise<void> {
       lastStats = now;
       const info = pool && shown?.sparse ? pool.info(shown.sparse.id) : null;
       shell.stats(
-        `${state.adapter} · ${presenter.width}×${presenter.height} px · ${frameMs.toFixed(1)} ms/frame (provisional, D25)\n` +
+        `${state.adapter} · ${presenter.width}×${presenter.height} px · ${frameMs.toFixed(1)} ms/frame (this page; not a benchmark)\n` +
         (info ? `pool grid ${info.type}, ${MiB(info.imageBytes)} (capacity ${MiB(info.capacity)}) · ` : "") +
         (controls.format === "wvdb" ? "smoke.vdb as .wvdb (dense source)" : `${ASSETS[controls.asset]!.label}`),
       );

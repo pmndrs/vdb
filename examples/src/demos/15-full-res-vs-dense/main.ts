@@ -85,7 +85,7 @@ const shell = mountShowcase({
   number: "15",
   title: "Full-res vs 128³",
   blurb:
-    "The same volume twice. Left: our sparse NanoVDB grid at full resolution, every voxel of the source. Right: a dense .wvdb bake at 128 on the longest side, his default: far smaller because it throws the detail away. The cards give the price of each; drag the divider or zoom in to see it.",
+    "The same volume twice. Left: our sparse NanoVDB grid at full resolution, every voxel of the source. Right: a dense .wvdb bake at 128 on the longest side (the usual size of such bakes): far smaller because it throws the detail away. The cards give the price of each; drag the divider or zoom in to see it.",
 });
 shell.onFail((m) => {
   state.error = m;
@@ -545,7 +545,7 @@ async function run(): Promise<void> {
       state.dense = st;
       ui.fill(
         ui.right,
-        `Dense .wvdb · ${dense.resolution}${dense.resolution === 128 ? " (his default)" : ""}`,
+        `Dense .wvdb · ${dense.resolution}${dense.resolution === 128 ? " (usual bake)" : ""}`,
         [
           ["grid", `${d.dimensions.join("×")}, 8-bit`],
           ["voxels", `${(texels / 1e6).toFixed(2)} M texels, dense`],
@@ -563,7 +563,7 @@ async function run(): Promise<void> {
     controls.asset = v;
     void loadAsset().catch((err: unknown) => shell.fail(err));
   });
-  shell.select<string>("res", "dense side", RESOLUTIONS.map((r) => ({ value: String(r), label: `${r}${r === 128 ? " (his default)" : ""}` })), String(controls.resolution), (v) => {
+  shell.select<string>("res", "dense side", RESOLUTIONS.map((r) => ({ value: String(r), label: `${r}${r === 128 ? " (usual bake)" : ""}` })), String(controls.resolution), (v) => {
     controls.resolution = Number(v);
     void bakeDense().catch((err: unknown) => shell.fail(err));
   });
@@ -646,7 +646,7 @@ async function run(): Promise<void> {
           const q = QUALITY[controls.quality];
           shell.stats(
             `${state.adapter} · ${presenter.pixelWidth}×${presenter.pixelHeight} · froxels ${q.width}×${q.height}×${q.depth}\n` +
-              `${frameMs.toFixed(1)} ms/frame for both sides (provisional, D25)\n` +
+              `${frameMs.toFixed(1)} ms/frame for both sides (this page; not a benchmark)\n` +
               `GPU: sparse ${formatBytes(state.sparse?.gpuBytes ?? 0)} · dense ${formatBytes(state.dense?.gpuBytes ?? 0)}`,
           );
         }

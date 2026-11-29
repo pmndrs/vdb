@@ -295,8 +295,11 @@ export function mountShowcase(cfg: { number: string; title: string; blurb: strin
   caption.id = "caption";
   caption.className = "sc-card";
   caption.dataset.testid = "caption";
+  // The demo's folder on GitHub, from the page path (`…/src/demos/11-sky-clouds/index.html`).
+  const dir = /\/demos\/(\d\d-[\w-]+)\//.exec(location.pathname)?.[1];
+  const source = dir ? ` · <a href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/${dir}" data-testid="source">source</a>` : "";
   caption.innerHTML =
-    `<h1><span class="num">${cfg.number} ·</span> ${cfg.title}</h1><p>${cfg.blurb}</p><a href="${HOME_URL}">&larr; all demos</a> · <a href="${HOME_URL}attribution.html">credits</a> · <a href="https://pmndrs.github.io/vdb/">docs</a><div id="sc-extra"></div>` +
+    `<h1><span class="num">${cfg.number} ·</span> ${cfg.title}</h1><p>${cfg.blurb}</p><a href="${HOME_URL}">&larr; all demos</a>${source} · <a href="${HOME_URL}attribution.html">credits</a> · <a href="https://pmndrs.github.io/vdb/">docs</a><div id="sc-extra"></div>` +
     `<div id="sc-status" data-testid="status" hidden><span></span><div id="sc-bar"><div></div></div></div>` +
     `<div id="sc-stats" data-testid="stats">starting WebGPU…</div><div id="sc-note" data-testid="note"></div><div id="sc-error" data-testid="error"></div>`;
   const strip = document.createElement("div");

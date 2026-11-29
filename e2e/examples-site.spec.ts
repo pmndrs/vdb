@@ -38,6 +38,9 @@ const DEMOS: DemoCase[] = [
   { n: "17", dir: "17-raw-webgpu", query: "?presentation=readback&still=1&quality=low", ready: "ready" },
 ];
 
+/** Where each demo's "source" link points. */
+const SOURCE_ROOT = "https://github.com/pmndrs/vdb/tree/main/examples/src/demos/";
+
 /** Assets deliberately not hosted (see examples/assets.manifest.json `excluded` and the pending gallery rows). */
 const ALLOWED_404 = /\/fixtures\/(gallery\/(?!CloudPackVDB_wvdb)|k3\/(sky-|bunny_cloud)|vdb-samples\/(bunny|waterfall))/;
 
@@ -75,11 +78,27 @@ test.describe("examples site", () => {
   test("home lists every demo, links resolve under the base", async ({ page }) => {
     const seen = watch(page);
     await page.goto(`${SITE}/`);
-    const hrefs = await page.$$eval("#demo-list a, #gallery-list a, a[href$='attribution.html']", (as) => as.map((a) => (a as HTMLAnchorElement).href));
-    expect(hrefs.length).toBeGreaterThanOrEqual(18);
+    const hrefs = await page.$$eval("a.demo, a[href$='attribution.html']", (as) => as.map((a) => (a as HTMLAnchorElement).href));
+    expect(hrefs.length).toBe(DEMOS.length + 1);
     for (const href of hrefs) {
       expect(new URL(href).pathname.startsWith("/vdb/examples/"), href).toBe(true);
       expect((await page.request.get(href)).status(), href).toBe(200);
+    }
+    // Every demo is listed once, with a link to its source folder on GitHub and the API names it shows.
+    const cards = await page.$$eval("ul.demos > li", (lis) =>
+      lis.map((li) => ({
+        demo: li.querySelector<HTMLAnchorElement>("a.demo")?.getAttribute("href") ?? "",
+        source: li.querySelector<HTMLAnchorElement>("a.src")?.href ?? "",
+        api: li.querySelectorAll(".api code").length,
+        text: li.querySelector("p")?.textContent?.trim().length ?? 0,
+      })),
+    );
+    expect(cards.map((c) => c.demo).sort()).toEqual(DEMOS.map((d) => `./src/demos/${d.dir}/index.html`).sort());
+    for (const card of cards) {
+      const dir = card.demo.split("/")[3]!;
+      expect(card.source, dir).toBe(`${SOURCE_ROOT}${dir}`);
+      expect(card.api, dir).toBeGreaterThanOrEqual(1);
+      expect(card.text, dir).toBeGreaterThan(40);
     }
     expect(seen.errors.filter((e) => !/WebGPU/.test(e))).toEqual([]);
     expect(seen.outside).toEqual([]);
@@ -122,6 +141,8 @@ test.describe("examples site", () => {
       expect(seen.outside, detail).toEqual([]);
       const home = await page.$$eval("a", (as) => as.filter((a) => /all demos/.test(a.textContent ?? "")).map((a) => (a as HTMLAnchorElement).href));
       if (home.length) expect(home[0]).toBe(`${new URL(SITE!).origin}/vdb/examples/`);
+      const source = await page.$$eval("a", (as) => as.filter((a) => (a.textContent ?? "").trim() === "source").map((a) => (a as HTMLAnchorElement).href));
+      expect(source, "each demo links its source on GitHub").toEqual([`${SOURCE_ROOT}${demo.dir}`]);
       console.log(`demo ${demo.n}: ok; intentionally missing: ${[...new Set(seen.missing)].join(", ") || "none"}`);
       if (demo.n === "14") {
         expect(state.info?.["model"]).toBe("sphere");
@@ -131,6 +152,65 @@ test.describe("examples site", () => {
       }
     });
   }
+
+  // The hosted set ships the baked EmberGen Fire_01 frames: the sequence demo plays them unless asked otherwise.
+  test("demo 05 plays the hosted EmberGen sequence by default", async ({ page }) => {
+    const seen = watch(page);
+    await page.goto(`${SITE}/src/demos/05-embergen-sequence/index.html?presentation=readback`);
+    await page.waitForFunction(() => (window as unknown as { __DEMO05__?: unknown }).__DEMO05__ !== undefined, undefined, {
+      timeout: Number(process.env["WEBVDB_SMOKE_TIMEOUT_MS"] ?? 900_000),
+    });
+    const state = await page.evaluate(() => (window as unknown as { __DEMO05__: { error?: unknown; ready?: boolean; source?: string; frameCount?: number } }).__DEMO05__);
+    const detail = JSON.stringify({ state, errors: seen.errors, outside: seen.outside }, null, 2);
+    expect(state.error ?? null, detail).toBeFalsy();
+    expect(state.ready, detail).toBe(true);
+    expect(state.source, detail).toMatch(/embergen\/Fire_01\/manifest\.json$/);
+    expect(state.frameCount, detail).toBe(100);
+    await expect(page.locator("#note")).toContainText("EmberGen");
+    await expect(page.locator("#note")).not.toContainText("pnpm");
+    expect(seen.errors, detail).toEqual([]);
+    expect(seen.outside, detail).toEqual([]);
+  });
+
+  // The explorer opens with a sample (no blank page), lists the file's grids and offers the save paths.
+  test("demo 06 opens a sample by default and a level set as a traced surface", async ({ page }) => {
+    const seen = watch(page);
+    type S = { error?: unknown; ready?: boolean; source?: string; drawnAs?: string; gridClass?: string; gridIndex?: number; grids?: { name: string; skip: string | null }[] };
+    const ready = async (): Promise<S> => {
+      await page.waitForFunction(() => (window as unknown as { __DEMO06__?: { ready?: boolean; error?: unknown } }).__DEMO06__ !== undefined, undefined, {
+        timeout: Number(process.env["WEBVDB_SMOKE_TIMEOUT_MS"] ?? 900_000),
+      });
+      return page.evaluate(() => (window as unknown as { __DEMO06__: S }).__DEMO06__);
+    };
+    await page.goto(`${SITE}/src/demos/06-explorer/index.html?presentation=readback`);
+    const fog = await ready();
+    expect(fog.error ?? null, JSON.stringify({ fog, errors: seen.errors })).toBeFalsy();
+    expect(fog).toMatchObject({ ready: true, source: "vdb", drawnAs: "fog", gridClass: "FogVolume" });
+    expect(fog.grids!.length).toBeGreaterThanOrEqual(1);
+    await expect(page.locator("#save-nvdb")).toBeEnabled();
+    await expect(page.locator("#save-mesh")).toBeDisabled();
+
+    await page.goto(`${SITE}/src/demos/06-explorer/index.html?presentation=readback&sample=vdb`);
+    const surface = await ready();
+    expect(surface.error ?? null, JSON.stringify({ surface, errors: seen.errors })).toBeFalsy();
+    expect(surface).toMatchObject({ ready: true, source: "vdb", drawnAs: "level set", gridClass: "LevelSet" });
+    await expect(page.locator("#save-mesh")).toBeEnabled();
+
+    // A file with two grids (the coarse-first WDAS bake): both are listed, and the list switches between them.
+    await page.goto(`${SITE}/src/demos/06-explorer/index.html?presentation=readback&sample=wdas`);
+    const two = await ready();
+    expect(two.error ?? null, JSON.stringify({ two, errors: seen.errors })).toBeFalsy();
+    expect(two.grids!.map((g) => g.name)).toEqual(["density.lod48", "density"]);
+    expect(two.gridIndex).toBe(0);
+    await expect(page.locator("#grid-select")).toBeEnabled();
+    await page.selectOption("#grid-select", "1");
+    await page.waitForFunction(() => (window as unknown as { __DEMO06__?: { gridIndex?: number } }).__DEMO06__?.gridIndex === 1, undefined, {
+      timeout: Number(process.env["WEBVDB_SMOKE_TIMEOUT_MS"] ?? 900_000),
+    });
+    expect(await page.evaluate(() => (window as unknown as { __DEMO06__: { voxelCount?: number } }).__DEMO06__.voxelCount)).toBe(24_063_202);
+    expect(seen.errors).toEqual([]);
+    expect(seen.outside).toEqual([]);
+  });
 
   // G14b-a: the hosted site ships sphere_points.vdb but no .wvdb bake; ?source=wvdb bakes it in a worker.
   test("demo 14 ?source=wvdb bakes sphere_points in the page and streams it", async ({ page }) => {
