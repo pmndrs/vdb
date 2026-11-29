@@ -952,6 +952,17 @@ From v1; details in docs/archive/handoffs/.
 - K7.4c `msExit` (internal) is applied in the GATHERS (the slot totals' scattered part), not in the transmittance kernels:
   a new multiple-scattering mode that writes slot totals is covered without changes; one that phases its own light
   (octaves) must stay excluded. The uniform is `vdbFrame.spectral.z` (0 isotropic, 1 dipole, 2 hg).
+- K3.2f-c k3-timing `?orbit=`: the brick cache's residency is deterministic only because the orbit loop awaits the core
+  sources' `settled()` after each frame (the marks readback then lands before the next update: a page read first in frame
+  k is resident from frame k + 3 or k + 4). A host that does not wait sees a latency that depends on `mapAsync` timing.
+  The orbit's wall ms stop at `onSubmittedWorkDone`, before that wait. `?brickWarm=` defaults to 6 with `?brick=` and 0
+  without: a paired tree / brick run passes it explicitly (`time-hardware.mjs --only=brick` does).
+- `time-hardware.mjs --allow-swiftshader` without `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` launches INSTALLED Chrome headless,
+  which picks Metal on the owner's Mac (a GPU job: take the lock). For a SwiftShader smoke of the script point the variable
+  at the Playwright headless shell (`chromium_headless_shell-1228/.../chrome-headless-shell`) and check the printed adapter.
+- Since K6.8 the k3-timing pass timer brackets the whole core update: `passesMs` has only `core`. Reports that read
+  `passesMs.density` / `.inject` print "—" (the `--only=sampling|brick` tables did until K3.2f-c), and `result.brick` is
+  `{ mode, warm, sources: [counters…] }`, not the counters.
 - K6.Nb2-d: an exit model that divides noisy moments (μ = m₁ / F, κ = m₂ / m₁) and feeds them to an HG lobe reads too bright at
   few paths per point (Jensen): `dipole-oracle.mjs` on the thin HG bunny moved +24 → +17 → +12 % (two-moment fit) from 128 to
   2048 paths. Rerun an oracle at two path counts before trusting a nonlinear column; train such moments as fractions of F on
