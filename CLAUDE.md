@@ -892,6 +892,19 @@ From v1; details in docs/archive/handoffs/.
   reference at 3 % takes ~2 h even at 8 spp per dispatch: keep it with `--reuse`, and run the other groups in parallel
   with `--out=<another dir>` (merge by copying the `reference-*.json` and a `--reuse` pass). The page wait follows the cap
   (3 × budget + 1 h); before K6.R2 a fixed 1 h wait killed long references.
+- K6.Nb2: the 'neural' criterion (mean |bias| of the K6.N 16 groups' 'neural' row) reads 9.6 %, not 10.0 %, on this tree with
+  the same weights: K6.R2's converged env reference moved `env` (+14.2 → +7.1 %). Rebaseline the shipped network in the same
+  run set before judging a candidate. Reuse the K6.R2 references (`scratchpad/K6.R2/run/artifacts/k6-r2-all`, env / Mie in
+  `.../k6-reference`); K7.4's `k74-*` caches lack `&batches=65536` and re-render unless their query gets the cap (same
+  render when they stopped at the target).
+- The K7.4 HG bunny groups ('neural' +168 % absorbing, +194 % thin at 64) are not a network fit: every MS term adds its
+  scattered light as isotropic radiance, while HG 0.8 multiple scattering stays forward-peaked (the HG reference is 1.9×
+  darker than the dual-lobe one; the 'neural' frame only 1.3×). A phase or g input cannot fix it; a phase-weighted
+  (dipole) MS term would (K6.Nb2-d).
+- The trainer's single-scattering quadrature test runs `maxBounces: 1`: it never samples a phase. A sampling change needs
+  `samplePhase`'s mean-cosine test (`frame-neural-train.test.ts`), or a lobe-pick bug passes.
+- `VdbFrameMlp` has `extra: vec4f` after `reach` since K6.Nb2: `reach.z` counts the extra inputs, their values are
+  `extra[i]` (`'g'` moved from `reach.w`); the k6-core `wgsl-mlp-g` / `wgsl-mlp-phase` patches name that loop.
 - Vite's dev server answers `HEAD` without a `content-length`: size a served fixture with a GET (`page.request.get`)
   in e2e, not `head()` (`Number(undefined)` is NaN).
 - openvdb.org samples (K7.14b): the artifacts.aswf.io `1.0.0` zips are not our bytes (their `explosion.vdb` is file

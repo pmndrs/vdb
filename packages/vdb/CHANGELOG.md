@@ -232,6 +232,10 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   adaptive side, 11.1 % against 11.9 % at 128). The network's feature mip chain runs to one voxel. Networks may carry an
   anisotropy input (`VDBFrameMlp.extra: 'g'`, EXPERIMENTAL like `frameRenderer.mlp`: the phase's mean cosine after the
   features; the default network has none).
+- Core (K6.Nb2): a network may take the phase's two lobes as inputs (`VDBFrameMlp.extra: 'phase'`, EXPERIMENTAL: g₁, g₂, w
+  after the features, `vdbFrameMlpPhaseInputs` in tools internals), in the grey and the spectral evaluator. The shape
+  uniform holds up to four extra input values (`'g'` moved there from the reach's last lane); the default network has no
+  extra input and every default frame is unchanged.
 - Core (K6.Q1c, D37 (5)): with `ambientOcclusion`, `jitter` and `temporal` all on, the shadowed ambient's direction ring no
   longer turns per frame (K6.Q1a did; it averaged to the same picture within 0.1 points against the reference and left a
   small frame-to-frame shimmer). Jittered + temporal frames with ambient, hemisphere or light-probe light change a little;

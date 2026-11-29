@@ -115,8 +115,9 @@ export type TwinMutation =
   | "mlp-depth"
   // K6.Nb: the twin reads 'grid' reaches while the kernel runs `?mlpReach=world` (and the other way round)
   | "mlp-reach"
-  // K6.Nb `?mlpExtra=g`: the twin's anisotropy input off by 0.3
+  // K6.Nb `?mlpExtra=g`: the twin's anisotropy input off by 0.3; K6.Nb2 `?mlpExtra=phase`: its g2 input off by 0.3
   | "mlp-g"
+  | "mlp-phase"
   // K7.4a spectral 'mlp': the twin feeds every channel the green channel's features and depth (a grey network)
   | "mlp-channel"
   | "ms-edge"
@@ -141,8 +142,9 @@ export type TwinMutation =
   | "wgsl-mlp-packed"
   // K6.Nb: the kernel's level shift dropped (feature level k reads mip level k at the 'world' reach)
   | "wgsl-mlp-reach"
-  // K6.Nb: the kernel's anisotropy input left at 0
+  // K6.Nb: the kernel's anisotropy inputs left at 0; K6.Nb2: its third (w) only
   | "wgsl-mlp-g"
+  | "wgsl-mlp-phase"
   // K7.4a: the spectral kernel's networks all read the green channel's voxel features
   | "wgsl-mlp-channel"
   // K7.4a: the spectral kernel without the network (diffusion totals, the pre-K7.4a spectral 'mlp')

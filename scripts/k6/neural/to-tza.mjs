@@ -4,7 +4,8 @@
 //
 //   pnpm build && node scripts/k6/neural/to-tza.mjs [out.tza] [--type=f|h] [--json=<train.mjs --json network>]
 // K6.Nb --json: a trainer A/B network instead of the default one (an `--extra=g` network becomes `extra: 'g'`: load it
-// with `vdbFrameMlpFromTza(bytes, { extra: 'g' })`, the harness pages' `?mlpUrl=…&mlpExtra=g`).
+// with `vdbFrameMlpFromTza(bytes, { extra: 'g' })`, the harness pages' `?mlpUrl=…&mlpExtra=g`). K6.Nb2: an `--extra=phase`
+// network becomes `extra: 'phase'` (`?mlpExtra=phase`).
 //
 // Reads packages/vdb/dist (run `pnpm build` first: a stale dist writes old weights). Our data (MIT).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -19,9 +20,9 @@ const out = path.resolve(positional[0] ?? fileURLToPath(new URL(`../../../artifa
 
 const jsonPath = process.argv.find((a) => a.startsWith('--json='))?.slice(7);
 const json = jsonPath ? JSON.parse(readFileSync(jsonPath, 'utf8')) : null;
-if (json && !['none', 'g'].includes(json.spec.extra)) throw new Error(`only 'none' and 'g' extras run in the core (got ${json.spec.extra})`);
+if (json && !['none', 'g', 'phase'].includes(json.spec.extra)) throw new Error(`only 'none', 'g' and 'phase' extras run in the core (got ${json.spec.extra})`);
 if (json && json.spec.features !== 'grid' && json.spec.features !== 'world') throw new Error(`unknown features ${json.spec.features}`);
-const extra = json?.spec.extra === 'g' ? 'g' : undefined;
+const extra = json?.spec.extra === 'g' || json?.spec.extra === 'phase' ? json.spec.extra : undefined;
 const mlp = json
   ? { ...vdbFrameMlpFromNeural({ name: json.name, levels: 6, inputs: json.spec.inputs, hidden: 32, weights: new Float32Array(json.weights) }), ...(extra ? { extra } : {}) }
   : vdbFrameMlpFromNeural(vdbFrameNeuralWeights);

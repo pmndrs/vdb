@@ -7,7 +7,8 @@
 // It estimates the scattered fluence at a point: the integral over all directions of the radiance that was
 // scattered one or more times before it arrives. That is total - direct of a shadow slot (isotropic weight 1).
 // Delta tracking with a majorant for each trilinear cell, next event estimation with a grid of the optical depth
-// to the light, Henyey-Greenstein phase (trainingPhaseG) at each scattering.
+// to the light, Henyey-Greenstein phase (trainingPhaseG) at each scattering. K6.Nb2: or a dual-lobe phase (a `phase`
+// object { g1, g2, w }: (1 − w) HG(g1) + w HG(g2), the core's 'dual-lobe'); a number g is HG g as before.
 
 const maxBounces = 4096;
 
@@ -152,6 +153,18 @@ const henyeyGreenstein = (cosTheta, g) => {
   return (1 - g2) / (4 * Math.PI * Math.pow(Math.max(1 + g2 - 2 * g * cosTheta, 1e-6), 1.5));
 };
 
+// K6.Nb2: a phase as { g1, g2, w } (a number g: HG g, w 0). The mean cosine is (1 − w) g1 + w g2.
+export const phaseLobes = (phase) => (typeof phase === 'number' ? { g1: phase, g2: phase, w: 0 } : phase);
+export const phaseMeanCosine = (phase) => {
+  const { g1, g2, w } = phaseLobes(phase);
+
+  return (1 - w) * g1 + w * g2;
+};
+
+// K6.Nb2: the phase value of a dual-lobe phase (HG when w is 0: the same numbers as before)
+const phaseValue = (cosTheta, lobes) =>
+  lobes.w > 0 ? (1 - lobes.w) * henyeyGreenstein(cosTheta, lobes.g1) + lobes.w * henyeyGreenstein(cosTheta, lobes.g2) : henyeyGreenstein(cosTheta, lobes.g1);
+
 // NOTE World direction of a new scattering direction, Henyey-Greenstein around direction
 const sampleHenyeyGreenstein = (direction, g, random, out) => {
   const u = random();
@@ -189,6 +202,11 @@ const sampleHenyeyGreenstein = (direction, g, random, out) => {
 
   return out;
 };
+
+// K6.Nb2: a new direction from a phase { g1, g2, w } around `direction`: a dual-lobe phase picks its lobe first (one more
+// random number), an HG phase draws exactly as before
+export const samplePhase = (direction, lobes, random, out) =>
+  sampleHenyeyGreenstein(direction, lobes.w > 0 && random() < lobes.w ? lobes.g2 : lobes.g1, random, out);
 
 const position = [0, 0, 0];
 
@@ -315,6 +333,8 @@ const nextDirection = [0, 0, 0];
 // scattering: the analytic check of the tests).
 export const estimateScatteredFluence = (scene, point, paths, random, g, options = {}) => {
   const { resolution, albedo, lightDirection } = scene;
+  // K6.Nb2: g may be a dual-lobe phase { g1, g2, w }; an HG phase draws the same random numbers as before (no lobe pick)
+  const lobes = phaseLobes(g);
   const nee = options.nee ?? 'grid';
   const bounceLimit = options.maxBounces ?? maxBounces;
   let sum = 0;
@@ -352,7 +372,7 @@ export const estimateScatteredFluence = (scene, point, paths, random, g, options
       const cosLight =
         lightDirection[0] * pathDirection[0] + lightDirection[1] * pathDirection[1] + lightDirection[2] * pathDirection[2];
 
-      radiance += weight * henyeyGreenstein(cosLight, g) * transmittance;
+      radiance += weight * phaseValue(cosLight, lobes) * transmittance;
 
       // K6.Nb (K6-Nc §6, NRC style): end the path at collision `bootstrap.at` with a network's scattered fluence there,
       // taken as isotropic: the light scattered >= 1 times that leaves the collision toward the path's last point is
@@ -371,7 +391,7 @@ export const estimateScatteredFluence = (scene, point, paths, random, g, options
         weight *= 2;
       }
 
-      sampleHenyeyGreenstein(pathDirection, g, random, nextDirection);
+      samplePhase(pathDirection, lobes, random, nextDirection);
       pathDirection[0] = nextDirection[0];
       pathDirection[1] = nextDirection[1];
       pathDirection[2] = nextDirection[2];

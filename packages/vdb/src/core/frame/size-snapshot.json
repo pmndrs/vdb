@@ -197,14 +197,14 @@
       "gz": 2060
     },
     "vdb frame transmittance (mlp-packed)": {
-      "raw": 26097,
-      "min": 16259,
-      "gz": 4985
+      "raw": 26271,
+      "min": 16329,
+      "gz": 5011
     },
     "vdb frame transmittance (mlp)": {
-      "raw": 25795,
-      "min": 16029,
-      "gz": 4917
+      "raw": 25969,
+      "min": 16099,
+      "gz": 4943
     },
     "vdb frame transmittance (multi-scale)": {
       "raw": 25510,
@@ -277,14 +277,14 @@
       "gz": 2004
     },
     "vdb frame transmittance (mlp) (spectral)": {
-      "raw": 35801,
-      "min": 23515,
-      "gz": 6499
+      "raw": 35940,
+      "min": 23559,
+      "gz": 6515
     },
     "vdb frame transmittance (mlp-packed) (spectral)": {
-      "raw": 36103,
-      "min": 23745,
-      "gz": 6565
+      "raw": 36242,
+      "min": 23789,
+      "gz": 6583
     },
     "vdb frame resolve (spectral, rgba16float)": {
       "raw": 5117,

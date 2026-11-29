@@ -11,9 +11,12 @@
  * A spectral scene (`def.spectral`) turns the renderer's `spectral` on; K7.4: `?spectral=0|1` overrides it (a grey scene stays grey).
  * K7.4: a scene's `phaseKind` ('henyey-greenstein' for the `-hg` scenes) names the renderer's and the volume's phase.
  * K6.Nb: `?mlpReach=grid|world` (the MLP feature reaches, internal; default 'world'), `?mlpUrl=/fixtures/<x>.tza` (another
- * network for 'neural': research weights such as scripts/k6/neural/scene-finetune.mjs's, never shipped; `&mlpExtra=g`: an
+ * network for 'neural': research weights such as scripts/k6/neural/scene-finetune.mjs's, never shipped; `&mlpExtra=g|phase`: an
  * `extra: 'g'` network, the anisotropy input).
  * K7.4c: `?msExit=isotropic|dipole|hg` (the exit of the scene lights' scattered part, internal).
+ * K6.Nb2 `?dumpFeatures=1` (K6.Nb-c research): after the frames, the last shadow grid cascade (extinction, absorption) and
+ * the 'neural' feature mips as the kernel reads them, read back (`result.features`: base64 f32 pairs, the cascade's box and
+ * voxel, the network's reach) for scripts/k6/neural/scene-finetune.mjs `refeature`.
  * Jitter and temporal reprojection off (deterministic) unless the K6.Q1b multi-frame mode asks: `?frames=N` draws N frames
  * (default 4: the warm-up) with `?jitter=1` and / or `?temporal=1`; the image is the last frame, or with `?average=K` the
  * linear mean of the last K frames (the ensemble mean of the jittered estimator). No MSAA (no meshes).
@@ -27,7 +30,8 @@ import { VDBFrameRenderer, VDBFrameVolume, VDBGridNode, vdbDenseTextures, vdbSpa
 import { VDBGridPool } from "@pmndrs/vdb";
 import { K6_SCENES, k6LoadAsset, k6SceneFrame, k6SparseBox, type K6Lighting } from "./k6-scenes.js";
 import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
-import { vdbFrameMlpFromTza } from "../../../packages/vdb/src/tools/internal.js";
+import { vdbFrameMlpFromTza, vdbHalfToFloat } from "../../../packages/vdb/src/tools/internal.js";
+import { vdbFrameRendererGrid, vdbFrameRendererScattering } from "../../../packages/vdb/src/core/internal.js";
 
 
 interface Result {
@@ -45,6 +49,8 @@ interface Result {
   sourceKind?: "dense" | "sparse";
   /** K6.Q1b: the 'frame' shadow grid side the renderer used (core `shadowGridResolution`). */
   shadowGridResolution?: number;
+  /** K6.Nb2 `?dumpFeatures=1`: the last cascade and the feature mips (2 floats a texel: extinction, absorption). */
+  features?: { resolution: number; min: number[]; size: number[]; voxel: number[]; reach: unknown; grid: string; mips: { size: number[]; data: string }[] };
   /** K6.Q1b multi-frame mode: frames drawn, and how many the image averages (0: the last frame alone). */
   frames?: number;
   averaged?: number;
@@ -90,6 +96,33 @@ async function readLinear(renderer: WebGPURenderer, rt: THREE.RenderTarget): Pro
       for (let c = 0; c < 3; c++) out[(y * W + x) * 3 + c] = THREE.DataUtils.fromHalfFloat(raw[i + c]!);
     }
   return out;
+}
+
+/** K6.Nb2: an rgba16float 3D texture region (or mip) as (x, y) f32 pairs, x fastest, base64. */
+async function readPairs(device: GPUDevice, texture: GPUTexture, origin: readonly number[], size: readonly number[], mipLevel = 0): Promise<string> {
+  const [w, h, d] = size as [number, number, number];
+  const bytesPerRow = Math.ceil((w * 8) / 256) * 256;
+  const buffer = device.createBuffer({ size: bytesPerRow * h * d, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer({ texture, mipLevel, origin: { x: origin[0]!, y: origin[1]!, z: origin[2]! } }, { buffer, bytesPerRow, rowsPerImage: h }, [w, h, d]);
+  device.queue.submit([enc.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const src = new Uint16Array(buffer.getMappedRange());
+  const out = new Float32Array(w * h * d * 2);
+  for (let z = 0; z < d; z++)
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const at = ((z * h + y) * bytesPerRow) / 2 + x * 4;
+        const i = (x + w * (y + h * z)) * 2;
+        out[i] = vdbHalfToFloat(src[at]!);
+        out[i + 1] = vdbHalfToFloat(src[at + 1]!);
+      }
+  buffer.unmap();
+  buffer.destroy();
+  const bytes = new Uint8Array(out.buffer);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 /** Linear RGB → base64 RGBA8 (sRGB). */
@@ -142,7 +175,7 @@ async function main(): Promise<void> {
   // K6.Nb `?mlpReach=world`: the MLP features at the side-64 reaches on any grid side (an internal core setting);
   // `?mlpUrl=/fixtures/<path>.tza`: another network (research weights, e.g. a per-scene fine-tune; never shipped)
   if (params.has("mlpReach")) Object.assign(cs, { mlpReach: params.get("mlpReach") === "world" ? "world" : "grid" });
-  if (params.has("mlpUrl")) frameRenderer.mlp = vdbFrameMlpFromTza(await (await fetch(params.get("mlpUrl")!)).arrayBuffer(), { name: params.get("mlpUrl")!, ...(params.get("mlpExtra") === "g" ? { extra: "g" as const } : {}) });
+  if (params.has("mlpUrl")) frameRenderer.mlp = vdbFrameMlpFromTza(await (await fetch(params.get("mlpUrl")!)).arrayBuffer(), { name: params.get("mlpUrl")!, ...(params.get("mlpExtra") === "g" ? { extra: "g" as const } : params.get("mlpExtra") === "phase" ? { extra: "phase" as const } : {}) });
   if (params.has("ao")) cs.ambientOcclusion = params.get("ao") === "1";
   if (params.has("aoPairs")) cs.ambientOcclusionPairs = Number(params.get("aoPairs"));
   if (params.has("aoSteps")) cs.ambientOcclusionSteps = Number(params.get("aoSteps"));
@@ -286,6 +319,28 @@ async function main(): Promise<void> {
   result.averaged = average;
   result.shadowGridResolution = frameRenderer.core?.shadowGridResolution ?? 0;
   result.rgba = encodeImage(image);
+  // K6.Nb2 `?dumpFeatures=1`: the kernel's own feature inputs (the last cascade and the 'neural' mips)
+  if (params.get("dumpFeatures") === "1" && frameRenderer.core) {
+    const grid = vdbFrameRendererGrid(frameRenderer.core);
+    const sc = vdbFrameRendererScattering(frameRenderer.core);
+    if (!grid || !sc.mips) throw new Error("dumpFeatures: no 'frame' grid or feature mips (use lighting=frame&ms=neural)");
+    const last = grid.count - 1;
+    const r = grid.textures.resolution;
+    const mips = [];
+    for (let j = 0; j < sc.mips.mipLevelCount; j++) {
+      const side = Math.max(1, sc.mips.width >> j);
+      mips.push({ size: [side, side, side], data: await readPairs(device, sc.mips, [0, 0, 0], [side, side, side], j) });
+    }
+    result.features = {
+      resolution: r,
+      min: grid.gridMin[last]!,
+      size: grid.gridSize[last]!,
+      voxel: grid.gridVoxel[last]!,
+      reach: sc.reach,
+      grid: await readPairs(device, grid.textures.shadow, grid.textures.shadowLayout.origins[last]!, [r, r, r]),
+      mips,
+    };
+  }
   log(`${NAME} ${LIGHTING} ms ${String(MS)}: ${W}x${H}`, "ok");
   volume.dispose();
   source.dispose();

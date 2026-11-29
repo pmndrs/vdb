@@ -181,7 +181,7 @@ ambient; `./three` is a thin adapter (TSL passes deleted) and the 0.2.0 API is i
 gate review); the owner's defaults are set ('neural' with our K6.N weights, `ambientOcclusion` on: D35, D36); K6.4a,
 K6.Q1a, K6.8a, K6.11, K6.11a, K6.S done. Open follow-ups: K6.Q1b, K6.11b, K6.Na, K6.S2, K6.Sa. **2026-11-29:** K6.Q1d done (D38 (1): `ambientPhase` 'dipole' the 'volume' default; 'frame' lighting's per-voxel dipole behind the internal `ambientPhaseFrame`, its default an owner question, K6.Q1d-a). **2026-11-29:** K6.Nb
 done ('neural' features at side-64 reaches on any grid, `mlpReach: 'world'`; trainer A/Bs found no better network; D38 (3)'s
-WDAS fine-tune research); follow-ups K6.Nb-a/b/c. K6.R2 done (environment NEE + MIS in the reference, converged env / Mie references, LDR-FLIP in the report,
+WDAS fine-tune research); follow-ups K6.Nb-a/b/c. **2026-11-29:** K6.Nb2 done (K6.Nb-a/b/c: `VDBFrameMlp.extra: 'phase'` and a dual-lobe trainer, no network beats the 9.6 % criterion, the shipped weights stay; training cannot fix the absorbing bunny's overshoot; the WDAS fine-tune on the kernel's own features moves a held-out light by 10–14 points, an owner question); follow-ups K6.Nb2-b … e. K6.R2 done (environment NEE + MIS in the reference, converged env / Mie references, LDR-FLIP in the report,
 every group rerun after K6.3); follow-ups K6.R2-a (owner) … K6.R2-c; K6.R2-c done (misc-1129: FLIP (rect) is the V80
 column, the band only in report.json; `--fromSaved` re-reports a run).
 Timing A/Bs are deferred to K6.T (no quiet machine); nothing in K6 gates on speed. Issue #2 (stochastic density

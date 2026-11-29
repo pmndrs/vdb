@@ -63,10 +63,13 @@ export function vdbFrameMlpReach(mode: "grid" | "world", extent: readonly number
   return { unit, shift: Math.round(Math.log2(unit / h)) };
 }
 
-/** K6.Nb: the extra inputs of a network after its 3 L + 2 features (1 for `extra: 'g'`). */
-export function vdbFrameMlpExtraInputs(mlp: Pick<VDBFrameMlp, "extra">): number {
-  return mlp.extra === "g" ? 1 : 0;
+/** K6.Nb: the extra inputs of a network after its 3 L + 2 features (1 for `extra: 'g'`, K6.Nb2: 3 for `'phase'`). */
+export function vdbFrameMlpExtraInputs(mlp: { extra?: VDBFrameMlp["extra"] | undefined }): number {
+  return mlp.extra === "g" ? 1 : mlp.extra === "phase" ? 3 : 0;
 }
+
+/** K6.Nb2: most extra inputs a network may take (the shape uniform's `extra: vec4f`). */
+export const VDB_FRAME_MLP_MAX_EXTRA = 4;
 
 /**
  * K6.Nb: the anisotropy input of `extra: 'g'` networks: the phase's mean cosine, (1 − w) g₁ + w g₂ of its two lobes
@@ -77,15 +80,42 @@ export function vdbFrameMlpPhaseG(phase: readonly [number, number, number, numbe
   return lobes.g[0][1] + (lobes.g[1][1] - lobes.g[0][1]) * lobes.weight;
 }
 
-/** K6.Nb: the byte offset of `VdbFrameMlp.reach` (after `info` and the layer table). */
+/**
+ * K6.Nb2: the anisotropy inputs of `extra: 'phase'` networks: the phase's two lobes (g₁, g₂, w), the phase being
+ * (1 − w) HG(g₁) + w HG(g₂) (`vdbFramePhaseLobes`: the Lorenz-Mie modes at the table's asymmetry; spectral: the green
+ * channel). Canonical, so one phase has one input: the lobe of weight ≥ ½ first (w ≤ ½), and one lobe (w = 0, or both
+ * lobes equal) is (g, g, 0). The trainer's `canonicalPhase` (scripts/k6/neural/inputs.mjs) is the same rule.
+ */
+export function vdbFrameMlpPhaseInputs(phase: readonly [number, number, number, number], phaseSpectrum: readonly [number, number, number]): [number, number, number] {
+  const lobes = vdbFramePhaseLobes([...phase], [...phaseSpectrum]);
+  let g1 = lobes.g[0][1];
+  let g2 = lobes.g[1][1];
+  let w = lobes.weight;
+  if (w > 0.5) [g1, g2, w] = [g2, g1, 1 - w];
+  return !(w > 0) || g1 === g2 ? [g1, g1, 0] : [g1, g2, w];
+}
+
+/** K6.Nb2: the values of a network's extra inputs for a phase (none, the mean cosine, or the lobes). */
+export function vdbFrameMlpExtraValues(mlp: Pick<VDBFrameMlp, "extra">, phase: readonly [number, number, number, number], phaseSpectrum: readonly [number, number, number]): number[] {
+  if (mlp.extra === "g") return [vdbFrameMlpPhaseG(phase, phaseSpectrum)];
+  if (mlp.extra === "phase") return vdbFrameMlpPhaseInputs(phase, phaseSpectrum);
+  return [];
+}
+
+/** K6.Nb: the byte offset of `VdbFrameMlp.reach` (after `info` and the layer table); K6.Nb2: `extra` follows it. */
 export const VDB_FRAME_MLP_REACH_OFFSET = 16 + 16 * VDB_FRAME_MLP_MAX_LAYERS;
 
 /**
- * K6.Nb: the `reach` field of the shape uniform (`VdbFrameMlp.reach`: unit, shift, extra input count, the 'g' input) at
- * {@link VDB_FRAME_MLP_REACH_OFFSET}.
+ * K6.Nb: the `reach` and (K6.Nb2) `extra` fields of the shape uniform at {@link VDB_FRAME_MLP_REACH_OFFSET}: `reach` =
+ * (unit, shift, extra input count, 0), `extra` = the extra inputs' values (at most {@link VDB_FRAME_MLP_MAX_EXTRA}, f32).
  */
-export function vdbFrameMlpReachUniform(reach: VDBFrameMlpReach, extra: { inputs: number; g: number } = { inputs: 0, g: 0 }): Float32Array {
-  return new Float32Array([reach.unit, reach.shift, extra.inputs, extra.g]);
+export function vdbFrameMlpReachUniform(reach: VDBFrameMlpReach, extra: readonly number[] = []): Float32Array {
+  const u = new Float32Array(8);
+  u[0] = reach.unit;
+  u[1] = reach.shift;
+  u[2] = Math.min(extra.length, VDB_FRAME_MLP_MAX_EXTRA);
+  extra.slice(0, VDB_FRAME_MLP_MAX_EXTRA).forEach((v, i) => (u[4 + i] = v));
+  return u;
 }
 
 /** One dense layer: `outputs` = activation(W · x + b), W row-major (row j = output j). */
@@ -105,10 +135,11 @@ export interface VDBFrameMlp {
   /** The output transform of the last layer's first output: `'exp'` = exp(min(o, 4)) (his), `'linear'` = o. */
   output: "exp" | "linear";
   /**
-   * K6.Nb: an extra input after the 3 L + 2 features. `'g'`: the phase's mean cosine (an anisotropy input: one network
-   * for every phase; {@link vdbFrameMlpPhaseG}). Default none (his layout).
+   * K6.Nb: extra inputs after the 3 L + 2 features. `'g'`: the phase's mean cosine (an anisotropy input: one network
+   * for every phase; {@link vdbFrameMlpPhaseG}). K6.Nb2 `'phase'`: the phase's lobes g₁, g₂, w (three inputs,
+   * {@link vdbFrameMlpPhaseInputs}). Default none (his layout).
    */
-  extra?: "g";
+  extra?: "g" | "phase";
   /** Per layer, in order: outputs × inputs weights (row-major), then the outputs biases. */
   weights: Float32Array;
 }
@@ -128,9 +159,9 @@ export function vdbFrameMlpOffsets(mlp: Pick<VDBFrameMlp, "layers">): number[] {
 export function vdbFrameMlpCheck(mlp: VDBFrameMlp): string | null {
   if (!Number.isInteger(mlp.levels) || mlp.levels < 2 || mlp.levels > VDB_FRAME_MLP_MAX_LEVELS) return `levels must be 2 to ${VDB_FRAME_MLP_MAX_LEVELS} (got ${mlp.levels})`;
   if (mlp.layers.length < 1 || mlp.layers.length > VDB_FRAME_MLP_MAX_LAYERS) return `1 to ${VDB_FRAME_MLP_MAX_LAYERS} layers (got ${mlp.layers.length})`;
-  if (mlp.extra !== undefined && mlp.extra !== "g") return "extra must be 'g' or absent";
+  if (mlp.extra !== undefined && mlp.extra !== "g" && mlp.extra !== "phase") return "extra must be 'g', 'phase' or absent";
   const inputs = 3 * mlp.levels + 2 + vdbFrameMlpExtraInputs(mlp);
-  if (mlp.layers[0]!.inputs !== inputs) return `the first layer takes 3 × levels + 2${mlp.extra ? " + 1 (extra 'g')" : ""} = ${inputs} inputs (got ${mlp.layers[0]!.inputs})`;
+  if (mlp.layers[0]!.inputs !== inputs) return `the first layer takes 3 × levels + 2${mlp.extra ? ` + ${vdbFrameMlpExtraInputs(mlp)} (extra '${mlp.extra}')` : ""} = ${inputs} inputs (got ${mlp.layers[0]!.inputs})`;
   for (let i = 0; i < mlp.layers.length; i++) {
     const l = mlp.layers[i]!;
     if (!(l.inputs >= 1 && l.inputs <= VDB_FRAME_MLP_MAX_WIDTH && l.outputs >= 1 && l.outputs <= VDB_FRAME_MLP_MAX_WIDTH)) return `layer ${i}: widths must be 1 to ${VDB_FRAME_MLP_MAX_WIDTH}`;

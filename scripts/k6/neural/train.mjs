@@ -9,6 +9,8 @@
 // anisotropy or grid-side input after the features: raw, or a 4-bin one-blob encoding, K6-Nc §6), --ema=<decay> (export
 // an exponential moving average of the weights, NRC style; 0: off), --scenes=<n> (train on scenes < n only),
 // --json=<path> (the network and its input spec as JSON, for eval.mjs --net).
+// K6.Nb2: --extra=phase|phase-g (the phase's lobes g1, g2, w; phase-g adds the mean cosine), --weight=<k> (dense absorbing
+// samples count k times in the loss: albedo input < 0.8 and level-1 optical size σ 2h > 1; default 1).
 // Loss: relative squared error (prediction - target)^2 / (prediction + 0.02)^2, the prediction in the
 // denominator is a constant for the gradient. Then noisy path-traced targets give the mean (no bias).
 // Scenes with index % 10 = 0 are the validation set.
@@ -47,6 +49,8 @@ const batchSize = 256;
 const learningRate = 2e-3;
 const finalLearningRate = 5e-5;
 const lossFloor = 0.02;
+// K6.Nb2 --weight: the loss weight of dense absorbing samples (K6.Nb-b)
+const absorbingWeight = Number(option('weight', 1));
 
 const buffer = readFileSync(datasetPath);
 const data = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.length / 4);
@@ -70,7 +74,7 @@ for (let i = 0; i < count; i++) {
 
 // K6.Nb: the network's raw inputs of sample `index` (features of the spec, then the extra inputs)
 const raw = new Float32Array(networkInputs);
-const rawInputs = (index) => loadSampleInputs(data, index * sampleFloats, spec, raw);
+const rawInputs = (index) => loadSampleInputs(data, index * sampleFloats, spec, raw, sampleFloats);
 
 // NOTE Input scaling from the training set. It is moved into w1 and b1 for export.
 const mean = new Float64Array(networkInputs);
@@ -186,6 +190,15 @@ const backward = (index) => {
   return error * error;
 };
 
+// K6.Nb2: a sample is dense and absorbing when its albedo input √(absorption / extinction) says albedo < 0.8 and its
+// level-1 local input log(1 + σ 2h) > log 2 (the 'grid' features; the 'world' ones at side 64 are the same numbers)
+const isDenseAbsorbing = (index) => {
+  const offset = index * sampleFloats;
+  const absorbed = data[offset + 3 * neuralLevels + 1];
+
+  return absorbed * absorbed > 0.2 && data[offset + 1] > Math.LN2;
+};
+
 let step = 0;
 
 const adam = (rate, size) => {
@@ -282,7 +295,12 @@ for (let epoch = 0; epoch < epochs; epoch++) {
     const end = Math.min(start + batchSize, order.length);
 
     for (let i = start; i < end; i++) {
-      loss += backward(order[i]);
+      // K6.Nb2 --weight: a weighted sample adds its gradient k times (Adam divides by the batch size either way)
+      const repeat = absorbingWeight !== 1 && isDenseAbsorbing(order[i]) ? absorbingWeight : 1;
+
+      for (let r = 0; r < repeat; r++) {
+        loss += backward(order[i]) / repeat;
+      }
     }
 
     adam(rate, end - start);
@@ -314,7 +332,7 @@ for (let j = 0; j < neuralHidden; j++) {
 const packed = [...w1, ...b1, ...evaluated.w2, ...evaluated.b2, ...evaluated.w3, evaluated.b3[0], 0, 0, 0];
 
 if (jsonPath) {
-  writeFileSync(jsonPath, JSON.stringify({ spec, name: networkName, dataset: datasetPath, epochs, seed, ema: emaDecay, weights: packed.map((v) => Number(v.toPrecision(7))) }));
+  writeFileSync(jsonPath, JSON.stringify({ spec, name: networkName, dataset: datasetPath, epochs, seed, ema: emaDecay, absorbingWeight, weights: packed.map((v) => Number(v.toPrecision(7))) }));
   console.log(`network -> ${jsonPath}`);
 }
 

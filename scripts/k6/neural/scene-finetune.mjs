@@ -11,11 +11,18 @@
 //     tune      fine-tune the shipped network on the targets of the non-sun lights (and with --with-sun the sun's train
 //               voxels too), evaluate on held-out voxels (sun and others), write artifacts/k6-neural/<name>.{json,tza}
 //   options: --workers=12 --lights=5 --voxels=400 --paths=96 --seed=1 --epochs=300 --rate=3e-4 --name=wdas-ft
+//     dump      (K6.Nb2, K6.Nb-c) render the scene once through the core ('frame' lighting, 'neural', installed Chrome
+//               headless: Metal; hold the GPU lock) with k6-scene `?dumpFeatures=1` and save the kernel's own last shadow grid
+//               cascade and feature mips: artifacts/k6-neural/wdas-features-gpu.json (--port=5366, or --base=<running Vite>)
+//     refeature (K6.Nb2) recompute every target's inputs from that dump (features.mjs on the read-back grid and mips, the
+//               march at the scene phase's 1 − mean cosine as the kernel's) and report how far the CPU inputs were from
+//               them: artifacts/k6-neural/wdas-targets-s<seed>-gpu.json; then `tune --gpu` fine-tunes on those
 //
 // The scene is k6-scenes.ts `wdas`: the quarter Fp8 grid in its own world box, extinction 40 normalised by the mean
 // non-zero density and the box's largest side (vdbReferenceSigma), albedo 1, dual-lobe phase (0.8, -0.3, 0.2), his sun.
 // The 64³ shadow grid is the core's for this box (fitGrid: the last cascade), its extinction read as the grid density
 // pass does: one sample of a box pyramid at lod log2(voxel / box side × texels) (vdbFrameGridDensityVoxel).
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -477,8 +484,10 @@ async function tune() {
   const epochs = Number(option('epochs', 300));
   const rate = Number(option('rate', 3e-4));
   const withSun = process.argv.includes('--with-sun');
-  const name = option('name', withSun ? 'wdas-ft-sun' : 'wdas-ft');
-  const data = JSON.parse(readFileSync(path.join(OUT, `wdas-targets-s${seed}.json`), 'utf8'));
+  const name = option('name', `${withSun ? 'wdas-ft-sun' : 'wdas-ft'}${process.argv.includes('--gpu') ? '-gpu' : ''}`);
+  // K6.Nb2 --gpu: the targets with the kernel's own inputs (`refeature`)
+  const gpu = process.argv.includes('--gpu');
+  const data = JSON.parse(readFileSync(path.join(OUT, `wdas-targets-s${seed}${gpu ? '-gpu' : ''}.json`), 'utf8'));
   const base = readNetworkModule(readFileSync(path.join(ROOT, 'packages/vdb/src/tools/frame/neural-weights.ts'), 'utf8'));
   // held out: every 5th voxel of each light (by id), and the sun's voxels unless --with-sun (then its 4 in 5 train)
   const held = (s) => s.id % 5 === 0;
@@ -561,8 +570,91 @@ async function tune() {
   console.log(`-> ${path.join(OUT, name)}.{json,tza}`);
 }
 
+// --- K6.Nb2 (K6.Nb-c): the kernel's own inputs ----------------------------------------------------------------------
+
+/** Renders k6-scene `wdas` once ('frame', 'neural') with `?dumpFeatures=1` and saves the read-back grid and mips. */
+async function dumpFeatures() {
+  const port = Number(option('port', 5366));
+  let base = option('base', '');
+  let server = null;
+  if (!base) {
+    base = `http://127.0.0.1:${port}`;
+    server = spawn('pnpm', ['--filter', '@webvdb/examples', 'dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      try {
+        if ((await fetch(base)).ok) break;
+      } catch {
+        // not up yet
+      }
+      if (Date.now() > deadline) throw new Error(`Vite did not start on ${base}`);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+  const { chromium } = await import('@playwright/test');
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-webgpu'] });
+  try {
+    const page = await browser.newPage();
+    // the report's wdas group at its default side (64), AO on (D35); a small frame: only the grid matters
+    await page.goto(`${base}/src/harness/k6-scene.html?scene=wdas&lighting=frame&ms=neural&ao=1&w=320&h=180&dumpFeatures=1`);
+    await page.waitForFunction(() => window.__VDB_K6_SCENE__?.done === true, null, { timeout: 1_800_000, polling: 1000 });
+    const r = await page.evaluate(() => window.__VDB_K6_SCENE__);
+    if (r.error || !r.features) throw new Error(`k6-scene: ${r.error ?? 'no features'}`);
+    mkdirSync(OUT, { recursive: true });
+    const file = path.join(OUT, 'wdas-features-gpu.json');
+    writeFileSync(file, JSON.stringify({ adapter: r.adapter, shadowGridResolution: r.shadowGridResolution, ...r.features }));
+    console.log(`-> ${file} (${r.adapter}; grid ${r.features.resolution}, voxel ${r.features.voxel.join(', ')}, ${r.features.mips.length} mips, reach ${JSON.stringify(r.features.reach)})`);
+  } finally {
+    await browser.close();
+    server?.kill();
+  }
+}
+
+const pairs = (b64) => {
+  const bytes = Buffer.from(b64, 'base64');
+  return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length));
+};
+
+/** The targets' inputs from the dumped grid and mips (features.mjs on the kernel's own textures). */
+function refeature() {
+  const seed = Number(option('seed', 1));
+  const data = JSON.parse(readFileSync(path.join(OUT, `wdas-targets-s${seed}.json`), 'utf8'));
+  const dump = JSON.parse(readFileSync(path.join(OUT, 'wdas-features-gpu.json'), 'utf8'));
+  const r = dump.resolution;
+  const grid = { resolution: r, voxel: dump.voxel, min: dump.min, size: dump.size, unit: Math.max(...dump.voxel) };
+  // level 0 the last cascade, level k ≥ 1 mip k − 1 (the kernel's vdbFrameNeuralSample)
+  const levels = [{ resolution: r, data: pairs(dump.grid) }, ...dump.mips.map((m) => ({ resolution: m.size[0], data: pairs(m.data) }))];
+  const reach = dump.reach && dump.reach.shift !== 0 ? dump.reach : null;
+  // the kernel's march: 1 − the phase's mean cosine (dual-lobe 0.8, −0.3, 0.2: 0.42)
+  const [g1, g2, w] = SCENE.phase;
+  const ms = 1 - ((1 - w) * g1 + w * g2);
+  const features = new Float32Array(neuralInputs);
+  const depths = [0, 0, 0];
+  const diff = new Float64Array(neuralInputs);
+  let moved = 0;
+  for (const s of data.samples) {
+    const world = s.voxel.map((x, a) => data.grid.min[a] + (x + 0.5) * data.grid.voxel[a]);
+    marchShadow(grid, levels, world, s.toLight, ms, depths);
+    getFeatures(grid, levels, world, s.toLight, depths, features, reach);
+    features.forEach((v, i) => (diff[i] += Math.abs(v - s.features[i]) / data.samples.length));
+    if (features.some((v, i) => Math.abs(v - s.features[i]) > 0.05)) moved++;
+    s.cpuFeatures = s.features;
+    s.features = Array.from(features);
+    s.direct = Math.exp(-depths[0]);
+  }
+  const same = ['min', 'voxel'].every((k) => dump[k].every((v, a) => Math.abs(v - data.grid[k][a]) < 1e-6));
+  console.log(`dump grid ${r}, voxel ${dump.voxel.join(', ')} (CPU grid ${same ? 'the same box' : `another box: ${JSON.stringify(data.grid)}`}), march ms ${ms.toFixed(2)}`);
+  console.log(`mean |GPU − CPU| per input: local ${Array.from(diff.slice(0, 6), (v) => v.toFixed(3)).join(' ')} | toward ${Array.from(diff.slice(6, 12), (v) => v.toFixed(3)).join(' ')} | away ${Array.from(diff.slice(12, 18), (v) => v.toFixed(3)).join(' ')} | depth ${diff[18].toFixed(3)} albedo ${diff[19].toFixed(3)}`);
+  console.log(`${moved} / ${data.samples.length} voxels with an input moved by > 0.05`);
+  const file = path.join(OUT, `wdas-targets-s${seed}-gpu.json`);
+  writeFileSync(file, JSON.stringify({ ...data, features: 'gpu', dump: { adapter: dump.adapter, resolution: r, voxel: dump.voxel, min: dump.min, reach: dump.reach }, inputDiff: Array.from(diff) }));
+  console.log(`-> ${file}`);
+}
+
 if (isMainThread) {
   if (command === 'targets') await traceTargets();
   else if (command === 'tune') await tune();
+  else if (command === 'dump') await dumpFeatures();
+  else if (command === 'refeature') refeature();
   else throw new Error(`unknown command ${command}`);
 }
