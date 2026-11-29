@@ -96,6 +96,12 @@ console.log(frameRenderer.core?.outputs);
   light is now attenuated by the medium, so scenes with such lights get darker (single scattering was 35 to 148 % too bright
   against a path-traced reference with it off). Frames without those lights do not change. `settings.ambientOcclusion = false`
   restores 0.1's unshadowed ambient exactly.
+- The default phase is **`'dual-lobe'`** (forward lobe `phaseG` 0.8, back lobe `phaseBackG` −0.3 of weight
+  `phaseBackWeight` 0.2), not `'henyey-greenstein'` g 0.8. A volume lit from the camera's side gets brighter (the back lobe
+  returns light toward the light), and every frame drawn with the default phase changes. Against a path-traced reference
+  the dual-lobe default is closer on most scenes (worst case 32 % off, against 194 % with one forward lobe).
+  `settings.phase = 'henyey-greenstein'` restores 0.1's phase. Scenes that set `settings.phase` or a measured medium
+  (`setMedium`) do not change.
 - Meshes shadow volumes: three's light shadow maps are passed to the core as occluders (`settings.occlusion`, default
   `true`). 0.1 had no mesh → volume shadows, so a volume behind a shadow-casting mesh gets darker.
   `settings.occlusion = false` restores 0.1's frames. three draws a light's map only when the scene has a lit mesh with

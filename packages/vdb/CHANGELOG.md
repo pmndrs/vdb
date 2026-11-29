@@ -25,6 +25,7 @@ Every entry is described in full below.
 | Sources' TSL half | `vdbVolumeUniforms`, `vdbVolumeNodes`, the sparse source's pyramid and node functions | deleted | Sample a pooled grid through `VDBGridNode`; use the core sources' `wgsl()` in WGSL |
 | Emission colour | `vdbFrameBlackbodyEmission(s, e)`, a TSL hook | `VDBEmissionColor` data | `emissionColor: { spectrum: s, exponent: e }` |
 | Light bits | `vdbFrameLights`, `vdbFrameAllLights` | `VDB_FRAME_LIGHT_BITS`, `VDB_FRAME_ALL_LIGHTS` | Rename |
+| Froxel renderer default phase | `'henyey-greenstein'` g 0.8 | `'dual-lobe'` 0.8 / −0.3 / 0.2 | `settings.phase = 'henyey-greenstein'` for 0.1's look |
 | Ambient-class light on volumes | unshadowed | attenuated by the medium (`ambientOcclusion`, on) | `settings.ambientOcclusion = false` for 0.1's frames |
 | Meshes shadowing volumes | none | three's light shadow maps shadow the volumes (`occlusion`, on) | `settings.occlusion = false` for 0.1's frames |
 | `'neural'` multiple scattering (the default mode) | mjurczyk's weights | our own weights | None: frames with `'neural'` change a little. Other modes are unchanged |
@@ -65,6 +66,16 @@ No name changes here; the same code gives other images or other bytes.
 - `VDB_ALL_SCALAR_TYPES` includes `'half'` (K7.H), so a WGSL module generated with it (and a `VDBGridNode` given it) is
   larger than in 0.1.0 and has the Half decoders. Modules made with an explicit type list are byte-identical to 0.1.0's.
   Migration: pass the types you add (`types: ['float', 'fp8']`) when the module's size or bytes matter.
+- Froxel renderer: the default phase is `'dual-lobe'` (forward lobe g 0.8, back lobe g −0.3 of weight 0.2; D39, K7.4d),
+  not `'henyey-greenstein'` g 0.8. It is mjurczyk/openvdb's default since v0.30 and the phase of his demos and of ours.
+  Every volume drawn with the default phase changes: the back lobe returns light toward the light's side, so a volume seen
+  from there gets brighter (+2 to +27 % luminance on our report scenes) and one seen against the light a little darker
+  around the light's direction. Why: with one forward lobe every multiple-scattering mode (they add scattered light
+  isotropically) overshoots views that look into the missing back lobe, up to +194 % against a path-traced reference;
+  with dual-lobe the worst report scene is 32 % off (K7.4: median error 19.9 % against 37.3 %). `phaseG`, `phaseBackG`
+  and `phaseBackWeight` keep their defaults (0.8, −0.3, 0.2), and the measured media (`setMedium`) set their own phase as
+  before. The default `'neural'` network was trained for Henyey-Greenstein g 0.8; it is still the best network we have
+  for dual-lobe media (K7.4d). Migration: `settings.phase = 'henyey-greenstein'` gives 0.1's frames.
 - Froxel renderer: three's light shadow maps shadow the volumes (`settings.occlusion`, default `true`, K6.5b). 0.1 had no
   mesh → volume shadows, so a scene with a `castShadow` light, a shadow-casting mesh and a lit receiver now darkens the
   volumes behind the mesh. Migration: `settings.occlusion = false` gives 0.1's frames.
