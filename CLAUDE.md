@@ -518,7 +518,8 @@ From v1; details in docs/archive/handoffs/.
   (`refreshStats()`); without that call the core slot re-reads the mean itself, one or two updates after the image
   changed (its own readback). A first frame that must have the new mean awaits `source.refreshStats()` (demo 16).
 - `e2e/demo-0*.spec.ts-snapshots/*-chromium-linux.png` are Linux goldens: on macOS demo 06's panel text differs (3 % of
-  pixels, text only). Check such a failure against the pre-change tree WITH the fixture before suspecting a change.
+  pixels, text only). Check such a failure against the pre-change tree WITH the fixture before suspecting a change, or run
+  the spec in `scripts/e2e-linux-goldens.sh --platform linux/amd64` (K3.9-b: all demo goldens pass there).
 - `pnpm k3:parity` exits 1 on the accepted V80 FAIL rows (12 isolated scenes), so its `&&` chain never runs
   `compare-step7.mjs`: run that by hand for Step 7 (K6.10).
 - To re-render a "before" set from an older commit, `git archive <sha> | tar -x` into the scratchpad, `pnpm install`,
@@ -882,9 +883,18 @@ From v1; details in docs/archive/handoffs/.
   both chunks (bit-identical), so join on equal positions. The relaxation is Jacobi in a fixed neighbour order and a chunk
   meshes `relax + 1` cells around its box: an in-place (Gauss-Seidel) update or a smaller halo breaks the seams. The whole
   teapot unit test runs only with `VDB_MESH_FULL_TEAPOT=1`.
+- Linux goldens (K3.9-b): `bash scripts/e2e-linux-goldens.sh --platform linux/amd64 <spec> --workers=1
+  --update-snapshots=all` runs Playwright in `mcr.microsoft.com/playwright:v<lockfile version>-noble` (CI's ubuntu-24.04)
+  plus `fonts-dejavu-core`, repo at its host path, node_modules in Docker volumes (the host's stay macOS), fixture symlinks
+  out of the repo mounted at their targets. Without DejaVu the image's sans-serif is WenQuanYi Zen Hei and demo 06's text
+  fails. SwiftShader output follows the CPU arch, not the OS: macOS arm64 and Linux arm64 render the K3.9 WDAS frames byte
+  for byte alike; x86_64 (Rosetta, AVX2 + FMA) moves 60–95 px per 1080p frame by 1/255, and reproduces the CI-made demo
+  goldens more closely than arm64. Make goldens with `linux/amd64` (slower: emulated). Plain `-u` means `changed`
+  (rewrites only images over the tolerance); `all` rewrites only when the PNG bytes differ, so a file `all` left alone is
+  byte-identical. Separate concurrent runs with `--output=<dir>` (each run wipes its output directory).
 - `pnpm test --testTimeout=…` duplicates the script's own `--testTimeout 30000`: use `npx vitest run --testTimeout 120000`.
-- K3.9 goldens (`e2e/k3-9-wdas.spec.ts-snapshots/`) are macOS arm64 SwiftShader renders under the `-chromium-linux` names;
-  the spec skips without the WDAS fixture (CI). Frame `subSteps` is only a cap (two steps per voxel, at most `subSteps`:
+- K3.9 goldens (`e2e/k3-9-wdas.spec.ts-snapshots/`) are Linux x86_64 SwiftShader renders since K3.9-b (the
+  `linux/amd64` Playwright image); the spec skips without the WDAS fixture (CI). Frame `subSteps` is only a cap (two steps per voxel, at most `subSteps`:
   16 vs 8 changed nothing on WDAS); 'frame' lighting ignores a volume's `shadowSteps`. A WDAS 1080p reference render
   takes ~35 min on SwiftShader.
 - K6.R2: the reference's equirect NEE (`environmentSampling: 'mis'`, the default) must use the SAMPLED texel's radiance
