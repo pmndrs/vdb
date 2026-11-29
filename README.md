@@ -5,7 +5,7 @@ with no dense-bake step and no WASM. Part of the pmndrs rendering initiative.
 
 **In the box:** an engine-free WebGPU **core** (`VDBGridPool`, the generated `vdb*` WGSL module with majorants for
 path tracers, GPU compute tools, a compute froxel volume renderer, level-set and point passes), pure-TypeScript
-**tools** (parse `.vdb`, build and quantize NanoVDB, read and write `.nvdb` and `.wvdb`, mesh level sets), and a thin
+**tools** (parse `.vdb`, build and quantize NanoVDB, read and write `.nvdb` and `.wvdb`, mesh and decimate level sets), and a thin
 **three.js** adapter (volume material, the froxel renderer, level sets with a physical material, points, sequences).
 
 | Import | What it is |

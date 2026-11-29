@@ -158,10 +158,10 @@ after the list describe them.
   `VDBPointPassData`), the sequence's (`VDBSequenceOptions`, `VDBSequenceFrameLoader`, `VDBSequenceTarget`,
   `VDBSequencePoolLike`, `VDBSequenceRange`, `VDBSequenceLoopMode`, `VDBSequenceStats`), `VDBBoxPyramid`,
   `VDBBoxPyramidOptions` and `VDBBrickMajorantOptions`.
-- `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbBrickMajorant`, `vdbBrickAtlas`,
+- `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbLevelSetMeshDecimate`, `vdbBrickMajorant`, `vdbBrickAtlas`,
   `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
   `wvdbDensePartialVolume`, `wvdbDenseResolve` and the five renamed `…Cpu` readers. Types `VDBLevelSetMesh`,
-  `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBBrickMajorant`,
+  `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBLevelSetMeshDecimateOptions`, `VDBBrickMajorant`,
   `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBPointRenderAttribute`,
   `VDBPointRenderDataProgress`, `ParseVdbOptions`, `VdbGridDescriptor`, `WvdbDenseFill`, `WvdbDensePartialFill`,
   `WvdbDensePartialOptions`.
@@ -221,6 +221,14 @@ after the list describe them.
   surface), `relax` (iterations of Gibson's cell-constrained relaxation, for binary-like data or better-shaped
   triangles with `project`) and `tiles` (also mesh where tiles meet tiles or the background: fog volumes, and an
   `isoValue` outside a level set's band when its tiles hold other values; a clamped band still throws there).
+- `@pmndrs/vdb/tools` (K3.7c-b, #55): `vdbLevelSetMeshDecimate(image, mesh, { error, isoValue, targetTriangles })`
+  reduces a `vdbLevelSetMesh` mesh or one chunk of `vdbLevelSetMeshChunks` by edge collapses in quadric-error order,
+  each accepted only while the changed triangles stay within `error` voxels (default 0.1) of the grid's trilinear iso
+  surface, keep their side and are not needles (type `VDBLevelSetMeshDecimateOptions`). The result's vertices are a
+  subset of the input's (positions and normals bit for bit); boundary and seam vertices are kept, so decimated chunks
+  still join. The bound is checked at sample points on each changed triangle; between them up to about 5 % more was
+  measured (5.3 % on an Fp8 torus). Sphere 17,424 → 1,874 triangles, whole teapot 3.37 M → 108 k at 0.1 voxel. No new
+  dependency (meshoptimizer is a devDependency of the comparison test only).
 
 - `@pmndrs/vdb` (P1.3, P1.4): the `majorant` WGSL profile for delta and ratio tracking. `vdbMajorantInit(g, o, d, tMin,
   tMax)` / `vdbMajorantNext(&it)` walk a piecewise-constant bound of the sampled field along an index-space ray;

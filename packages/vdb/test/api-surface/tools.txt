@@ -37,6 +37,7 @@ type VDBLeafCodec
 type VDBLevelSetMesh
 type VDBLevelSetMeshChunk
 type VDBLevelSetMeshChunkOptions
+type VDBLevelSetMeshDecimateOptions
 type VDBLevelSetMeshOptions
 type VDBPointRenderAttribute
 type VDBPointRenderData
@@ -166,6 +167,7 @@ value vdbHalfToFloat
 value vdbInspect
 value vdbLevelSetMesh
 value vdbLevelSetMeshChunks
+value vdbLevelSetMeshDecimate
 value vdbPointRenderData
 value vdbPointRenderDataTransfer
 value vdbQuantize

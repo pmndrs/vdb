@@ -132,6 +132,13 @@ export type { VDBSampleCpuOptions } from "./cpu/sample-trilinear.js";
  */
 export { vdbLevelSetMesh, vdbLevelSetMeshChunks } from "./cpu/surface-nets.js";
 export type { VDBLevelSetMesh, VDBLevelSetMeshChunk, VDBLevelSetMeshChunkOptions, VDBLevelSetMeshOptions } from "./cpu/surface-nets.js";
+/**
+ * Fewer triangles for such a mesh (K3.7c-b): edge collapses in quadric-error order, each accepted only while the
+ * changed triangles stay within `error` voxels of the grid's iso surface at their sample points. Whole meshes and
+ * chunks (seams are kept).
+ */
+export { vdbLevelSetMeshDecimate } from "./cpu/mesh-decimate.js";
+export type { VDBLevelSetMeshDecimateOptions } from "./cpu/mesh-decimate.js";
 
 /**
  * Brick-majorant bounds for delta and ratio tracking (P1.2): the data the core's `majorant` WGSL profile

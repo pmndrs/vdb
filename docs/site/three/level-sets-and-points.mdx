@@ -150,6 +150,48 @@ for (const chunk of vdbLevelSetMeshChunks(levelSet, { chunkSize: 128, normals: t
 }
 ```
 
+### Decimating the mesh
+
+A surface-nets mesh has about two triangles per cell the surface crosses, which is more than a collision shape or an
+export needs. `vdbLevelSetMeshDecimate(image, mesh, { error })` removes vertices by edge collapses (in quadric-error
+order, Garland and Heckbert 1997) and lets the grid decide each one: a collapse happens only while the triangles it
+changes stay within `error` voxels (default 0.1) of the iso surface of the grid's trilinear field, keep facing outward
+and are not needles. It takes a `vdbLevelSetMesh` result or one chunk of `vdbLevelSetMeshChunks`, in world or index
+space, and returns the same shape with a subset of the input's vertices: positions and normals are unchanged, no vertex
+is new.
+
+{/* snippet: level-set-mesh-decimate */}
+```ts
+import { vdbLevelSetMesh, vdbLevelSetMeshDecimate } from '@pmndrs/vdb/tools';
+
+const fine = vdbLevelSetMesh(levelSet, { normals: true });
+// Collapse edges while the changed triangles stay within 0.1 voxel of the grid's zero surface
+// (checked at sample points on each triangle; between them up to about 5 % more was measured).
+const coarse = vdbLevelSetMeshDecimate(levelSet, fine, { error: 0.1 });
+console.log(fine.triangleCount, '->', coarse.triangleCount, 'triangles');
+// Same shape as the input: a subset of its vertices (positions and normals unchanged), new indices.
+// A triangle budget instead: vdbLevelSetMeshDecimate(levelSet, fine, { error: 0.5, targetTriangles: 20_000 });
+```
+
+At 0.1 voxel the test sphere goes from 17,424 to 1,874 triangles, a torus from 10,064 to 1,698 and the whole OpenVDB
+teapot (in 100 chunks) from 3.37 million to 108,000, with the measured distance to the surface at 0.100 to 0.107 voxel.
+
+What the bound means:
+
+- It is checked at sample points on each changed triangle (a lattice of at most 0.25 voxel, vertices included), not
+  everywhere. Between them up to about 5 % more was measured (2 % on float grids, 5.3 % on an Fp8 torus). It is not a
+  hard guarantee: pass a smaller `error` when you need a margin.
+- It is in voxels and against the level `isoValue` (default 0); pass the `isoValue` the mesh was made at.
+- Input triangles that are already farther away stay as they are. The mesher's triangles across a sharp crease can be
+  0.2 voxel off, so a box keeps its edge vertices (23 % of its triangles are left at 0.1).
+
+Vertices on an open boundary (a clip box, a chunk seam) and on non-manifold edges never move or go away, so each chunk
+can be decimated on its own and the chunks still join on equal positions into a closed mesh. `targetTriangles` stops
+early at a triangle count. The result is deterministic. It runs in JavaScript and samples the grid for every candidate,
+so it is slower than a mesh-only simplifier such as meshoptimizer, which you can run on the mesher's output instead
+(lock the borders for chunks); its error setting is its own quadric measure, not a distance to the level set (at 0.1 it
+measured 0.19 to 0.42 voxel on the same meshes).
+
 ### Shadows cost a trace per texel
 
 A mesh that casts a shadow draws into the shadow map with the same material, so the map is traced too: one
