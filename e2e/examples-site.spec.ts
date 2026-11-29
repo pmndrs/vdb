@@ -36,6 +36,7 @@ const DEMOS: DemoCase[] = [
   { n: "15", dir: "15-full-res-vs-dense", query: "?presentation=readback&still=1&quality=low&temporal=0&asset=smoke", ready: "ready" },
   { n: "16", dir: "16-streaming", query: "?presentation=readback&test=1&still=1&asset=smoke&quality=low&temporal=0", ready: "done" },
   { n: "17", dir: "17-raw-webgpu", query: "?presentation=readback&still=1&quality=low", ready: "ready" },
+  { n: "18", dir: "18-path-traced-cloud", query: "?presentation=readback&still=1&asset=sphere&size=96x54&spp=2", ready: "ready" },
 ];
 
 /** Where each demo's "source" link points. */

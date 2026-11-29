@@ -1,0 +1,497 @@
+/**
+ * Demo 18 · Path-traced cloud (EX1f): a progressive volumetric path tracer on raw WebGPU, written against the
+ * public API only (`@pmndrs/vdb` and `@pmndrs/vdb/tools`; examples/test/demo-18-imports.test.ts walks the graph).
+ * It shows what the core gives a path tracer:
+ *
+ *   - one `VDBGridPool` holds the volumes (one storage buffer in the kernel, a grid id per volume);
+ *   - `pool.buildMajorant(id, …)` builds, on the GPU, an upper bound of the density per brick of voxels;
+ *   - a generated WGSL module with `profile: 'majorant'` gives the kernel `vdbMajorantInit` / `vdbMajorantNext`
+ *     (segments of a ray, each with its bound) and `vdbSample` (the density at a point);
+ *   - the kernel (shader.ts) does delta tracking for the bounces and ratio tracking for the shadow rays on them.
+ *
+ * The "bounds" control swaps the bricks for the grid's one global bound (`pool.setMajorant(id, null)`: the same
+ * module then walks a single segment). The image stays the same; the lookups per path do not, and the heat-map
+ * views and the counters in the caption show it.
+ *
+ * Files: shader.ts (the WGSL), tracer.ts (pipelines, bind groups, the per-frame recording), presenter.ts (canvas or
+ * readback), checks.ts (`?test=1`: Beer-Lambert against the CPU sampler, a white furnace, bricks vs global).
+ *
+ * Query: `?asset=wdas|smoke|sphere|bunny`, `?bounds=global|4|8|16|32|64`, `?view=image|steps|lookups|nulls`,
+ * `?presentation=readback` (+ `?spp=N` samples before it shows, `?size=WxH`), `?still=1`, `?panel=0`,
+ * `?test=1` (runs the checks into `__DEMO18__.info.checks`; `?mutate=majorant` breaks the kernel on purpose).
+ */
+import "../webgpu-gate.js";
+import { fixtureUrl, HOSTED } from "../assets.js";
+import { VDBGridPool, vdbCheckModule, type VDBGridInfo } from "@pmndrs/vdb";
+import { NvdbFile, buildFromVdb, parseVdb } from "@pmndrs/vdb/tools";
+import { MiB, PRESENTATION, STILL, fetchWithProgress, mountShowcase, params, probe, snapshotOf, type Control } from "../showcase-ui.js";
+import { runChecks } from "./checks.js";
+import { createPresenter } from "./presenter.js";
+import { MAX_LOOKUPS, VIEWS, type View } from "./shader.js";
+import { MODULE_OPTIONS, PathTracer, type PathCounters, type TraceInput, type Vec3 } from "./tracer.js";
+
+const ui = mountShowcase({
+  number: "18",
+  title: "Path-traced cloud",
+  blurb:
+    "A small path tracer follows light through the cloud, bounce by bounce, and the picture clears up as samples add up. The library tells it how dense each brick of the cloud can be at most, so it steps over empty space and reads the cloud only where it has to. Set <b>bounds</b> to one global limit and watch the lookups per path climb.",
+  stateKey: "__DEMO18__",
+});
+const state = ui.state;
+
+const TEST = params.get("test") === "1";
+const FOV = (40 * Math.PI) / 180;
+/** The accumulation stops here (the image is as clean as an 8-bit canvas shows). */
+const MAX_SAMPLES = 4096;
+/** The count per path at the top of the heat-map scale. */
+const HEAT_MAX = 256;
+
+// ------------------------------------------------------------------------------------------------ volumes
+
+interface Asset {
+  key: string;
+  label: string;
+  url: string;
+  /** Where the density slider starts: the optical depth through the volume's longest side at its peak value. */
+  density: number;
+  /** Not in the hosted set: offered only when the file is there. */
+  local?: boolean;
+}
+const ASSETS: Asset[] = [
+  { key: "wdas", label: "WDAS cloud", url: fixtureUrl("wdas/wdas_cloud_quarter_fp8.nvdb"), density: 150 },
+  { key: "smoke", label: "OpenVDB smoke", url: fixtureUrl("vdb-samples/smoke.vdb"), density: 40 },
+  { key: "sphere", label: "Fog sphere", url: fixtureUrl("primitives/sphere_fog_float.nvdb"), density: 12 },
+  { key: "bunny", label: "Bunny cloud (local file)", url: fixtureUrl("vdb-samples/bunny_cloud.vdb"), density: 80, local: true },
+];
+
+/** `global`: the grid's one bound; a number: bricks of 2^n voxels per side. */
+type Bounds = "global" | "2" | "3" | "4" | "5" | "6";
+const BOUNDS: { value: Bounds; label: string; query: string }[] = [
+  { value: "2", label: "bricks of 4³ voxels", query: "4" },
+  { value: "3", label: "bricks of 8³ voxels", query: "8" },
+  { value: "4", label: "bricks of 16³ voxels", query: "16" },
+  { value: "5", label: "bricks of 32³ voxels", query: "32" },
+  { value: "6", label: "bricks of 64³ voxels", query: "64" },
+  { value: "global", label: "one global limit", query: "global" },
+];
+
+/** A volume in the pool, with what the page needs to frame and scale it. */
+interface Volume {
+  asset: Asset;
+  id: number;
+  /** The NanoVDB image (kept for the CPU twin of `?test=1`). */
+  image: Uint32Array;
+  info: VDBGridInfo;
+  /** The bounds its majorant range holds now (`null`: not set yet). */
+  bounds: Bounds | null;
+  center: Vec3;
+  /** Its world box's longest side and diagonal. */
+  side: number;
+  diagonal: number;
+  /** The largest density value in the grid. */
+  peak: number;
+}
+
+const numberParam = (name: string, fallback: number): number => {
+  const v = Number(params.get(name));
+  return params.has(name) && Number.isFinite(v) ? v : fallback;
+};
+
+/** The adjustable state (controls write it, the frame reads it). */
+const look = {
+  asset: params.get("asset") ?? "",
+  bounds: (BOUNDS.find((b) => b.query === params.get("bounds"))?.value ?? "3") as Bounds,
+  view: (VIEWS.includes(params.get("view") as View) ? params.get("view") : "image") as View,
+  /** Optical depth through the volume's longest side at its peak density. */
+  density: numberParam("density", 0), // 0: the volume's own default
+  albedo: numberParam("albedo", 1),
+  anisotropy: numberParam("g", 0.7),
+  sunElevation: 38,
+  sunAzimuth: 140,
+  bounces: numberParam("bounces", 128),
+  exposure: 1,
+  /** Rendered pixels per canvas pixel, per axis. */
+  scale: numberParam("scale", 0.5),
+};
+const SUN_COLOR: Vec3 = [1.0, 0.92, 0.8];
+const SUN_STRENGTH = 10;
+const SKY = { zenith: [0.07, 0.17, 0.5] as Vec3, horizon: [0.38, 0.52, 0.78] as Vec3, ground: [0.1, 0.095, 0.085] as Vec3 };
+
+async function main(): Promise<void> {
+  //* 1. The host's device, with the limits the pool may grow into, and where the frames go.
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("No WebGPU adapter.");
+  state.adapter = [adapter.info.vendor, adapter.info.architecture, adapter.info.description].filter(Boolean).join(" ");
+  const device = await adapter.requestDevice({ requiredLimits: VDBGridPool.requiredLimits(adapter) });
+  device.addEventListener("uncapturederror", (e) => {
+    const message = (e as GPUUncapturedErrorEvent).error.message;
+    state.uncaptured.push(message);
+    ui.fail(`WebGPU: ${message}`);
+  });
+  const canvas = document.createElement("canvas");
+  canvas.style.cssText = "display:block;width:100%;height:100%;touch-action:none;cursor:grab";
+  ui.app.append(canvas);
+  const presenter = createPresenter(device, canvas, PRESENTATION);
+
+  //* 2. One pool for every volume, and the kernel compiled against it (one generated module, one binding).
+  const pool = await VDBGridPool.create(device, { label: "demo-18 volumes" });
+  ui.status("compiling the path tracer…", null);
+  const tracer = await PathTracer.create(device, pool, presenter.format, TEST ? mutation() : undefined);
+
+  //* 3. Volumes load on demand and stay in the pool; the kernel picks one by id.
+  const volumes = new Map<string, Volume>();
+  async function loadVolume(asset: Asset): Promise<Volume> {
+    const loaded = volumes.get(asset.key);
+    if (loaded) return loaded;
+    const bytes = await fetchWithProgress(asset.url, (got, total) => ui.status(`loading ${asset.label}… ${MiB(got)}`, total ? got / total : null));
+    ui.status(`reading ${asset.label}…`, null);
+    await new Promise((r) => setTimeout(r, 0)); // let the status line draw before the parse blocks the page
+    let image: Uint32Array;
+    if (asset.url.endsWith(".nvdb")) {
+      image = NvdbFile.fromArrayBuffer(bytes).gridImage(0);
+    } else {
+      const grid = parseVdb(bytes).grids.find((g) => g.valueType === "float");
+      if (!grid) throw new Error(`${asset.url}: no float grid`);
+      image = buildFromVdb(grid);
+    }
+    // add() stages the image; the next pool.update(encoder) uploads it (and may grow the buffer).
+    let id = pool.add(image, { label: asset.key });
+    let info = pool.info(id);
+    if (!info.hasStats) throw new Error(`${asset.label}: the grid has no min/max statistics, so it has no global bound.`);
+    if (info.valueMax > Math.max(info.rootMax, 0)) {
+      // The pool's default global bound covers the tree's background too. The kernel's module reads 0 outside the
+      // grid's box (outside: 'zero'), so the largest stored value is enough, and a fair "one global limit".
+      pool.remove(id);
+      id = pool.add(image, { label: asset.key, valueMax: Math.max(info.rootMax, 0) });
+      info = pool.info(id);
+    }
+    vdbCheckModule(pool, MODULE_OPTIONS); // throws if the kernel's module cannot decode this grid's type
+    const { min, max } = info.worldBBox;
+    const sides = [0, 1, 2].map((k) => max[k]! - min[k]!);
+    const volume: Volume = {
+      asset,
+      id,
+      image,
+      info,
+      bounds: null,
+      center: [0, 1, 2].map((k) => (min[k]! + max[k]!) / 2) as Vec3,
+      side: Math.max(...sides),
+      diagonal: Math.hypot(...sides),
+      peak: info.valueMax,
+    };
+    volumes.set(asset.key, volume);
+    return volume;
+  }
+
+  /**
+   * The bounds the walk uses. Bricks are built on the GPU by the next `pool.update(encoder)`, for the same
+   * `outside` as the module. Without a brick range the same module walks one segment with the grid's global bound.
+   */
+  function applyBounds(volume: Volume, bounds: Bounds): void {
+    if (volume.bounds === bounds) return;
+    if (bounds === "global") pool.setMajorant(volume.id, null);
+    else pool.buildMajorant(volume.id, { brickLog2: Number(bounds), outside: "zero" });
+    volume.bounds = bounds;
+    volume.info = pool.info(volume.id);
+  }
+
+  // The asset list: the hosted set, plus local-only files that are there.
+  const offered: Asset[] = [];
+  for (const asset of ASSETS) {
+    if (asset.local ? !HOSTED && (await probe(asset.url)) : asset.key === look.asset || (await probe(asset.url))) offered.push(asset);
+  }
+  if (offered.length === 0) throw new Error("No volume found. Run pnpm fixtures:bake (the fog sphere) or pnpm fixtures:vdb-samples (the smoke).");
+  if (!offered.some((a) => a.key === "wdas")) ui.note("WDAS cloud not found (fixtures/wdas/, local only): showing another volume.");
+  let volume = await loadVolume(offered.find((a) => a.key === look.asset) ?? offered[0]!);
+  look.asset = volume.asset.key;
+  if (!(look.density > 0)) look.density = volume.asset.density;
+
+  //* 4. Camera: an orbit around the volume.
+  const orbit = { yaw: 0.5, pitch: 0.12, distance: 1, target: [0, 0, 0] as Vec3 };
+  function frameVolume(v: Volume): void {
+    orbit.target = [...v.center];
+    orbit.distance = 1.25 * v.diagonal;
+  }
+  frameVolume(volume);
+  if (TEST) orbit.distance = 0.8 * volume.diagonal; // closer: most rays of the checks cross the volume
+
+  function traceInput(): TraceInput {
+    const { yaw, pitch, distance, target } = orbit;
+    const back: Vec3 = [Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw)];
+    const eye = target.map((v, k) => v + back[k]! * distance) as Vec3;
+    const forward = back.map((v) => -v) as Vec3;
+    const right = normalize(cross(forward, [0, 1, 0]));
+    const up = cross(right, forward);
+    const e = (look.sunElevation * Math.PI) / 180;
+    const a = (look.sunAzimuth * Math.PI) / 180;
+    return {
+      grid: volume.id,
+      camera: { eye, right, up, forward, tanHalfFov: Math.tan(FOV / 2) },
+      // "density" is an optical depth, so the same number looks alike on every volume, whatever its units
+      sigma: look.density / (volume.side * volume.peak),
+      anisotropy: look.anisotropy,
+      albedo: look.albedo,
+      toSun: [Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)],
+      sun: SUN_COLOR.map((c) => c * SUN_STRENGTH) as Vec3,
+      sky: SKY,
+      maxScatters: look.bounces,
+    };
+  }
+
+  //* 5. The frame. One encoder: pool.update first, then the kernel that reads the pool, then the present pass.
+  const fixedSize = /^(\d+)x(\d+)$/.exec(params.get("size") ?? (TEST ? "64x36" : ""));
+  let restart = true; // something the image depends on changed: start the accumulation again
+  let redraw = true; // only the present pass needs to run again
+  let inFlight = false;
+  let counters: PathCounters | null = null;
+
+  /** Records and submits one frame: one more sample per pixel (unless `sample` is false), then the present pass. */
+  async function renderFrame(o: { sample?: boolean; present?: boolean; input?: TraceInput } = {}): Promise<void> {
+    inFlight = true;
+    try {
+      const size = presenter.resize();
+      const width = fixedSize ? Number(fixedSize[1]) : Math.max(16, Math.round(size.width * look.scale));
+      const height = fixedSize ? Number(fixedSize[2]) : Math.max(16, Math.round(size.height * look.scale));
+      if (width !== tracer.width || height !== tracer.height) tracer.resize(width, height);
+      applyBounds(volume, look.bounds);
+      if (restart) tracer.reset();
+      restart = false;
+      redraw = false;
+
+      const encoder = device.createCommandEncoder({ label: "demo-18 frame" });
+      pool.update(encoder); // uploads staged grids and records the staged majorant builds
+      const traced = (o.sample ?? true) && tracer.samples < MAX_SAMPLES;
+      if (traced) tracer.trace(encoder, o.input ?? traceInput());
+      if (o.present ?? true) {
+        tracer.present(encoder, presenter.view(), { view: look.view, exposure: look.exposure, heatMax: HEAT_MAX });
+        presenter.afterPass(encoder);
+      }
+      device.queue.submit([encoder.finish()]); // submitted before the next pool.update
+      await device.queue.onSubmittedWorkDone();
+      if (o.present ?? true) await presenter.show();
+      if (traced) counters = (await tracer.counters()) ?? counters;
+      if (pool.lastError) throw pool.lastError;
+      state.frames++;
+      describe();
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  function describe(): void {
+    const info = volume.info;
+    const dims = info.majorantDims;
+    const side = volume.bounds && volume.bounds !== "global" ? 2 ** Number(volume.bounds) : 0;
+    const bounds = dims && side ? `bricks of ${side}³ voxels, ${dims.join(" × ")} of them, built on the GPU` : "one global limit (no bricks)";
+    const c = counters;
+    state.info = {
+      ...state.info,
+      asset: volume.asset.key,
+      gridType: info.type,
+      bounds: volume.bounds,
+      hasBrickMajorant: info.hasBrickMajorant,
+      majorantOnGpu: info.majorantOnGpu,
+      majorantDims: dims,
+      size: [tracer.width, tracer.height],
+      samples: tracer.samples,
+      view: look.view,
+      counters: c,
+      poolBytes: pool.byteLength,
+      poolVersion: pool.version,
+    };
+    const scale = look.view === "image" ? "" : `\nheat map: black is 0, white is ${HEAT_MAX} or more per path (log scale)`;
+    ui.stats(
+      `${state.adapter || "WebGPU"}\n` +
+        `${volume.asset.label} · ${info.type} · ${MiB(pool.byteLength)} pool\n` +
+        `bounds: ${bounds}\n` +
+        `${tracer.width} × ${tracer.height} · ${tracer.samples} samples per pixel${tracer.samples >= MAX_SAMPLES ? " (done)" : ""}\n` +
+        (c
+          ? `per path: ${c.steps.toFixed(1)} steps through the bounds · ${c.lookups.toFixed(1)} density lookups (${(c.lookups - c.scatters).toFixed(1)} null) · ${c.scatters.toFixed(1)} bounces` +
+            (c.truncated > 0.0005 ? `\n${(c.truncated * 100).toFixed(1)} % of paths cut short (max bounces, or ${MAX_LOOKUPS} lookups)` : "")
+          : "per path: …") +
+        scale,
+    );
+  }
+
+  //* Controls (the gallery strip). Anything the light depends on restarts the accumulation.
+  const changed = (): void => void (restart = true);
+  let densityControl: Control<number> | null = null;
+  if (!TEST) {
+    ui.select("asset", "volume", offered.map((a) => ({ value: a.key, label: a.label })), look.asset, (key) => {
+      look.asset = key;
+      void switchVolume(offered.find((a) => a.key === key)!);
+    });
+    ui.select<Bounds>("bounds", "bounds", BOUNDS, look.bounds, (v) => {
+      look.bounds = v;
+      changed();
+    });
+    ui.select<View>(
+      "view",
+      "show",
+      [
+        { value: "image", label: "the image" },
+        { value: "steps", label: "steps through the bounds" },
+        { value: "lookups", label: "density lookups" },
+        { value: "nulls", label: "null collisions" },
+      ],
+      look.view,
+      (v) => {
+        look.view = v;
+        redraw = true;
+      },
+    );
+    densityControl = ui.range("density", "density", 2, 400, 1, look.density, (v) => ((look.density = v), changed()));
+    ui.range("albedo", "albedo", 0.5, 1, 0.01, look.albedo, (v) => ((look.albedo = v), changed()));
+    ui.range("anisotropy", "anisotropy", -0.5, 0.95, 0.01, look.anisotropy, (v) => ((look.anisotropy = v), changed()));
+    ui.range("elevation", "sun elevation", -10, 90, 1, look.sunElevation, (v) => ((look.sunElevation = v), changed()), (v) => `${v}°`);
+    ui.range("azimuth", "sun azimuth", -180, 180, 1, look.sunAzimuth, (v) => ((look.sunAzimuth = v), changed()), (v) => `${v}°`);
+    ui.range("bounces", "max bounces", 1, 512, 1, look.bounces, (v) => ((look.bounces = v), changed()));
+    ui.range("exposure", "exposure", 0.2, 3, 0.05, look.exposure, (v) => ((look.exposure = v), (redraw = true)));
+    ui.select(
+      "scale",
+      "resolution",
+      [
+        { value: "1", label: "full" },
+        { value: "0.5", label: "half" },
+        { value: "0.25", label: "quarter" },
+      ],
+      String(look.scale),
+      (v) => ((look.scale = Number(v)), changed()),
+    );
+  }
+
+  let switching = false;
+  async function switchVolume(asset: Asset): Promise<void> {
+    switching = true;
+    try {
+      while (inFlight) await new Promise((r) => requestAnimationFrame(r));
+      volume = await loadVolume(asset);
+      frameVolume(volume);
+      look.density = asset.density;
+      densityControl?.set(asset.density);
+      ui.status("");
+      changed();
+    } finally {
+      switching = false;
+    }
+  }
+
+  //* Orbit: drag to turn, wheel to zoom. A moved camera restarts the accumulation.
+  if (!TEST) {
+    canvas.addEventListener("pointerdown", (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      canvas.style.cursor = "grabbing";
+    });
+    canvas.addEventListener("pointerup", (e) => {
+      canvas.releasePointerCapture(e.pointerId);
+      canvas.style.cursor = "grab";
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!canvas.hasPointerCapture(e.pointerId)) return;
+      orbit.yaw -= e.movementX * 0.006;
+      orbit.pitch = Math.max(-1.4, Math.min(1.4, orbit.pitch + e.movementY * 0.006));
+      changed();
+    });
+    canvas.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        orbit.distance = Math.max(0.3 * volume.diagonal, Math.min(6 * volume.diagonal, orbit.distance * Math.exp(e.deltaY * 0.001)));
+        changed();
+      },
+      { passive: false },
+    );
+    window.addEventListener("resize", changed);
+  }
+
+  //* First frame: uploads the grid (the pool grows to fit it) and builds its bricks; confirm the growth held.
+  ui.status("first frame…", null);
+  await renderFrame();
+  await pool.settled();
+  ui.status("");
+  state.loading = false;
+
+  if (TEST) {
+    //* `?test=1`: the correctness checks (checks.ts), then one more image for the screenshot.
+    const checks = await runChecks({
+      tracer,
+      volume,
+      base: traceInput(),
+      samples: numberParam("checkSpp", 16),
+      setBounds: (bounds) => applyBounds(volume, bounds === "bricks" ? "3" : "global"),
+      // one sample per submit: each sample's uniforms are written to the queue
+      sample: async (input) => {
+        const encoder = device.createCommandEncoder({ label: "demo-18 check" });
+        pool.update(encoder);
+        tracer.trace(encoder, input);
+        device.queue.submit([encoder.finish()]);
+        return (await tracer.counters())!;
+      },
+    });
+    restart = true;
+    for (let i = 0; i < numberParam("spp", 8); i++) await renderFrame({ present: false });
+    await renderFrame({ sample: false });
+    state.info = { ...state.info, checks, snapshot: presenter.last ? snapshotOf(presenter.last, canvas.width, canvas.height) : null };
+    (state as unknown as { done: boolean }).done = true;
+  } else if (PRESENTATION === "direct" && !STILL) {
+    // Progressive: one sample per pixel per animation frame, until the image is done.
+    const loop = (): void => {
+      if (ui.error) return;
+      requestAnimationFrame(loop);
+      if (inFlight || switching) return;
+      if (restart || redraw || tracer.samples < MAX_SAMPLES) renderFrame().catch((e) => ui.fail(e));
+    };
+    requestAnimationFrame(loop);
+  } else {
+    // A still (and readback without ?test): a few samples, shown once; again when a control changes.
+    const still = async (): Promise<void> => {
+      if (inFlight || switching) return;
+      const fresh = restart;
+      for (let i = fresh ? 0 : tracer.samples; i < numberParam("spp", 8); i++) await renderFrame({ present: false });
+      await renderFrame({ sample: false });
+      if (restart || redraw) await still();
+    };
+    await still();
+    state.info = { ...state.info, snapshot: presenter.last ? snapshotOf(presenter.last, canvas.width, canvas.height) : null };
+    const again = (): void => void still().catch((e) => ui.fail(e));
+    ui.strip.addEventListener("input", again);
+    ui.strip.addEventListener("change", again);
+  }
+  state.ready = true;
+
+  //* Teardown: let submitted work finish, then free what the page and the pool allocated.
+  window.addEventListener("pagehide", () => {
+    void device.queue.onSubmittedWorkDone().then(() => {
+      tracer.dispose();
+      pool.dispose();
+      presenter.dispose();
+      device.destroy(); // the host made the device, so the host destroys it
+    });
+  });
+}
+
+/**
+ * `?test=1&mutate=majorant`: halves the bound the trackers use, so tentative collisions miss real density. The
+ * e2e runs it to prove the checks can fail (delta tracking is biased by any bound that is too small).
+ */
+function mutation(): ((wgsl: string) => string) | undefined {
+  const name = params.get("mutate");
+  if (!name) return undefined;
+  if (name !== "majorant") throw new Error(`unknown ?mutate=${name}`);
+  return (wgsl) => {
+    const patched = wgsl.replaceAll("let majorant = segment.z * sigma;", "let majorant = segment.z * sigma * 0.5;");
+    if (patched === wgsl) throw new Error("?mutate=majorant matched nothing in the kernel");
+    return patched;
+  };
+}
+
+function cross(a: Vec3, b: Vec3): Vec3 {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+function normalize(v: Vec3): Vec3 {
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return [v[0] / n, v[1] / n, v[2] / n];
+}
+
+main().catch((e: unknown) => ui.fail(e));
