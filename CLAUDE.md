@@ -1116,6 +1116,22 @@ From v1; details in docs/archive/handoffs/.
   shader for 20–150 s after that): a screenshot or a "drawn" check waits for `__DEMO06__.frames ≥ 1`
   (`__DEMO07__.ready` is set by the first presented frame). Demo 05 fetches the whole EmberGen pack (70 MB, 100 frames)
   before it draws when the pack is there (the hosted site ships it); `?src=synthetic` is the instant path.
+- EX1f: `fixtures/primitives/` and `fixtures/half/` are committed directories (their sidecars), so a fresh worktree
+  cannot symlink them whole: link the main checkout's `.nvdb` files into them one by one (`ln -sf`), or a demo fails with
+  `fetch /fixtures/primitives/…: 404`, which reads like a missing bake.
+- The pool's default `valueMax` is `max(root max, background)`: on the fog primitives (background 3) the `'global'`
+  majorant is 3× the largest value a module with `outside: 'zero'` can read. For a fair bricks-vs-global comparison add
+  the grid with `valueMax: info.rootMax` (demo 18 adds, reads `info`, removes and adds again: there is no setter).
+- Ratio tracking with a tight bound is a coin inside uniform fog (density = majorant, so one tentative collision
+  zeroes the weight): its per-pixel variance estimated from 16 samples is 0 wherever no ray got through, and a k·σ
+  gate on it flags 15 % of pixels. Gate both trackers with the binomial bound `T (1 − T) / n` (demo 18 `checks.ts`).
+  A bound that is too small also biases a ratio tracker that has Russian roulette on small weights (it kills the
+  negative ones): demo 18's `?mutate=majorant` moves ratio and delta alike.
+- With the `'global'` walk a ray is ONE majorant segment, so "steps through the bounds" go DOWN without bricks; the
+  cost that bricks cut is the density lookups (WDAS on Metal: 11.8 vs 58.0 per path). Compare lookups, not steps.
+- WDAS values sit far below the grid's peak: an optical depth of 40 at the peak across the box is a thin haze (0.7
+  bounces per path over the frame, 2.5 at 150); demo 18 starts it at 150. A kernel that writes its uniforms with `queue.writeBuffer` takes one
+  sample per submit: two `trace()` calls in one encoder both read the last write.
 - `kill <pid>` of a node script that owns a Playwright browser leaves the headless shell running (ppid 1, cwd = the
   script's cwd): give ad-hoc Playwright scripts a SIGTERM handler that closes the browser. `pkill -f <path>` does not
   match a script started with a relative path (`node shoot.mjs`): find the pid with `ps` and its cwd with `lsof`.
