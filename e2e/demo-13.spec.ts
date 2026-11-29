@@ -16,6 +16,8 @@ interface Snapshot {
   height: number;
   mean: [number, number, number];
   thumb: number[];
+  /** 96 × 54 grey thumbnail. */
+  fine: number[];
 }
 
 test.use({ viewport: { width: 480, height: 320 } });
@@ -82,6 +84,45 @@ test.describe("demo 13 — level-set gallery", () => {
 
     const after = (await page.evaluate(() => window.__DEMO13__))!;
     expect(after.uncaptured, detail()).toEqual([]);
+    expect(errors, detail()).toEqual([]);
+  });
+
+  // G13c-a1: antialiasing at rest (jittered accumulation, examples/src/demos/jitter-accumulator.ts; its exactness is
+  // gated in k3-levelset.spec.ts "G13c-a1 jitter accumulation").
+  test("antialias at rest: a still camera averages 16 jittered frames, a change starts over, the toggle draws plainly", async ({ page }) => {
+    const errors = collectErrors(page);
+    const state = await open(page, "gallery=0");
+    const detail = () => JSON.stringify({ state, errors }, null, 2);
+    test.skip(state.error?.includes("No level-set fixtures") === true, "fixtures/vdb-samples/icosahedron.vdb missing (pnpm fixtures:vdb-samples)");
+    expect(state.error, detail()).toBeUndefined();
+    type Aa = { on: boolean; samples: number; count: number };
+    const aa = async () => (await page.evaluate(() => window.__DEMO13__!.info.aa)) as Aa;
+    const converged = async () =>
+      page.waitForFunction(() => window.__DEMO13__!.error !== undefined || (window.__DEMO13__!.info.aa as Aa).count >= 16, undefined, { timeout: 300_000 });
+    expect(await aa(), detail()).toMatchObject({ on: true, samples: 16 });
+    await converged();
+    const still = await settle(page, 2);
+    expect(await aa(), detail()).toMatchObject({ on: true, count: 16 });
+    // A material change resets the mean (refreshShadows' frames), then it converges again.
+    await page.selectOption("#ctl-material", "chrome");
+    // (info.aa is written before each frame, so the frame after the reset reports it.)
+    await settle(page, 2);
+    expect((await aa()).count, detail()).toBeLessThan(16);
+    await converged();
+    const chrome = await settle(page, 2);
+    // Off: the plain frame. The converged one differs from it only on edges (a thumbnail barely moves) and is not dark or
+    // untoned (the mean stays within a few levels).
+    await page.locator("#ctl-aa").uncheck();
+    const plain = await settle(page, 2);
+    expect(await aa(), detail()).toMatchObject({ on: false, count: 0 });
+    const fineDiff = chrome.fine.reduce((s, v, i) => s + Math.abs(v - plain.fine[i]!), 0) / chrome.fine.length;
+    console.log(
+      `demo 13 AA at rest: converged vs plain thumb ${thumbDiff(chrome, plain).toFixed(3)}, fine ${fineDiff.toFixed(3)}, means ${chrome.mean.map((v) => v.toFixed(1))} / ${plain.mean.map((v) => v.toFixed(1))}; porcelain vs chrome ${thumbDiff(still, chrome).toFixed(2)}`,
+    );
+    expect(thumbDiff(still, chrome), detail()).toBeGreaterThan(1);
+    expect(thumbDiff(chrome, plain), detail()).toBeLessThan(1.5);
+    for (let c = 0; c < 3; c++) expect(Math.abs(chrome.mean[c]! - plain.mean[c]!), detail()).toBeLessThan(3);
+    expect((await page.evaluate(() => window.__DEMO13__))!.uncaptured, detail()).toEqual([]);
     expect(errors, detail()).toEqual([]);
   });
 

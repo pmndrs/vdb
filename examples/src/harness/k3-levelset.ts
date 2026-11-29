@@ -35,11 +35,12 @@
  * `?maxSamples=`, `?normalStep=` (0: the trilinear cell's exact gradient, G13c-a), `?file=` (another level set or point `.vdb` under /fixtures/).
  * G13c-a: `&sparkle=4&sparkleArms=base,aa,h0,x2` (candidate arms, `sparkleArmsCheck`), `&sparkleEnv=studio|shore` (demo 13's
  * lighting), `&sparkleDiag=1` (each speck against the brute-force trace), `&sparkleImages=1`, `&sparkleShow=<arm>|ref`.
+ * G13c-a1 arms: `j4` / `j16` (demo 13's jittered rest accumulation), `t<n>` (three's TRAA after n frames).
  * Results: `window.__VDB_K3_LEVELSET__` (e2e/k3-levelset.spec.ts writes PNGs to artifacts/k3/ours-step7/).
  */
 import * as THREE from "three";
 import { installWgslPatch, type VDBWgslPatches } from "./wgsl-patch.js";
-import { Mesh, PhysicalLightingModel, PMREMGenerator, WebGPURenderer } from "three/webgpu";
+import { Mesh, PhysicalLightingModel, PMREMGenerator, RenderPipeline, WebGPURenderer } from "three/webgpu";
 import * as TSL from "three/tsl";
 import { VDBGridPool } from "@pmndrs/vdb";
 import { VDBGridNode, VDBLevelSetMaterial, VDBLevelSetPhysicalMaterial, VDBPoints, vdbProxyGeometry, type VDBTslNode } from "@pmndrs/vdb/three";
@@ -70,6 +71,8 @@ import { renderLevelSetCore, renderPointsCore, spriteProbe, type SpriteMutation 
 import { aces } from "../demos/showcase-ui.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { UltraHDRLoader } from "three/addons/loaders/UltraHDRLoader.js";
+import { traa } from "three/addons/tsl/display/TRAANode.js";
+import { JitterAccumulator } from "../demos/jitter-accumulator.js";
 
 type V3 = [number, number, number];
 
@@ -1254,19 +1257,32 @@ interface SparkleArmSpec {
   maxSamples: number;
   /** `x<k>`: k×k rays per pixel, box-averaged (a device pixel ratio of k, resolved before tone mapping). Default 1. */
   scale: number;
+  /**
+   * G13c-a1 `j<n>`: demo 13's jittered rest accumulation (`JitterAccumulator`, n = 4: the 2×2 grid, 16: the 4×4 grid):
+   * the plain frame, then n jittered frames averaged in linear colour. 0: off.
+   */
+  accumulate: number;
+  /** G13c-a1 `t<n>`: three r187's TRAA (`TRAANode`, its Halton jitter, static camera) after n frames. 0: off. */
+  traa: number;
 }
 
-/** Arm names are tokens joined by `_` (not `+`: URLSearchParams decodes it as a space): `base`, `aa`, `h<x>`, `s<n>`, `x<k>`. */
+/**
+ * Arm names are tokens joined by `_` (not `+`: URLSearchParams decodes it as a space): `base`, `aa`, `h<x>`, `s<n>`, `x<k>`,
+ * `j<n>`, `t<n>`.
+ */
 function parseSparkleArm(name: string): SparkleArmSpec {
-  const spec: SparkleArmSpec = { name, aa: false, normalStep: 1, maxSamples: 512, scale: 1 };
+  const spec: SparkleArmSpec = { name, aa: false, normalStep: 1, maxSamples: 512, scale: 1, accumulate: 0, traa: 0 };
   for (const token of name.split("_")) {
     if (token === "base") continue;
     else if (token === "aa") spec.aa = true;
     else if (/^h[0-9.]+$/.test(token)) spec.normalStep = Number(token.slice(1));
     else if (/^s[0-9]+$/.test(token)) spec.maxSamples = Number(token.slice(1));
     else if (/^x[0-9]+$/.test(token)) spec.scale = Number(token.slice(1));
-    else throw new Error(`?sparkleArms: unknown token '${token}' in '${name}' (base, aa, h<x>, s<n>, x<k>)`);
+    else if (/^j[0-9]+$/.test(token)) spec.accumulate = Number(token.slice(1));
+    else if (/^t[0-9]+$/.test(token)) spec.traa = Number(token.slice(1));
+    else throw new Error(`?sparkleArms: unknown token '${token}' in '${name}' (base, aa, h<x>, s<n>, x<k>, j<n>, t<n>)`);
   }
+  if ([spec.scale > 1, spec.accumulate > 0, spec.traa > 0].filter(Boolean).length > 1) throw new Error(`?sparkleArms: '${name}' combines x, j and t`);
   return spec;
 }
 
@@ -1411,7 +1427,10 @@ async function sparkleArmsCheck(
     const l = lum(img, i);
     return l / (1 + l);
   };
-  const OFFSETS: [number, number][] = [[-0.375, -0.125], [-0.125, 0.375], [0.125, -0.375], [0.375, 0.125], [-0.25, 0.25], [0.25, -0.25], [0, 0.4375], [0.4375, 0]];
+  // G13c-a1 `&sparkleOffsets=n`: flicker over the first n offsets only (TRAA arms render many frames per offset).
+  const OFFSETS: [number, number][] = (
+    [[-0.375, -0.125], [-0.125, 0.375], [0.125, -0.375], [0.375, 0.125], [-0.25, 0.25], [0.25, -0.25], [0, 0.4375], [0.4375, 0]] as [number, number][]
+  ).slice(0, Number(params.get("sparkleOffsets") ?? 8));
   const hit = new Uint8Array(W * H).fill(1);
   /** Misses with at least 6 of 8 neighbours hit (so a hole, not the silhouette): they are not interior, so count them here. */
   const holesOf = (img: Float32Array): number[] => {
@@ -1477,6 +1496,61 @@ async function sparkleArmsCheck(
     }
     return out;
   };
+  /**
+   * G13c-a1: one arm's frame at a sub-pixel offset: `x<k>` box-averages a k×k render; `j<n>` runs demo 13's
+   * `JitterAccumulator` (the plain frame, then n jittered samples) with the offset as its fixed shift; `t<n>` renders n
+   * frames through a `RenderPipeline` with three's TRAA (its own Halton jitter, plus the offset), linear output.
+   */
+  const renderArm = async (scene: THREE.Scene, spec: SparkleArmSpec, ox = 0, oy = 0): Promise<Float32Array> => {
+    if (spec.accumulate === 0 && spec.traa === 0) return boxDown(await render(scene, spec.scale, ox, oy), spec.scale);
+    const rt = new THREE.RenderTarget(W, H, { type: THREE.HalfFloatType, depthBuffer: false, samples: 0 });
+    renderer.setClearColor(0x000000, 0);
+    camera.clearViewOffset();
+    if (spec.accumulate > 0) {
+      const acc = new JitterAccumulator(renderer, { samples: spec.accumulate, offset: [ox, oy] });
+      // Fail-before mutations of the G13c-a1 gate: the pattern off the supersampled frame's sub-pixel centres by a quarter
+      // pixel (`jitter-shift`), or every sample at the pixel centre (`jitter-off`: the plain frame).
+      for (const o of acc.pattern) {
+        if (MUTATE === "jitter-shift") o.splice(0, 2, o[0] + 0.25, o[1] + 0.25);
+        if (MUTATE === "jitter-off") o.splice(0, 2, 0, 0);
+      }
+      for (let f = 0; f <= spec.accumulate; f++) acc.render(scene, camera, rt);
+      if (!acc.converged) throw new Error(`jitter accumulation: ${acc.count} of ${spec.accumulate} samples`);
+      acc.dispose();
+    } else {
+      const { pass, mrt, output, velocity } = TSL as unknown as Record<string, VDBTslNode>;
+      const scenePass = pass(scene, camera, { samples: 0 });
+      scenePass.setMRT(mrt({ output, velocity }));
+      const node = traa(scenePass.getTextureNode("output"), scenePass.getTextureNode("depth"), scenePass.getTextureNode("velocity"), camera) as unknown as {
+        setViewOffset(w: number, h: number): void;
+        dispose(): void;
+      };
+      // The arm's fixed offset on top of TRAA's own jitter.
+      const setViewOffset = node.setViewOffset.bind(node);
+      node.setViewOffset = (w, h) => {
+        setViewOffset(w, h);
+        const v = camera.view!;
+        camera.setViewOffset(v.fullWidth, v.fullHeight, v.offsetX + ox, v.offsetY + oy, v.width, v.height);
+      };
+      const pipeline = new RenderPipeline(renderer, node as never);
+      pipeline.outputColorTransform = false;
+      const nodeFrame = (renderer as unknown as { _nodes: { nodeFrame: { update(): void } } })._nodes.nodeFrame;
+      for (let f = 0; f < spec.traa; f++) {
+        // three advances its node frame once per animation frame; these renders run back to back, so advance it here
+        // (TRAA's resolve is a once-per-frame update).
+        nodeFrame.update();
+        renderer.setRenderTarget(rt);
+        pipeline.render();
+        renderer.setRenderTarget(null);
+      }
+      pipeline.dispose();
+      node.dispose();
+      (scenePass as unknown as { dispose(): void }).dispose();
+    }
+    const out = await readHalf(renderer, rt);
+    rt.dispose();
+    return out;
+  };
   interface ArmData {
     spec: SparkleArmSpec;
     still: Float32Array;
@@ -1492,7 +1566,7 @@ async function sparkleArmsCheck(
     const sums = [new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H), new Float64Array(W * H)];
     let holesFlicker = 0;
     for (const [ox, oy] of OFFSETS) {
-      const img = boxDown(await render(scene, spec.scale, ox, oy), spec.scale);
+      const img = await renderArm(scene, spec, ox, oy);
       markHits(img);
       holesFlicker += holesOf(img).length;
       const shown = acesDisplay(img);
@@ -1509,7 +1583,7 @@ async function sparkleArmsCheck(
       for (let i = 0; i < W * H; i++) out[i] = Math.sqrt(Math.max(0, sums[2 * k + 1]![i]! / n - (sums[2 * k]![i]! / n) ** 2));
       return out;
     };
-    const still = boxDown(await render(scene, spec.scale), spec.scale);
+    const still = await renderArm(scene, spec);
     markHits(still);
     data.push({ spec, still, reinhardStd: std(0), acesStd: std(1), linearStd: std(2), holesFlicker });
   }

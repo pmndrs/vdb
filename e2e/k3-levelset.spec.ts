@@ -321,6 +321,37 @@ test("G13c-a sparkle arms: lid-sparkle numbers of candidate normals and roughnes
   console.log(`[k3-levelset] G13c-a sparkle arms (${r.adapter}), ${k.pixels} px; SS ref dots R/A/dark ${k.ref.dotsReinhard}/${k.ref.dotsAces}/${(k.ref as { darkDotsAces?: number }).darkDotsAces}\n${lines.join("\n")}`);
 });
 
+// G13c-a1: demo 13's jittered rest accumulation (examples/src/demos/jitter-accumulator.ts), on the lid-sparkle scene.
+// 16 frames on the 4×4 grid are the 4×4 supersampled frame (box-averaged) up to f16 rounding, and 4 frames on the 2×2
+// grid the `x2` arm's frame. `K3_LS_MUTATE=jitter-shift` (the pattern a quarter pixel off) and `jitter-off` (every sample
+// at the pixel centre) fail it.
+const G13C_A1_RMS_LINEAR = 0.01;
+const G13C_A1_RMS_ACES = 0.0005;
+test("G13c-a1 jitter accumulation: 16 jittered frames are the 4x4 supersampled frame, 4 the 2x2 one", async ({ page }) => {
+  test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
+  test.setTimeout(1_800_000);
+  const r = await run(page, `?scene=teapot&sparkle=4&sparkleArms=base,x2,j4,j16&sparkleOffsets=1${MUTATE_QUERY}`, 1_700_000);
+  const detail = detailOf({ ...r, sparkleImages: undefined });
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  type Arm = { name: string; rmsLinear: number; rmsAces: number; energy: number; dotsAces: number; darkDotsAces: number };
+  const k = r.sparkleArms as { pixels: number; ref: { dotsAces: number; darkDotsAces: number }; arms: Arm[] };
+  const arm = (name: string) => k.arms.find((a) => a.name === name)!;
+  const [base, x2, j4, j16] = ["base", "x2", "j4", "j16"].map(arm) as [Arm, Arm, Arm, Arm];
+  const line = (a: Arm) => `${a.name} rmsLin ${a.rmsLinear.toFixed(4)} rmsA ${a.rmsAces.toFixed(5)} E ${a.energy.toFixed(4)} dots/dark ${a.dotsAces}/${a.darkDotsAces}`;
+  console.log(`[k3-levelset] G13c-a1 jitter accumulation (${r.adapter}), ${k.pixels} px; ref dots/dark ${k.ref.dotsAces}/${k.ref.darkDotsAces}\n${[base, x2, j4, j16].map(line).join("\n")}`);
+  expect(k.pixels, detail).toBeGreaterThan(2_000);
+  // The converged mean is the supersampled frame: far below the plain frame's error, its specks the reference's.
+  expect(j16.rmsLinear, detail).toBeLessThan(G13C_A1_RMS_LINEAR);
+  expect(j16.rmsAces, detail).toBeLessThan(G13C_A1_RMS_ACES);
+  expect(j16.darkDotsAces, detail).toBe(k.ref.darkDotsAces);
+  expect(j16.dotsAces, detail).toBe(k.ref.dotsAces);
+  expect(base.rmsAces, detail).toBeGreaterThan(20 * G13C_A1_RMS_ACES);
+  // Four samples: the 2x2 resolve.
+  expect(Math.abs(j4.rmsAces - x2.rmsAces), detail).toBeLessThan(G13C_A1_RMS_ACES);
+  expect(j4.darkDotsAces, detail).toBe(x2.darkDotsAces);
+});
+
 test("K3.7b points: a .wvdb points grid streamed LOD by LOD into VDBPoints draws as the whole list at each count", async ({ page }) => {
   test.skip(!has("vdb-samples/sphere_points.vdb"), "fixtures/vdb-samples/sphere_points.vdb missing (pnpm fixtures:vdb-samples)");
   test.setTimeout(300_000);

@@ -1048,3 +1048,13 @@ From v1; details in docs/archive/handoffs/.
   override them).
 - A scratch script that does `cd <worktree>` and then writes to `$(dirname "$0")/x` writes into the worktree when it was
   started by a relative path: resolve the script's directory before the `cd`.
+- G13c-a1: three r187 advances `nodeFrame.frameId` once per animation frame (`renderer.render()` starts three's internal
+  rAF loop, which updates it), not per `render()`: several renders in one task share one frame, so FRAME-type node updates
+  (`TRAANode`'s resolve and history copy) run only for the first. A harness that renders frames back to back calls
+  `renderer._nodes.nodeFrame.update()` before each (the k3-levelset `t<n>` arms do).
+- Demo 13's antialiasing at rest (`JitterAccumulator`) sees only camera motion: any other change (material, environment,
+  a loaded piece, a shadow map) must go through `refreshShadows()` (its frames reset the mean) or call
+  `accumulator.reset()`, or the mean blends frames of the old scene for 16 frames. The coverage probe renders plainly.
+- The k3-levelset `j4` arm equals `x2` byte for byte only without an environment. With one they differ in the 4th digit
+  of ACES RMS (studio 0.0020 vs 0.0019, max linear std 144 vs 152), most likely the environment lookup's screen-space
+  footprint (`x2` renders a 2× target). Gate jittered-vs-supersampled equality on the no-environment scene.

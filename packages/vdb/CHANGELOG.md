@@ -190,6 +190,10 @@ after the list describe them.
 - Examples (G14b): demo 14 streams a `.wvdb` points bake LOD by LOD (`?source=wvdb`, `WvdbStreamReader` with partial
   LODs, `VDBPoints.fromWvdbGrid` / `addWvdbLevel`): every 64th point first, filling in to the full cloud as pages arrive;
   `?stream=<KiB>` paces the stream per frame.
+- Examples (G13c-a1): demo 13 antialiases its traced level sets while the camera rests: 16 frames jittered over a 4×4
+  sub-pixel grid, averaged in linear colour before tone mapping (`examples/src/demos/jitter-accumulator.ts`; "antialias
+  at rest" toggle, `?aa=0` off). The converged frame is the 4×4 supersampled one, so the teapot lid's specks (a groove
+  narrower than a pixel, G13c-a) go; a moving camera shows the plain frame. No library change.
 - CI (K7.14, K7.C4): a weekly `Native parity` workflow (`.github/workflows/native-parity.yml`) runs `pnpm parity:native`
   against a cached native OpenVDB / NanoVDB v14 build (or the K7.7 image on `workflow_dispatch`). `parity:native` gains
   the sections `blosc` (the K7.C1 frame oracle `blosc_frames` and the whole-file checks) and `stats` (Welford node stats

@@ -77,7 +77,12 @@ apply.
   `roughnessNode` of your own replaces it.
 - **Thin grooves alias.** One ray per pixel samples a groove narrower than a pixel at a few pixel centres, so it
   shows as specks; no normal or roughness setting fixes that. Render more rays per pixel (a higher pixel ratio, or
-  temporal antialiasing).
+  more frames). MSAA does not help: a traced surface has no triangle edges inside the proxy box. Demo 13 averages 16
+  frames jittered over a 4×4 sub-pixel grid while the camera rests (`examples/src/demos/jitter-accumulator.ts`: render
+  each frame into a half-float target with `camera.setViewOffset(w, h, dx, dy, w, h)`, keep the running mean in linear
+  colour, tone map after). The converged frame is the 4×4 supersampled one, and a moving camera shows the plain frame,
+  so nothing ghosts. three's TRAA is no substitute here: its velocity buffer holds the proxy box's motion, not the
+  hit's, and at rest it converges to a clamped moving average rather than the supersampled frame.
 
 ### Quantized level sets
 
