@@ -2,19 +2,19 @@
   "unit": "bytes of minified WGSL (scripts/lib/wgsl-variants.mjs wgslSizes)",
   "kernels": {
     "vdb frame gather (volume lighting; dense density+mask+albedo+emission+mips)": {
-      "raw": 49114,
-      "min": 34025,
-      "gz": 8790
+      "raw": 49341,
+      "min": 34074,
+      "gz": 8814
     },
     "vdb frame gather (volume lighting, multi-group; dense density+mask+albedo+emission+mips)": {
-      "raw": 49936,
-      "min": 34701,
-      "gz": 8969
+      "raw": 50163,
+      "min": 34750,
+      "gz": 8993
     },
     "vdb frame gather (frame lighting; dense density+mask+albedo+emission+mips)": {
-      "raw": 50133,
-      "min": 34411,
-      "gz": 8768
+      "raw": 50433,
+      "min": 34485,
+      "gz": 8796
     },
     "vdb frame grid density; dense density+mask+albedo+emission+mips": {
       "raw": 17998,
@@ -22,9 +22,9 @@
       "gz": 3609
     },
     "vdb frame gather (frame lighting, multi-group; dense density+mask+albedo+emission+mips)": {
-      "raw": 51322,
-      "min": 35397,
-      "gz": 8997
+      "raw": 51622,
+      "min": 35471,
+      "gz": 9026
     },
     "vdb frame grid density (multi-group); dense density+mask+albedo+emission+mips": {
       "raw": 18358,
@@ -32,14 +32,14 @@
       "gz": 3710
     },
     "vdb frame gather (volume lighting, spectral; dense density+mask+albedo+emission+mips)": {
-      "raw": 54716,
-      "min": 39153,
-      "gz": 9584
+      "raw": 54943,
+      "min": 39202,
+      "gz": 9609
     },
     "vdb frame gather (frame lighting, spectral; dense density+mask+albedo+emission+mips)": {
-      "raw": 56175,
-      "min": 39241,
-      "gz": 9423
+      "raw": 56402,
+      "min": 39290,
+      "gz": 9449
     },
     "vdb frame grid density (spectral); dense density+mask+albedo+emission+mips": {
       "raw": 18302,
@@ -47,14 +47,14 @@
       "gz": 3655
     },
     "vdb frame gather (volume lighting, multi-group, spectral; dense density+mask+albedo+emission+mips)": {
-      "raw": 55846,
-      "min": 40097,
-      "gz": 9796
+      "raw": 56073,
+      "min": 40146,
+      "gz": 9821
     },
     "vdb frame gather (frame lighting, multi-group, spectral; dense density+mask+albedo+emission+mips)": {
-      "raw": 57262,
-      "min": 40135,
-      "gz": 9645
+      "raw": 57489,
+      "min": 40184,
+      "gz": 9672
     },
     "vdb frame grid density (multi-group) (spectral); dense density+mask+albedo+emission+mips": {
       "raw": 19182,
@@ -62,24 +62,24 @@
       "gz": 3840
     },
     "vdb frame gather (volume lighting, stochastic density; dense density+mask+albedo+emission+mips)": {
-      "raw": 50539,
-      "min": 34924,
-      "gz": 9028
+      "raw": 50766,
+      "min": 34973,
+      "gz": 9053
     },
     "vdb frame gather (volume lighting, spectral, stochastic density; dense density+mask+albedo+emission+mips)": {
-      "raw": 56141,
-      "min": 40052,
-      "gz": 9821
+      "raw": 56368,
+      "min": 40101,
+      "gz": 9846
     },
     "vdb frame gather (frame lighting, stochastic density; dense density+mask+albedo+emission+mips)": {
-      "raw": 51558,
-      "min": 35310,
-      "gz": 9006
+      "raw": 51858,
+      "min": 35384,
+      "gz": 9035
     },
     "vdb frame gather (frame lighting, spectral, stochastic density; dense density+mask+albedo+emission+mips)": {
-      "raw": 57600,
-      "min": 40140,
-      "gz": 9660
+      "raw": 57827,
+      "min": 40189,
+      "gz": 9686
     },
     "vdb frame emission direction; dense density+mask+albedo+emission+mips": {
       "raw": 18508,
@@ -92,29 +92,29 @@
       "gz": 3864
     },
     "vdb frame gather (volume lighting; dense density+mask+albedo+emission+mips, hook ac65142384852047)": {
-      "raw": 49325,
-      "min": 34198,
-      "gz": 8839
+      "raw": 49552,
+      "min": 34247,
+      "gz": 8863
     },
     "vdb frame gather (frame lighting; dense density+mask+albedo+emission+mips, hook ac65142384852047)": {
-      "raw": 50344,
-      "min": 34584,
-      "gz": 8817
+      "raw": 50644,
+      "min": 34658,
+      "gz": 8845
     },
     "vdb frame gather (volume lighting; dense density)": {
-      "raw": 43267,
-      "min": 29125,
-      "gz": 8100
+      "raw": 43494,
+      "min": 29174,
+      "gz": 8125
     },
     "vdb frame gather (volume lighting, multi-group; dense density)": {
-      "raw": 44089,
-      "min": 29801,
-      "gz": 8279
+      "raw": 44316,
+      "min": 29850,
+      "gz": 8304
     },
     "vdb frame gather (frame lighting; dense density)": {
-      "raw": 44286,
-      "min": 29511,
-      "gz": 8095
+      "raw": 44586,
+      "min": 29585,
+      "gz": 8124
     },
     "vdb frame grid density; dense density": {
       "raw": 12892,
@@ -122,9 +122,9 @@
       "gz": 3044
     },
     "vdb frame gather (frame lighting, multi-group; dense density)": {
-      "raw": 45475,
-      "min": 30497,
-      "gz": 8324
+      "raw": 45775,
+      "min": 30571,
+      "gz": 8353
     },
     "vdb frame grid density (multi-group); dense density": {
       "raw": 13252,
@@ -132,14 +132,14 @@
       "gz": 3144
     },
     "vdb frame gather (volume lighting, spectral; dense density)": {
-      "raw": 48869,
-      "min": 34253,
-      "gz": 8882
+      "raw": 49096,
+      "min": 34302,
+      "gz": 8908
     },
     "vdb frame gather (frame lighting, spectral; dense density)": {
-      "raw": 50328,
-      "min": 34341,
-      "gz": 8744
+      "raw": 50555,
+      "min": 34390,
+      "gz": 8769
     },
     "vdb frame grid density (spectral); dense density": {
       "raw": 13196,
@@ -147,14 +147,14 @@
       "gz": 3091
     },
     "vdb frame gather (volume lighting, multi-group, spectral; dense density)": {
-      "raw": 49999,
-      "min": 35197,
-      "gz": 9096
+      "raw": 50226,
+      "min": 35246,
+      "gz": 9122
     },
     "vdb frame gather (frame lighting, multi-group, spectral; dense density)": {
-      "raw": 51415,
-      "min": 35235,
-      "gz": 8971
+      "raw": 51642,
+      "min": 35284,
+      "gz": 8996
     },
     "vdb frame grid density (multi-group) (spectral); dense density": {
       "raw": 14076,
@@ -162,24 +162,24 @@
       "gz": 3279
     },
     "vdb frame gather (volume lighting, stochastic density; dense density)": {
-      "raw": 44692,
-      "min": 30024,
-      "gz": 8341
+      "raw": 44919,
+      "min": 30073,
+      "gz": 8367
     },
     "vdb frame gather (volume lighting, spectral, stochastic density; dense density)": {
-      "raw": 50294,
-      "min": 35152,
-      "gz": 9133
+      "raw": 50521,
+      "min": 35201,
+      "gz": 9159
     },
     "vdb frame gather (frame lighting, stochastic density; dense density)": {
-      "raw": 45711,
-      "min": 30410,
-      "gz": 8336
+      "raw": 46011,
+      "min": 30484,
+      "gz": 8365
     },
     "vdb frame gather (frame lighting, spectral, stochastic density; dense density)": {
-      "raw": 51753,
-      "min": 35240,
-      "gz": 8988
+      "raw": 51980,
+      "min": 35289,
+      "gz": 9014
     },
     "vdb frame transmittance": {
       "raw": 21705,

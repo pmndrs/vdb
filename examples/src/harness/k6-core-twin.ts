@@ -152,7 +152,9 @@ export type TwinMutation =
   // K7.4c: the twins exit the scattered light isotropically (his) while the kernel runs `?msExit=dipole|hg`; the WGSL
   // patch halves the kernel's forward lobe g (WGSL_PATCHES)
   | "ms-exit"
-  | "wgsl-ms-exit";
+  | "wgsl-ms-exit"
+  // K7.4a-2 `?msExit=hg-chroma`: the kernel returns the whole 'hg' factor (not its ratio to green)
+  | "wgsl-ms-exit-chroma";
 
 /** The source as the twin reads it: the `vdbSrc*` functions on the CPU (uvw already offset and wrapped). */
 export interface TwinSampler {

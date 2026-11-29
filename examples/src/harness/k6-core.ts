@@ -310,7 +310,7 @@ const MS_MODE: VDBFrameMultipleScatteringMode = MS_PARAM === null || MS_PARAM ==
 /** Octave settings of `?ms=octaves` (off the defaults so a swapped term shows). */
 const OCTAVE_SETTINGS = { scatteringOctaves: 3, scatteringOctaveExtinction: 0.6, scatteringOctaveContribution: 0.45, scatteringOctavePhase: 0.7 };
 /**
- * K7.4c `?msExit=dipole|hg` (gather and frame probes, grey and spectral): the exit of the scene lights' scattered part
+ * K7.4c `?msExit=dipole|hg` (K7.4a-2: `|hg-chroma`) (gather and frame probes, grey and spectral): the exit of the scene lights' scattered part
  * (internal `msExit`). `?mutate=ms-exit`: the twins exit isotropically (his); `wgsl-ms-exit`: the kernel's forward lobe g halved.
  */
 /**
@@ -319,7 +319,7 @@ const OCTAVE_SETTINGS = { scatteringOctaves: 3, scatteringOctaveExtinction: 0.6,
  * transmittance (the scattered light of the slot term), on the GPU targets and in the twin's.
  */
 const ALBEDO = params.get("albedo") === null ? null : Number(params.get("albedo"));
-const MS_EXIT = (params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : "isotropic") as VDBFrameMsExit;
+const MS_EXIT = (params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : params.get("msExit") === "hg-chroma" ? "hg-chroma" : "isotropic") as VDBFrameMsExit;
 const MS_EXIT_CODE = vdbFrameMsExitCode(MS_EXIT);
 const MS_EXIT_TWIN = MUTATE === "ms-exit" ? 0 : MS_EXIT_CODE;
 const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world" };
@@ -857,6 +857,8 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-sky-skip": ["let skyMarch = vdbFrameLights.sky.w > 0.5 ||", "let skyMarch = false &&"],
   // K7.4c (`?msExit=`): the exit's forward lobe g halved in the kernel (its mean cosine and its exit lobe)
   "wgsl-ms-exit": ["let g0 = vdbFrameMsExitLobe(phase, spectrum, phase.x);", "let g0 = vdbFrameMsExitLobe(phase, spectrum, phase.x * 0.5);"],
+  // K7.4a-2 (`?msExit=hg-chroma`): the kernel returns the whole 'hg' factor, not its ratio to the green channel's
+  "wgsl-ms-exit-chroma": ["return hg / max(hg.y, 1e-6);", "return hg;"],
 };
 
 /** Installs the `?mutate=wgsl-*` patch; the returned check throws when it matched no module. */

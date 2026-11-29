@@ -939,6 +939,11 @@ From v1; details in docs/archive/handoffs/.
   sqrt(3 a (a + α m)) ≥ 1 (a = 1 − α, m = 1 − ḡ): albedo ≤ ~0.52 dual-lobe, ≤ ~0.47 HG 0.8 (V228). Absorbing-medium frames
   of diffusion / 'multi-scale' equal ms off byte for byte in both lightings: not a bug (K7.4b). Use 'neural' or
   'two-sided' to see multiple scattering at albedo 0.5; k6-core `?probe=frame&albedo=` counts the scattered voxels.
+- K7.4a-2: spectral 'neural' equals the grey network run on each channel's medium (`k6-scene ?greyChannel=c`, compare entry c
+  of the report's rgb bias): judge a spectral 'neural' colour cast there first. A chromatic bias of a coloured medium is
+  then a grey 'neural' error that varies with the channel's g, extinction or albedo (the `bunny-spectral-only-*` groups
+  split them); in his presets g dominates (the isotropic exit, K7.4c), and the densest channel is a coincidence (blue is
+  also the most forward). The min-channel march stop moves no frame (a per-channel stop: ≤ 1/255).
 - K7.4c `msExit` (internal) is applied in the GATHERS (the slot totals' scattered part), not in the transmittance kernels:
   a new multiple-scattering mode that writes slot totals is covered without changes; one that phases its own light
   (octaves) must stay excluded. The uniform is `vdbFrame.spectral.z` (0 isotropic, 1 dipole, 2 hg).

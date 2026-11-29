@@ -303,7 +303,7 @@ export {
   type VDBFramePhaseLobes,
 } from "./frame/ambient.js";
 // K7.4c: the exit of the scattered light (internal `msExit`)
-export { vdbFrameMsExitCode, vdbFrameMsExitMean, vdbFrameMsExitFactor, vdbFrameMsExitFactorGrey, type VDBFrameMsExit } from "./frame/ms-exit.js";
+export { vdbFrameMsExitCode, vdbFrameMsExitMean, vdbFrameMsExitFactor, vdbFrameMsExitFactorGrey, vdbFrameMsExitGrey, type VDBFrameMsExit } from "./frame/ms-exit.js";
 // K6.5b: mesh → volume shadows (host occluder maps)
 export { vdbFrameOccluderVisibility, vdbFrameOccluderLayer, vdbFrameOccludedTotal, VDB_FRAME_MAX_OCCLUDERS, VDB_FRAME_OCCLUDER_MAX_LAYERS } from "./frame/occluders.js";
 export type { VDBFrameOccluderCpu } from "./frame/occluders.js";

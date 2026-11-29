@@ -16,17 +16,25 @@
  * - `'hg'`: the radiance as an HG lobe of mean cosine μ, convolved with each lobe: mix_i HG(g_i μ, cos θ) (exact for HG
  *   under convolution; averages to 1 over the sphere, so it moves no energy on average).
  * `'isotropic'` (default) is his: factor 1. cos θ is the direct term's (view ray · direction to the light).
+ * K7.4a-2 `'hg-chroma'`: the `'hg'` factor of each channel divided by the green channel's: only the chromatic part of the
+ * exit (a medium whose g differs per channel, `phaseGExponent`, otherwise overshoots most in its most forward-scattering
+ * channel); the green channel, and every channel of a grey medium, exit as `'isotropic'`.
  */
 
 import { vdbFrameHenyeyGreenstein, type Vec3, type Vec4 } from "./index.js";
 import { vdbFrameMieAsymmetry, vdbFrameMieRgbMode } from "./mie.js";
 
 /** The exit of the scattered light: his isotropic exit, the dipole form or the HG form (module doc). */
-export type VDBFrameMsExit = "isotropic" | "dipole" | "hg";
+export type VDBFrameMsExit = "isotropic" | "dipole" | "hg" | "hg-chroma";
 
-/** The uniform code of an exit mode (0 isotropic, 1 dipole, 2 hg). */
+/** The uniform code of an exit mode (0 isotropic, 1 dipole, 2 hg, 3 hg-chroma). */
 export function vdbFrameMsExitCode(mode: VDBFrameMsExit | undefined): number {
-  return mode === "dipole" ? 1 : mode === "hg" ? 2 : 0;
+  return mode === "dipole" ? 1 : mode === "hg" ? 2 : mode === "hg-chroma" ? 3 : 0;
+}
+
+/** K7.4a-2: whether the grey slots apply an exit code (`'hg-chroma'`'s green factor is 1: the grey gathers skip it). */
+export function vdbFrameMsExitGrey(mode: number): boolean {
+  return mode > 0.5 && mode < 2.5;
 }
 
 /**
@@ -60,7 +68,7 @@ export function vdbFrameMsExitFactor(mode: number, phase: Vec4, phaseSpectrum: V
   if (mode < 0.5) return [1, 1, 1];
   const [g0, g1] = msExitLobes(phase, phaseSpectrum);
   const w = phase[2];
-  return [0, 1, 2].map((c) => {
+  const factor = [0, 1, 2].map((c) => {
     const gMean = g0[c]! + (g1[c]! - g0[c]!) * w;
     const m = vdbFrameMsExitMean(direct[c]!, scattered[c]!, albedo[c]!, gMean);
     if (mode < 1.5) {
@@ -73,6 +81,12 @@ export function vdbFrameMsExitFactor(mode: number, phase: Vec4, phaseSpectrum: V
     const b = vdbFrameHenyeyGreenstein(cosTheta, g1[c]! * m);
     return a + (b - a) * w;
   }) as Vec3;
+  // K7.4a-2 'hg-chroma': the chromatic part only
+  if (mode > 2.5) {
+    const green = Math.max(factor[1], 1e-6);
+    return [factor[0] / green, factor[1] / green, factor[2] / green];
+  }
+  return factor;
 }
 
 /** The grey slots' factor: the green channel's, with the albedo's Rec. 709 luminance (the shadow absorption's). */

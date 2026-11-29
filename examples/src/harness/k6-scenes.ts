@@ -13,7 +13,7 @@
  * intensity is E. Both modes then light the centre alike, and each is compared with the reference of its own mapping.
  */
 import { NvdbFile, buildFromVdb, parseVdb, readWvdb, wvdbDenseVolume, type WvdbDenseVolume } from "@pmndrs/vdb/tools";
-import { vdbSparseDensityStats, type VDBReferenceFrameLight } from "../../../packages/vdb/src/tools/internal.js";
+import { vdbFrameExtinctionSpectrum, vdbFrameSpectrumWavelengths, vdbSparseDensityStats, type VDBReferenceFrameLight } from "../../../packages/vdb/src/tools/internal.js";
 
 export type K6Vec3 = [number, number, number];
 export type K6Lighting = "volume" | "frame";
@@ -105,6 +105,15 @@ export const K6_SCENES: Record<string, K6Scene> = Object.fromEntries(
     // K6.Q1b: a spectral medium (his 'dark-smoke' preset), sun and sun + hemisphere (the per-channel shadowed ambient)
     scene("bunny-spectral", "his bunny, spectral 'dark-smoke' medium (extinction 20), sun", { asset: "bunny", extinction: 20, ...DARK_SMOKE, lights: [SUN] }),
     scene("bunny-spectral-hemi", "spectral 'dark-smoke' bunny, sun + hemisphere light", { asset: "bunny", extinction: 20, ...DARK_SMOKE, lights: [SUN, HEMI] }),
+    // K7.4a-2: one-factor variants of 'dark-smoke' (sun): only one medium property varies across the channels, the others
+    // take the green channel's value (albedo 0.86, g 0.577, extinction 20), so each group's rgb spread is that property's
+    // share of the chromatic bias. The green channel is the same grey medium in all three.
+    scene("bunny-spectral-only-ext", "'dark-smoke' bunny, only the extinction spectral (Ångström 1.8; albedo 0.86, g 0.577), sun", { asset: "bunny", extinction: 20, albedo: [0.86, 0.86, 0.86], phase: DARK_SMOKE.phase, spectral: { angstromExponent: 1.8, phaseGExponent: 0 }, lights: [SUN] }),
+    scene("bunny-spectral-only-albedo", "'dark-smoke' bunny, only the albedo spectral (0.84 / 0.86 / 0.88; extinction 20, g 0.577), sun", { asset: "bunny", extinction: 20, albedo: DARK_SMOKE.albedo, phase: DARK_SMOKE.phase, spectral: { angstromExponent: 0, phaseGExponent: 0 }, lights: [SUN] }),
+    // K7.4a-2: his other presets whose g differs per channel (tools/frame/medium.ts), extinction 20, sun
+    scene("bunny-spectral-white-smoke", "his bunny, spectral 'white-smoke' medium (extinction 20), sun", { asset: "bunny", extinction: 20, albedo: [0.935, 0.9375, 0.94], phase: [0.645, 0, 0], spectral: { angstromExponent: 1.65, phaseGExponent: 0.335 }, lights: [SUN] }),
+    scene("bunny-spectral-haze", "his bunny, spectral 'haze' medium (extinction 20), sun", { asset: "bunny", extinction: 20, albedo: [0.97, 0.975, 0.98], phase: [0.629, 0, 0], spectral: { angstromExponent: 1.85, phaseGExponent: 0.386 }, lights: [SUN] }),
+    scene("bunny-spectral-only-g", "'dark-smoke' bunny, only the phase g spectral (exponent 0.513; extinction 20, albedo 0.86), sun", { asset: "bunny", extinction: 20, albedo: [0.86, 0.86, 0.86], phase: DARK_SMOKE.phase, spectral: { angstromExponent: 0, phaseGExponent: 0.513 }, lights: [SUN] }),
     // K6.Q1b (V128): distant light only, the scene phase and isotropic
     ...(
       [
@@ -131,6 +140,21 @@ export const K6_SCENES: Record<string, K6Scene> = Object.fromEntries(
     }),
   ].map((s) => [s.name, s]),
 );
+
+/**
+ * K7.4a-2: channel c of a spectral scene as a grey scene (the medium the reference renders for that channel): extinction ×
+ * (λ_c / 550)^−α, the channel's albedo, both lobes' g × (λ_c / 550)^−phaseGExponent clamped to ±0.99, no spectral. A grey
+ * frame of it compares with channel c of the spectral reference (the report's rgb bias, entry c).
+ */
+export function k6GreyChannelScene(def: K6Scene, c: number): K6Scene {
+  if (!def.spectral) return def;
+  const spectrum = vdbFrameExtinctionSpectrum([1, 1, 1], def.spectral.angstromExponent);
+  const gScale = Math.pow(vdbFrameSpectrumWavelengths[c]! / vdbFrameSpectrumWavelengths[1], -def.spectral.phaseGExponent);
+  const clampG = (g: number) => Math.min(0.99, Math.max(-0.99, g));
+  const a = def.albedo[c]!;
+  const { spectral: _spectral, ...grey } = def;
+  return { ...grey, extinction: def.extinction * spectrum[c]!, albedo: [a, a, a], phase: [clampG(def.phase[0] * gScale), clampG(def.phase[1] * gScale), def.phase[2]] };
+}
 
 /** A loaded asset: the dense volume (bunny) or the sparse image (WDAS, smoke), its world box and density stats. */
 export interface K6Asset {

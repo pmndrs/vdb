@@ -224,7 +224,9 @@ K7.14b (the native-parity workflow fetches openvdb.org's explosion / waterfall, 
 **Status 2026-11-29 (K7.4a):** spectral 'neural' / 'mlp' run the network per channel (V232): a grey medium renders the
 same with `spectral` on or off (the K7.4 report's 26–66-point spectral cost is gone), his coloured 'dark-smoke' bunny
 'neural' −61.9 → +19.5 % bias ([handoff](../archive/handoffs/K7-4a.md)). Open: K7.4a-1 (owner: the spectral default, after
-K6.T), K7.4a-2, K7.4a-3.
+K6.T), K7.4a-3. **K7.4a-2 (2026-11-29):** the dark-smoke chromatic bias is the per-channel phase g under the isotropic exit
+(K7.4c class), not the spectral path (spectral = grey per channel within 0.4 points); internal `msExit: 'hg-chroma'` (V255)
+flattens it (7-group rgb spread 12.0 → 3.6 points) but overcorrects haze: owner K7.4a-2a ([handoff](../archive/handoffs/K7-4a-2.md)).
 **Status 2026-11-29 (K7.15-16 branch):** K7.15 (the 'frame' sky marches only when read, V220) and K7.16 (frame textures of
 turned-off features freed, V221) done; k6-frames byte-identical to main. Open: K7.15a (hardware probe run), K7.16a.
 **Status 2026-11-29 (K7-12-14 branch):** K7.12 (`segments: 'per-grid'`; native index reads verified, default unchanged:
