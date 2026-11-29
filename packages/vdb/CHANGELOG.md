@@ -219,6 +219,11 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   spectral 'neural' was the diffusion frame: 11–57 % darker on the K7.4 report scenes). Spectral `'frame'` frames with
   `'neural'` / `'mlp'` change; grey frames, `'volume'` lighting and spectral `'multi-scale'` (still 1D diffusion) do not.
   The spectral 'mlp' keeps a second feature mip chain (the absorption rgb) beside the first.
+- Core (K7.4a-3): with `settings.spectral` on, `multipleScattering: 'multi-scale'` runs K7.3's multi-scale lookup once
+  per colour channel in `'frame'` lighting (it ran as 1D diffusion when spectral): two rgba16float mip chains, of the
+  extinction rgb and the absorption rgb stacks, replace the grey rg16float chain. A grey medium renders the same with
+  `spectral` on or off. Spectral `'frame'` frames with `'multi-scale'` change; nothing else does. No spectral mode falls
+  back to diffusion now.
 - Core (K4.22a): the dense source's `vdbSrcMaxIn` returns `1.0`, the bound of its `r8unorm` texels, instead of
   `stats.max` baked into the WGSL; a `replace` whose max moved (every page of a streamed `.wvdb` LOD) rebuilt every frame
   kernel. `source.stats.max` is unchanged. No frame kernel reads `vdbSrcMaxIn`: frames are byte-identical.
@@ -294,6 +299,9 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Fixed
 
+- Core frame renderer (K7.4a-3): with `spectral` on, `'neural'` / `'mlp'` retired their feature mips at every update
+  (K7.16's release kept them for grey media only), so a static spectral scene made new mips and redrew its
+  transmittance every frame. They are kept now, and the absorption chain goes with the extinction one.
 - Tools (K7.17): `parseVdb` reads grid names and `string` metadata as UTF-8, with a one-char-per-byte (latin1)
   fallback for bytes that are not valid UTF-8 (his VDB-173). It decoded latin1 before, so a non-ASCII grid name such as
   `dichte_ü` came out as `dichte_Ã¼` and `buildFromVdb` → `writeNvdb` wrote it double-encoded.

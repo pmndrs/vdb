@@ -178,14 +178,14 @@ export function vdbFrameGridDensitySpec(source: VDBVolumeSource, key: VDBFrameGr
 /**
  * The transmittance kernel's spec (K6.2; source-free). K6.3: `scattering` (a pipeline key) adds group 2: `'mlp'` the
  * weights (the kernel's one storage buffer, D10), the shape uniform and the feature mips; `'multi-scale'` K7.3's
- * parameters and mips.
+ * parameters and mips (K7.4a-3 spectral: the extinction rgb and absorption rgb chains).
  */
 export function vdbFrameTransmittanceSpec(o: { scattering?: VDBFrameScatteringKernel; spectral?: boolean } = {}): VDBComputeSpec {
   const b = TRANSMITTANCE_BINDINGS;
-  // K6.4: spectral runs 'multi-scale' as 1D diffusion (K7.3 is grey); K7.4a: 'mlp' runs per channel (his isNeural ran
-  // it as diffusion too)
+  // K7.4a: spectral 'mlp' runs per channel (his isNeural ran it as diffusion); K7.4a-3: spectral 'multi-scale' too (K6.4
+  // ran it as diffusion: K7.3's lookup was grey)
   const spectral = !!o.spectral;
-  const scattering = spectral && o.scattering === "multi-scale" ? "none" : (o.scattering ?? "none");
+  const scattering = o.scattering ?? "none";
   const groups: GPUBindGroupLayoutDescriptor[] = [
     GROUP0_LAYOUT,
     {
@@ -216,6 +216,8 @@ export function vdbFrameTransmittanceSpec(o: { scattering?: VDBFrameScatteringKe
       entries: [
         { binding: m.params, visibility: STAGE.COMPUTE, buffer: { type: "uniform" } },
         { binding: m.mips, visibility: STAGE.COMPUTE, texture: { sampleType: "float", viewDimension: "3d" } },
+        // K7.4a-3 spectral: the absorption rgb chain beside the extinction rgb one
+        ...(spectral ? [{ binding: m.absorptionMips, visibility: STAGE.COMPUTE, texture: { sampleType: "float" as const, viewDimension: "3d" as const } }] : []),
       ],
     });
   }

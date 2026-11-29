@@ -14,7 +14,8 @@
 // L180–214, FrameDensityMaterial L272–294, FrameLightingMaterial L310–325); the grid mips and the network of 'neural'
 // (FrameGridMipMaterial L10–66, frameNeuralChunks.js L14–129) run as a generic MLP evaluator (shapes as uniforms,
 // weights in a storage buffer); K7.3's 'multi-scale' lookup (mjurczyk 4e2d46f). K6.4 spectral variants; K7.4a: the
-// network per channel in spectral media (his ran it as diffusion there). CPU twins: tools/frame (grid.ts, stack.ts, mlp.ts,
+// network per channel in spectral media (his ran it as diffusion there); K7.4a-3: the multi-scale lookup per channel too
+// (ours: his K7.3 port was grey). CPU twins: tools/frame (grid.ts, stack.ts, mlp.ts,
 // multi-scale.ts, spectral-stack.ts). Divergences: DIVERGES.md.
 // Portions derived from pmndrs/denoiser (MIT, Copyright (c) 2024 Dennis Smolek), commit 3ad5e98:
 //   packages/denoiser-wgsl/src/conv.ts (the mat4x4-per-chunk weight layout and the mat4x4 * vec4 layer math) in the
@@ -196,10 +197,11 @@ export const vdbFrameScatteringIsMlp = (kind: VDBFrameScatteringKernel): kind is
 
 /**
  * K6.3: group-2 bindings of the transmittance kernel's `'mlp'` and `'multi-scale'` variants. K7.4a spectral `'mlp'`:
- * `mips` holds the extinction rgb, `absorptionMips` the absorption rgb box mips.
+ * `mips` holds the extinction rgb, `absorptionMips` the absorption rgb box mips. K7.4a-3 spectral `'multi-scale'`: `mips`
+ * is K7.3's chain of the extinction rgb stack, `absorptionMips` the chain of the absorption rgb stack.
  */
 export const TRANSMITTANCE_MLP_BINDINGS = { weights: 0, shape: 1, mips: 2, absorptionMips: 3 } as const;
-export const TRANSMITTANCE_MULTI_SCALE_BINDINGS = { params: 0, mips: 1 } as const;
+export const TRANSMITTANCE_MULTI_SCALE_BINDINGS = { params: 0, mips: 1, absorptionMips: 2 } as const;
 
 /** Most MLP layers and the widest layer the generic evaluator takes (K6.3, design §3.6). */
 export const VDB_FRAME_MLP_MAX_LAYERS = 8;
@@ -539,13 +541,23 @@ ${depth ? "  vdbFrameSpectralMarchDepth = d.x;\n" : ""}  return VdbFrameSpectral
  * `transmittanceOrigin[3 (g C + c) + k]`. 'two-sided' and the K6.5b occluder maps as the grey kernel, per channel.
  * K7.4a `scattering` `'mlp'` / `'mlp-packed'`: a slot entry's total of each channel is direct + the network's scattered
  * light of that channel (`vdbFrameMlpLight3`), after 'two-sided' and before the occluder visibility (the grey order).
+ * K7.4a-3 `'multi-scale'`: K7.3's lookup per channel (`vdbFrameMultiScaleLight3` over both stacks and their chains), the
+ * total of each channel min(direct + scattered, 1), at the same place.
  */
 function vdbFrameSpectralTransmittanceWgsl(scattering: VDBFrameScatteringKernel = "none"): string {
   const b = TRANSMITTANCE_BINDINGS;
   const mlp = vdbFrameScatteringIsMlp(scattering);
-  const extra = !mlp
-    ? ""
-    : `${MLP_STRUCT_WGSL}${scattering === "mlp-packed" ? MLP_PACKED_WEIGHTS_WGSL : MLP_WEIGHTS_WGSL}${MLP_SPECTRAL_BINDINGS_WGSL}${scattering === "mlp-packed" ? MLP_PACKED_FORWARD_WGSL : MLP_FORWARD_WGSL}${MLP_SPECTRAL_FEATURES_WGSL}`;
+  const multiScale = scattering === "multi-scale";
+  const msb = TRANSMITTANCE_MULTI_SCALE_BINDINGS;
+  const extra = mlp
+    ? `${MLP_STRUCT_WGSL}${scattering === "mlp-packed" ? MLP_PACKED_WEIGHTS_WGSL : MLP_WEIGHTS_WGSL}${MLP_SPECTRAL_BINDINGS_WGSL}${scattering === "mlp-packed" ? MLP_PACKED_FORWARD_WGSL : MLP_FORWARD_WGSL}${MLP_SPECTRAL_FEATURES_WGSL}`
+    : multiScale
+      ? `${vdbFrameMultiScaleWgsl({ spectral: true })}
+@group(2) @binding(${msb.params}) var<uniform> vdbFrameMsParams: VdbFrameMultiScale;
+@group(2) @binding(${msb.mips}) var vdbFrameMsMips: texture_3d<f32>;
+@group(2) @binding(${msb.absorptionMips}) var vdbFrameMsAbsorptionMips: texture_3d<f32>;
+`
+      : "";
   return `${frameChunksWgsl(["constants", "noise", "shadow", "spectral", "grid"])}
 @group(1) @binding(${b.grid}) var vdbFrameShadowGrid: texture_3d<f32>;
 @group(1) @binding(${b.absorption}) var vdbFrameAbsorptionGrid: texture_3d<f32>;
@@ -629,7 +641,7 @@ ${mlp ? "    let local = vdbFrameMlpLocal3(world);\n" : ""}    // the slot entri
       if (twoSided) {
         results[e].y = vdbFrameTwoSidedDiffusion3(results[e].x, results[e].z, results[e].w, results[e + 2u].z);
       }
-${mlp ? "      // K7.4a 'mlp' (his 'neural'), per channel: total = direct + the network's scattered light of the channel\n      results[e].y = results[e].x + vdbFrameMlpLight3(world, directions[e].xyz, opticalDepths[e], local);\n" : ""}      if (slot < u32(vdbFrame.gridLayout.w) && vdbFrame.octaves.x <= 0.0) {
+${mlp ? "      // K7.4a 'mlp' (his 'neural'), per channel: total = direct + the network's scattered light of the channel\n      results[e].y = results[e].x + vdbFrameMlpLight3(world, directions[e].xyz, opticalDepths[e], local);\n" : ""}${multiScale ? "      // K7.4a-3 'multi-scale', per channel: total = direct + the channel's multi-scale scattered light, at most 1\n      results[e].y = min(results[e].x + vdbFrameMultiScaleLight3(vdbFrameShadowGrid, vdbFrameAbsorptionGrid, vdbFrameMsMips, vdbFrameMsAbsorptionMips, vdbFrameLinear, vdbFrameMsParams, world, directions[e].xyz, directions[e].w), vec3f(1.0));\n" : ""}      if (slot < u32(vdbFrame.gridLayout.w) && vdbFrame.octaves.x <= 0.0) {
         let visibility = vdbFrameOccluderVisibility(world, slot);
         if (visibility < 1.0) {
           results[e].y = results[e].x + (results[e].y - results[e].x) * visibility;
@@ -714,8 +726,8 @@ ${mlp ? "      // K7.4a 'mlp' (his 'neural'), per channel: total = direct + the 
 
 /** The transmittance kernel (after `vdbFrameUniformsWgsl()`; source-free). K6.3: `scattering` picks the slot term. */
 export function vdbFrameTransmittanceWgsl(o: { scattering?: VDBFrameScatteringKernel; spectral?: boolean } = {}): string {
-  // K7.4a: spectral runs the network per channel; 'multi-scale' stays 1D diffusion there (K7.3's lookup is grey, V133)
-  if (o.spectral) return vdbFrameSpectralTransmittanceWgsl(vdbFrameScatteringIsMlp(o.scattering ?? "none") ? o.scattering : "none");
+  // K7.4a / K7.4a-3: spectral runs the network and the multi-scale lookup per channel
+  if (o.spectral) return vdbFrameSpectralTransmittanceWgsl(o.scattering ?? "none");
   const b = TRANSMITTANCE_BINDINGS;
   const scattering = o.scattering ?? "none";
   const msb = TRANSMITTANCE_MULTI_SCALE_BINDINGS;

@@ -380,6 +380,17 @@ const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Reco
     // wgsl-mlp-spectral-off: the kernel without the network (the fail-before: spectral 'mlp' ran as diffusion before K7.4a)
     mutations: { "mlp-weights": "transmittanceStats", "mlp-channel": "transmittanceStats", "mlp-mip": "mipStats", "mlp-depth": "transmittanceStats", diffusion: "transmittanceStats", "wgsl-mlp-channel": "transmittanceStats", "wgsl-mlp-spectral-off": "transmittanceStats" },
   },
+  // K7.4a-3: spectral 'multi-scale' runs K7.3's lookup once per channel (two rgba16float chains: the extinction rgb and
+  // absorption rgb stacks'). wgsl-ms-spectral-off: the kernel without the lookup (the fail-before: spectral 'multi-scale'
+  // ran as 1D diffusion before K7.4a-3)
+  {
+    name: "frame spectral, 'multi-scale' per channel (K7.4a-3)",
+    // albedo 0.95 (no albedo texture): the diffusion-type lookup carries scattered light in most voxels (V228)
+    query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.95",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "ms-edge": "mipStats", "ms-levels": "transmittanceStats", "ms-channel": "transmittanceStats", diffusion: "transmittanceStats", "wgsl-ms-channel": "transmittanceStats", "wgsl-ms-spectral-off": "transmittanceStats" },
+  },
+  { name: "frame spectral, 'multi-scale' σ = 2^k, edge clamp, sparse, two groups, occluder maps (K7.4a-3)", query: "?probe=frame&spectral=1&ms=multi-scale&sigma=paper&edge=clamp&source=sparse&groups=2&occluders=1", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-sigma": "transmittanceStats", "ms-edge": "mipStats", "occluder-scattered": "transmittanceStats" } },
   // K6.Nb2: the spectral evaluator's phase inputs (the green channel's lobes, as grey)
   { name: "frame spectral, 'mlp' with phase inputs (K6.Nb2)", query: "?probe=frame&spectral=1&ms=mlp&mlpExtra=phase", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-phase": "transmittanceStats", "wgsl-mlp-phase": "transmittanceStats" } },
   { name: "frame spectral, 'neural' packed evaluator, world reaches, sparse, two groups (K7.4a)", query: "?probe=frame&spectral=1&ms=neural&mlpRuntime=packed&mlpReach=world&source=sparse&groups=2", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-weights": "transmittanceStats", "mlp-reach": "transmittanceStats", "wgsl-mlp-packed": "transmittanceStats" } },

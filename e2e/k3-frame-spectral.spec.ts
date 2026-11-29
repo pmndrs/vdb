@@ -194,6 +194,27 @@ test("K7.4a a grey spectral medium with 'neural' renders as the grey 'neural' fr
   save("k3-frame-spectral-grey-neural", spectralNeural);
 });
 
+// K7.4a-3: spectral 'multi-scale' runs K7.3's lookup once per channel; on a grey medium it is the grey 'multi-scale' frame
+// (byte-identical on SwiftShader). Before K7.4a-3 it was the spectral diffusion frame.
+test("K7.4a-3 a grey spectral medium with 'multi-scale' renders as the grey 'multi-scale' frame (not as diffusion)", async ({ page }) => {
+  test.setTimeout(600_000);
+  const greyMs = await run(page, `${BASE}&ms=multi-scale`);
+  const spectralMs = await run(page, `${BASE}&ms=multi-scale&spectral=1&angstrom=0`);
+  const greyDiffusion = await run(page, `${BASE}&ms=1`);
+  const spectralDiffusion = await run(page, `${BASE}&ms=1&spectral=1&angstrom=0`);
+  for (const r of [greyMs, spectralMs, greyDiffusion, spectralDiffusion]) expectClean(r);
+  const ms = compareImages(image(greyMs), image(spectralMs));
+  const diffusion = compareImages(image(greyDiffusion), image(spectralDiffusion));
+  const vsDiffusion = compareImages(image(spectralMs), image(spectralDiffusion));
+  console.log(`[k3-frame-spectral] K7.4a-3 grey medium: spectral vs grey 'multi-scale' ${ms.psnr.toFixed(2)} dB, max ${ms.maxDiff}/255, ${ms.above} px > 8/255; the diffusion pair ${diffusion.psnr.toFixed(2)} dB, max ${diffusion.maxDiff}/255; spectral 'multi-scale' vs spectral diffusion ${vsDiffusion.psnr.toFixed(2)} dB, max ${vsDiffusion.maxDiff}/255`);
+  // no further apart than the diffusion pair (SwiftShader: both byte-identical)
+  expect(ms.maxDiff, JSON.stringify({ ms, diffusion })).toBeLessThanOrEqual(diffusion.maxDiff);
+  expect(ms.above, JSON.stringify(ms)).toBe(0);
+  // the lookup is in the spectral frame: it is not the diffusion frame
+  expect(vsDiffusion.maxDiff, JSON.stringify(vsDiffusion)).toBeGreaterThan(2);
+  save("k3-frame-spectral-grey-multi-scale", spectralMs);
+});
+
 const MEDIA = ["cloud", "fog", "ice", "soot", "white-smoke", "dark-smoke", "haze", "dust"];
 
 test("K3.5 every medium preset renders cleanly and deterministically on both lighting paths", async ({ page }) => {

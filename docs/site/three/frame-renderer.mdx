@@ -271,7 +271,7 @@ GUI's 'Medium' field: the volume's `baseColor`, `extinctionScale` and `angstromE
 `settings.spectral` on. `setMedium(null)` restores the volume's own colour; `vdbFrameMedium(name)` returns the props
 without applying them. With `spectral` on, `'neural'` runs its network once per colour channel, on that channel's
 extinction, albedo and optical depth, so a grey medium renders as it does with `spectral` off. His renderer ran
-`'neural'` as 1D diffusion when spectral. `'multi-scale'` still runs as 1D diffusion when spectral.
+`'neural'` as 1D diffusion when spectral. `'multi-scale'` runs its multi-scale lookup once per channel the same way.
 
 ## Quality
 

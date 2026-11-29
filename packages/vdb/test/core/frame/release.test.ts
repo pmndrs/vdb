@@ -20,6 +20,9 @@ interface FakeTexture {
   height: number;
   depthOrArrayLayers: number;
   mipLevelCount: number;
+  dimension: string;
+  format: string;
+  usage: number;
   destroyed: boolean;
   createView(): object;
   destroy(): void;
@@ -39,6 +42,10 @@ function frameFake() {
       height,
       depthOrArrayLayers: depth,
       mipLevelCount: d.mipLevelCount ?? 1,
+      // K7.4a-3: K7.3's chain checks its source texture
+      dimension: d.dimension ?? "2d",
+      format: d.format,
+      usage: d.usage,
       destroyed: false,
       createView: () => ({}),
       destroy() {
@@ -51,6 +58,8 @@ function frameFake() {
   };
   f.createSampler = () => ({});
   f.features = new Set<string>();
+  // K7.4a-3: K7.3's chain copies its packed levels into the texture
+  (Object.getPrototypeOf(device.createCommandEncoder()) as Record<string, unknown>).copyBufferToTexture ??= () => {};
   const q = fake.queue as unknown as Record<string, unknown>;
   q.writeTexture = () => {};
   // the renderer writes whole ArrayBuffers (the shared fake reads `data.buffer`, Traps)
@@ -240,6 +249,28 @@ describe("K7.16 the frame renderer frees the textures of features turned off (hi
     await t.run(1);
     expect(vdbFrameRendererScattering(t.renderer).mips).not.toBeNull();
     expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+
+  // K7.4a-3: K7.16's release kept the scattered-light mips for grey media only, so spectral 'neural' (K7.4a) made new
+  // mips every update and redrew the transmittance of a static scene each frame; spectral 'multi-scale' keeps both chains
+  it.each(["neural", "multi-scale"] as const)("spectral '%s' keeps its mips across updates of a static scene (the transmittance draws once)", async (mode) => {
+    const t = setup({ lighting: "frame", temporal: false, spectral: true, multipleScattering: mode });
+    await t.run(1);
+    const sc = () => vdbFrameRendererScattering(t.renderer);
+    const before = mode === "neural" ? [sc().mips, sc().absorptionMips] : [sc().multiScale, sc().multiScaleAbsorption];
+    expect(before.every((x) => x)).toBe(true);
+    const drawn = t.renderer.redrawStats.transmittance.drawn;
+    await t.run(4);
+    const after = mode === "neural" ? [sc().mips, sc().absorptionMips] : [sc().multiScale, sc().multiScaleAbsorption];
+    after.forEach((x, i) => expect(x).toBe(before[i]));
+    expect(before.some((x) => (x as unknown as FakeTexture).destroyed)).toBe(false);
+    expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn);
+    // a grey medium in the same mode drops the absorption chain
+    t.renderer.settings.spectral = false;
+    await t.run(3);
+    expect(mode === "neural" ? sc().absorptionMips : sc().multiScaleAbsorption).toBeNull();
     t.renderer.dispose();
     expect(t.live.size).toBe(0);
   });

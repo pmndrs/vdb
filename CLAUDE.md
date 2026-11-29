@@ -768,10 +768,10 @@ From v1; details in docs/archive/handoffs/.
   k6-scenes do too: his `step3-default` capture is dual-lobe, not his library default (HG). An HG A/B needs
   `&phase=henyey-greenstein` (k3-frame) or a `-hg` scene (k6-scenes, K7.4), and its own reference: the phase is part of
   the medium, so never judge a phase change against the other phase's reference.
-- `?spectral=1` on a grey medium in 'frame' lighting turns 'multi-scale' into 1D diffusion (V133). Before K7.4a it did the
-  same to 'neural' (K7.4's spectral rows measured the lost network); since K7.4a spectral 'neural' runs the network per
-  channel and a grey medium's spectral 'neural' frame equals the grey one byte for byte on SwiftShader. Reference rows from
-  before K7.4a (the K7.4 handoff's `+ spectral` 'neural' column) are diffusion numbers.
+- Before K7.4a `?spectral=1` turned 'neural' into 1D diffusion, and before K7.4a-3 'multi-scale' too (V133): reference rows
+  from before them (the K7.4 handoff's `+ spectral` 'neural' column; any spectral 'multi-scale' row before K7.4a-3) are
+  diffusion numbers. Now both run per channel and a grey medium's spectral frame equals the grey one byte for byte on
+  SwiftShader.
 - K7.4a spectral 'mlp': the feature mips are two rgba16float chains (extinction rgb from the shadow stack, absorption rgb from
   the absorption stack; `vdbFrameRendererScattering(r).absorptionMips`), bound at group 2 binding 3 of the spectral
   transmittance kernel; the grid mip kernel boxes all four channels now (grey zw stay 0). The spectral march leaves each
@@ -983,3 +983,17 @@ From v1; details in docs/archive/handoffs/.
   must not read the froxel textures after. A fail-before of "a host binds a retired texture" needs updates AFTER the
   destroy (two updates past the release, in a later task): the update that destroys submits before the timer fires
   (`k6-core ?scene=smoke&release=1` looks away for 124 updates for that).
+- K7.4a-3 spectral 'multi-scale': two K7.3 chains (`channels: [0, 1, 2]`, rgba16float) of the extinction rgb and absorption
+  rgb stacks at group 2 bindings 1 and 2 of the spectral transmittance kernel (`vdbFrameRendererScattering(r).multiScale` /
+  `.multiScaleAbsorption`); each chain's `record` opens its own compute pass. Twins `vdbFrameMultiScaleSampleRgb` /
+  `vdbFrameSpectralMultiScaleLight`. The k6-core spectral probe's albedo texture leaves the diffusion-type lookup almost no
+  scattered light (V228: `ms-channel` 7 / 24576 over): its row runs `&albedo=0.95` (uniform albedo, dense only).
+- K7.16's `#releaseUnused` decides per setting what to keep: a keep predicate written for grey media only (`!spectral`)
+  retires a spectral mode's textures at EVERY update, and the plan re-creates them, so nothing fails but a static scene
+  redraws each frame (spectral 'neural' did until K7.4a-3). Check `redrawStats` on a spectral static scene
+  (`release.test.ts` "keeps its mips").
+- K7.3's chain checks its source texture's `dimension`, `usage` and `format` and copies with `copyBufferToTexture`: a fake
+  device that runs 'multi-scale' needs both (`release.test.ts`'s `frameFake`).
+- The spectral march stops on the smallest channel's depth (his rule): a twin test that compares a coloured spectral slot
+  total with the grey twin on one channel's medium is exact only for the thinnest channel; the others differ by < e^-6 where
+  they march past their own stop (`frame-spectral-stack.test.ts` K7.4a-3).

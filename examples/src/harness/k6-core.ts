@@ -143,6 +143,8 @@ import {
   vdbFrameMultiScaleLevelOffset,
   vdbFrameMultiScaleLight,
   vdbFrameMultiScaleSample,
+  vdbFrameMultiScaleSampleRgb,
+  vdbFrameSpectralMultiScaleLight,
   vdbFrameTexture3DLinear,
   vdbFrameMultiScaleMips,
   type VDBFrameMlp,
@@ -846,6 +848,10 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-mlp-channel": ["input[k] = local[k][c];", "input[k] = local[k][1u];"],
   // K7.4a: the spectral kernel's slot totals without the network (the 1D diffusion totals: the spectral 'mlp' before K7.4a)
   "wgsl-mlp-spectral-off": ["results[e].y = results[e].x + vdbFrameMlpLight3(world, directions[e].xyz, opticalDepths[e], local);", ""],
+  // K7.4a-3 (?spectral=1&ms=multi-scale): the spectral kernel's slot totals without the lookup (the 1D diffusion totals: the
+  // spectral 'multi-scale' before K7.4a-3, the fail-before); every channel's lookup reads the green channel's bulk
+  "wgsl-ms-spectral-off": ["results[e].y = min(results[e].x + vdbFrameMultiScaleLight3(vdbFrameShadowGrid, vdbFrameAbsorptionGrid, vdbFrameMsMips, vdbFrameMsAbsorptionMips, vdbFrameLinear, vdbFrameMsParams, world, directions[e].xyz, directions[e].w), vec3f(1.0));", ""],
+  "wgsl-ms-channel": ["let e = (s0.e + s1.e + s2.e + s3.e + s4.e) * 0.2;", "let e = (s0.e + s1.e + s2.e + s3.e + s4.e).yyy * 0.2;"],
   // issue #2 step 2 (`&density=stochastic`): the swapped voxel pick; one key per volume; the seed off by one
   "wgsl-stochastic-pick": ["select(vec3i(0), vec3i(1), xi < p - b);", "select(vec3i(0), vec3i(1), xi >= p - b);"],
   "wgsl-stochastic-key": ["vdbFrameRand3(f.fragCoord, (vi << 16u) | i)", "vdbFrameRand3(f.fragCoord, vi << 16u)"],
@@ -1667,7 +1673,11 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const kind = params.get("source") === "sparse" ? "sparse" : "dense";
   const [GW, GH, GD] = [24, 16, 12];
   const R = 16;
-  const scene = await probeScene(device, { kind, groups, mips: true, extra: true });
+  // K7.4a-3 `?albedo=`: a uniform grey albedo on every volume (no albedo texture; dense only, as the grey frame probe), so
+  // that diffusion-type terms (spectral 'multi-scale') carry scattered light in most voxels (V228)
+  if (ALBEDO !== null && kind !== "dense") throw new Error("?albedo= needs the dense probe scene");
+  const scene = await probeScene(device, { kind, groups, mips: true, extra: true, albedo: ALBEDO === null });
+  const albedoParams: Partial<VDBFrameVolumeParams> = ALBEDO === null ? {} : { baseColor: [ALBEDO, ALBEDO, ALBEDO] };
   const g = 0.6;
   const backG = -0.3;
   const backWeight = 0.2;
@@ -1702,7 +1712,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const renderer = vdbCreateFrameRenderer(device, { settings });
   const envSource = ENV_MODE ? synthEnvironment(device, "equirect", "rgba16float") : null;
   const environment = envSource ? { id: 1, revision: 0, texture: envSource.texture, projection: "equirect" as const, rotation: Float32Array.from(probeEnvRotation()), intensity: 0.6 } : null;
-  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: compose([0, 0, 0], 0.4, [2, 1.6, 2.2]), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true, ...SPECTRAL_A };
+  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: compose([0, 0, 0], 0.4, [2, 1.6, 2.2]), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true, ...SPECTRAL_A, ...albedoParams };
   const pB: Partial<VDBFrameVolumeParams> = {
     ...SPECTRAL_B,
     matrixWorld: compose([0.7, 0.25, -0.3], -0.3, [1.8, 1.5, 1.7]),
@@ -1716,6 +1726,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     wrap3D: "mirror",
     offset3D: [0.1, 0, -0.05],
     ...frameEmissionColorParams(),
+    ...albedoParams,
   };
   const pC: Partial<VDBFrameVolumeParams> = {
     matrixWorld: compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2]),
@@ -1724,6 +1735,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     extinctionScale: [0.8, 1, 1.4],
     angstromExponent: 1,
     baseColor: [0.6, 0.9, 0.95],
+    ...albedoParams,
   };
   const a = renderer.addVolume(scene.slots[0]!, pA);
   const b = renderer.addVolume(scene.slots[1]!, pB);
@@ -1768,6 +1780,17 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const mlpMips = mlpOn && sc.mips ? await readChain(sc.mips) : [];
   const mlpAbsorptionMips = mlpOn && sc.absorptionMips ? await readChain(sc.absorptionMips) : [];
   if (mlpOn && (mlpMips.length === 0 || mlpAbsorptionMips.length === 0)) throw new Error("spectral mlp: the renderer has no extinction or absorption feature mips");
+  // K7.4a-3 spectral 'multi-scale': K7.3's chains of the extinction rgb and absorption rgb stacks (rgba16float)
+  const msOn = MS_MODE === "multi-scale";
+  const readMsChain = async (m: NonNullable<typeof sc.multiScale>): Promise<VDBFrameTexture3d[]> => {
+    if (m.format !== "rgba16float") throw new Error(`spectral multi-scale: the chain is ${m.format}, not rgba16float`);
+    const out: VDBFrameTexture3d[] = [];
+    for (const [k, l] of m.layout.mips.entries()) out.push({ data: halves(await readTexture(device, m.texture, l.dimensions, 8, k)), size: l.dimensions, channels: 4 });
+    return out;
+  };
+  const msMips = msOn && sc.multiScale ? await readMsChain(sc.multiScale) : [];
+  const msAbsorptionMips = msOn && sc.multiScaleAbsorption ? await readMsChain(sc.multiScaleAbsorption) : [];
+  if (msOn && (msMips.length === 0 || msAbsorptionMips.length === 0)) throw new Error("spectral multi-scale: the renderer has no extinction or absorption chain (still 1D diffusion?)");
   enc = device.createCommandEncoder();
   renderer.update(enc, frame(1));
   device.queue.submit([enc.finish()]);
@@ -1838,7 +1861,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const msValue = ms ? vdbFrameMultipleScatteringValue(MS_MODE, phaseFields) : 0;
 
   // (a') K7.4a spectral 'mlp': both feature mip chains from the read-back level before, then the per-channel network
-  let spectralSlotTotal: ((direct: VDBFrameVec3, world: VDBFrameVec3, direction: VDBFrameVec3, opticalDepth: VDBFrameVec3) => VDBFrameVec3) | null = null;
+  let spectralSlotTotal: ((direct: VDBFrameVec3, world: VDBFrameVec3, direction: VDBFrameVec3, opticalDepth: VDBFrameVec3, maxDistance: number) => VDBFrameVec3) | null = null;
   if (mlpOn) {
     const lastCascade = layout.count - 1;
     const lastOrigin = gt.shadowLayout.origins[lastCascade]!;
@@ -1876,6 +1899,44 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     spectralSlotTotal = (direct, world, direction, opticalDepth) => {
       const light = vdbFrameSpectralMlpLight(net, extinction, absorption, reach.unit, world, direction, green(MUTATE === "mlp-depth" ? [0, 0, 0] : opticalDepth), reach.shift, gInput);
       return [direct[0] + light[0], direct[1] + light[1], direct[2] + light[2]];
+    };
+  }
+  // (a'') K7.4a-3 spectral 'multi-scale': both chains from the read-back stacks (K7.3's twin), then the lookup per channel
+  // on the read-back chains
+  if (msOn) {
+    const lastCascade = layout.count - 1;
+    const lastOrigin = gt.shadowLayout.origins[lastCascade]!;
+    const origin: VDBFrameVec3 = [lastOrigin[0]!, lastOrigin[1]!, lastOrigin[2]!];
+    const levels = MS_SETTINGS.multiScaleLevels;
+    const edge = MUTATE === "ms-edge" ? (MS_SETTINGS.multiScaleEdge === "clamp" ? "zero" : "clamp") : MS_SETTINGS.multiScaleEdge;
+    const levelOffset = vdbFrameMultiScaleLevelOffset(MS_SETTINGS.multiScaleSigma);
+    const chainLevels = Math.min(8, levels + levelOffset);
+    const mstats = newStats("1 f16 ulp (K7.3 rgba16float multi-scale chains of the extinction rgb and absorption rgb stacks vs vdbFrameMultiScaleMips on the read-back stacks)");
+    const box = { boxMin: layout.gridMin[lastCascade]!, boxSize: layout.gridSize[lastCascade]! };
+    const textures = [shadowStack, absorptionStack].map((stack, name) => {
+      const base = { data: stack.data, dimensions: [...stack.size] as VDBFrameVec3, channels: 4 };
+      const gpu = name === 0 ? msMips : msAbsorptionMips;
+      const cpu = vdbFrameMultiScaleMips(base, { levels: chainLevels, edge, origin, size: [R, R, R], channels: [0, 1, 2] });
+      gpu.forEach((m, k) => {
+        const c = cpu.levels[k]!;
+        for (let i = 0; i < m.size[0] * m.size[1] * m.size[2]; i++) compare(mstats, [name, k, i], [m.data[i * 4]!, m.data[i * 4 + 1]!, m.data[i * 4 + 2]!], [c[i * 3]!, c[i * 3 + 1]!, c[i * 3 + 2]!], 1, 2 ** -20);
+      });
+      return { base, baseOrigin: origin, baseSize: [R, R, R] as VDBFrameVec3, mips: gpu.map((m) => ({ data: m.data, dimensions: [...m.size] as VDBFrameVec3, channels: 4 })) };
+    });
+    result.mipStats = mstats;
+    const msGrid = {
+      unit: Math.max(...layout.gridVoxel[lastCascade]!),
+      levels: MUTATE === "ms-levels" ? 2 : levels,
+      multipleScattering: msValue,
+      levelOffset: MUTATE === "ms-sigma" ? 1 - levelOffset : levelOffset,
+      mipLevels: chainLevels - 1,
+    };
+    // ?mutate=ms-channel: every channel gets the green channel's levels (a grey lookup on a spectral medium)
+    const green = (v: VDBFrameVec3): VDBFrameVec3 => (MUTATE === "ms-channel" ? [v[1], v[1], v[1]] : v);
+    const sampleLevel = (k: number, p: VDBFrameVec3) => ({ extinction: green(vdbFrameMultiScaleSampleRgb(textures[0]!, box, k, p)), absorption: green(vdbFrameMultiScaleSampleRgb(textures[1]!, box, k, p)) });
+    spectralSlotTotal = (direct, world, direction, _depth, maxDistance) => {
+      const light = vdbFrameSpectralMultiScaleLight(sampleLevel, msGrid, world, direction, maxDistance);
+      return [Math.min(direct[0] + light[0], 1), Math.min(direct[1] + light[1], 1), Math.min(direct[2] + light[2], 1)];
     };
   }
   const slotLights = lightRecords(lights).slice(0, 6).map((l) => l.position);
@@ -3318,6 +3379,8 @@ async function probeCompile(device: GPUDevice): Promise<void> {
     // K7.4a: spectral 'mlp' (the network per channel), both evaluators
     vdbFrameTransmittanceSpec({ scattering: "mlp", spectral: true }),
     vdbFrameTransmittanceSpec({ scattering: "mlp-packed", spectral: true }),
+    // K7.4a-3: spectral 'multi-scale' (the lookup per channel)
+    vdbFrameTransmittanceSpec({ scattering: "multi-scale", spectral: true }),
     vdbFrameEnvironmentGridSpec({ spectral: true }),
     vdbFrameVolumeShadowSpec({ spectral: true }),
     ...[false, true].flatMap((temporal) => (["rgba16float", ...(device.features.has("texture-formats-tier1") ? (["rg16float"] as const) : [])] as const).map((alphaFormat) => vdbFrameResolveSpec({ temporal, spectral: true, alphaFormat }))),

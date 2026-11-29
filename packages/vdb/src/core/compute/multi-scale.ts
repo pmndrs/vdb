@@ -623,12 +623,108 @@ export function vdbFrameMultiScaleParams(p: VDBFrameMultiScaleParams, target: Ar
   return target;
 }
 
+const MULTI_SCALE_STRUCT_WGSL = /* wgsl */ `
+struct VdbFrameMultiScale {
+    boxMin: vec3f,
+    levels: u32,
+    boxSize: vec3f,
+    unit: f32,
+    baseOrigin: vec3f,
+    multipleScattering: f32,
+    baseSize: vec3f,
+    levelOffset: u32,
+};
+`;
+
+/**
+ * K7.4a-3: the spectral lookup, the grey one (below) of each colour channel: two bases and two chains, one fetch of each
+ * per point serving the three channels; the per-channel sums, depths and diffusion are the grey expressions on vec3s.
+ */
+const MULTI_SCALE_SPECTRAL_WGSL = /* wgsl */ `
+// (extinction rgb, absorption rgb) of a level at a world position
+struct VdbFrameMultiScaleRgb {
+    e: vec3f,
+    a: vec3f,
+};
+
+// vdbFrameMultiScaleSample of each channel: 0 outside the box; level 0 the two bases (edges clamped), level k mip k - 1
+// of the two chains at base texel / 2^k
+fn vdbFrameMultiScaleSample3(baseE: texture_3d<f32>, baseA: texture_3d<f32>, mipsE: texture_3d<f32>, mipsA: texture_3d<f32>, smp: sampler, ms: VdbFrameMultiScale, level: u32, world: vec3f) -> VdbFrameMultiScaleRgb {
+    let uvw = (world - ms.boxMin) / ms.boxSize;
+    if any(uvw < vec3f(0.0)) || any(uvw > vec3f(1.0)) {
+        return VdbFrameMultiScaleRgb(vec3f(0.0), vec3f(0.0));
+    }
+    let q = uvw * ms.baseSize;
+    if level == 0u {
+        let c = ms.baseOrigin + clamp(q, vec3f(0.5), ms.baseSize - vec3f(0.5));
+        let p = c / vec3f(textureDimensions(baseE, 0u));
+        return VdbFrameMultiScaleRgb(textureSampleLevel(baseE, smp, p, 0.0).xyz, textureSampleLevel(baseA, smp, p, 0.0).xyz);
+    }
+    let dims = vec3f(textureDimensions(mipsE, level - 1u));
+    let p = q / (exp2(f32(level)) * dims);
+    return VdbFrameMultiScaleRgb(textureSampleLevel(mipsE, smp, p, f32(level - 1u)).xyz, textureSampleLevel(mipsA, smp, p, f32(level - 1u)).xyz);
+}
+
+// vdbFrameMultiScaleLight of each channel: scattered light (total - direct) of a light slot
+fn vdbFrameMultiScaleLight3(baseE: texture_3d<f32>, baseA: texture_3d<f32>, mipsE: texture_3d<f32>, mipsA: texture_3d<f32>, smp: sampler, ms: VdbFrameMultiScale, world: vec3f, direction: vec3f, maxDistance: f32) -> vec3f {
+    let h = ms.unit;
+    let g = ms.multipleScattering;
+    // Frisvad frame, pole at -y.
+    let a = 1.0 / max(direction.y + 1.0, 1e-4);
+    let b = -direction.x * direction.z * a;
+    var u = vec3f(1.0 - direction.x * direction.x * a, -direction.x, b);
+    var v = vec3f(b, -direction.z, 1.0 - direction.z * direction.z * a);
+    if direction.y < -0.9999 {
+        u = vec3f(1.0, 0.0, 0.0);
+        v = vec3f(0.0, 0.0, 1.0);
+    }
+    // extinction, effective and reduced depths of each channel
+    var dx = vec3f(0.0);
+    var dy = vec3f(0.0);
+    var dz = vec3f(0.0);
+    let top = textureNumLevels(mipsE);
+    let count = min(ms.levels, top + 1u);
+    for (var k = 0u; k < count; k++) {
+        let scale = h * exp2(f32(k));
+        let start = scale - h;
+        let segment = min(scale, maxDistance - start);
+        if segment > 0.0 {
+            let center = world + direction * (start + segment * 0.5);
+            let read = min(k + ms.levelOffset, top);
+            let s0 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center);
+            let s1 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center + u * scale);
+            let s2 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center - u * scale);
+            let s3 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center + v * scale);
+            let s4 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center - v * scale);
+            let e = (s0.e + s1.e + s2.e + s3.e + s4.e) * 0.2;
+            let absorbed = min((s0.a + s1.a + s2.a + s3.a + s4.a) * 0.2, e);
+            let reduced = (e - absorbed) * g;
+            dx += e * segment;
+            dy += sqrt(absorbed * 3.0 * (absorbed + reduced)) * segment;
+            dz += reduced * segment;
+        }
+    }
+    var total = dx;
+    if g > 0.0 {
+        total = min(dx, dy + log(dz * 0.75 + vec3f(1.0)));
+    }
+    return max(exp(-total) - exp(-dx), vec3f(0.0));
+}
+`;
+
 /** Options of {@link vdbFrameMultiScaleWgsl}. */
 export interface VDBFrameMultiScaleWgslOptions {
   /** Base texture components of extinction and absorption (default [0, 1]; one entry: no absorption). */
   baseChannels?: readonly number[];
   /** Components of the mip texture (default: as many as `baseChannels`; 1 reads no absorption). */
   mipChannels?: number;
+  /**
+   * K7.4a-3: the per-channel lookup of spectral media instead of the grey one: `vdbFrameMultiScaleSample3` /
+   * `vdbFrameMultiScaleLight3` over two bases (extinction rgb, absorption rgb in xyz) and their two chains (made with
+   * `channels: [0, 1, 2]`). Each channel runs the grey arithmetic in the grey order, so a grey medium gives the grey
+   * lookup's value in every channel. `baseChannels` / `mipChannels` are ignored.
+   */
+  spectral?: boolean;
 }
 
 const COMPONENTS = ["x", "y", "z", "w"];
@@ -649,9 +745,13 @@ const COMPONENTS = ["x", "y", "z", "w"];
  * {@link vdbFrameMultiScaleParams}. `vdbFrameMultiScaleLight` returns the scattered light (total − direct) for a
  * unit direction to the light; the caller adds its march's direct transmittance and clamps to 1. No derivatives
  * (`textureSampleLevel`), so it runs in compute and in non-uniform control flow. CPU twins:
- * `tools/frame/multi-scale.ts`.
+ * `tools/frame/multi-scale.ts`. K7.4a-3 `spectral: true` declares the per-channel lookup instead,
+ * `vdbFrameMultiScaleSample3` / `vdbFrameMultiScaleLight3(baseE, baseA, mipsE, mipsA, smp, ms, world, direction,
+ * maxDistance) -> vec3f` over the extinction rgb and absorption rgb bases and their chains (twins
+ * `vdbFrameMultiScaleSampleRgb` / `vdbFrameSpectralMultiScaleLight`).
  */
 export function vdbFrameMultiScaleWgsl(options: VDBFrameMultiScaleWgslOptions = {}): string {
+  if (options.spectral) return `${MULTI_SCALE_STRUCT_WGSL}${MULTI_SCALE_SPECTRAL_WGSL}`;
   const base = options.baseChannels ?? [0, 1];
   if (base.length < 1 || base.length > 2 || base.some((c) => !Number.isInteger(c) || c < 0 || c > 3)) {
     throw new VDBError("VDB_BAD_OPTION", `vdbFrameMultiScaleWgsl: baseChannels must be 1 or 2 component indices from 0 to 3, got ${JSON.stringify(options.baseChannels)}.`);
@@ -662,18 +762,7 @@ export function vdbFrameMultiScaleWgsl(options: VDBFrameMultiScaleWgslOptions = 
   }
   const baseValue = base.length > 1 ? `vec2f(s.${COMPONENTS[base[0]!]!}, s.${COMPONENTS[base[1]!]!})` : `vec2f(s.${COMPONENTS[base[0]!]!}, 0.0)`;
   const mipValue = mipChannels > 1 ? "vec2f(s.x, s.y)" : "vec2f(s.x, 0.0)";
-  return /* wgsl */ `
-struct VdbFrameMultiScale {
-    boxMin: vec3f,
-    levels: u32,
-    boxSize: vec3f,
-    unit: f32,
-    baseOrigin: vec3f,
-    multipleScattering: f32,
-    baseSize: vec3f,
-    levelOffset: u32,
-};
-
+  return /* wgsl */ `${MULTI_SCALE_STRUCT_WGSL}
 // (extinction, absorption) of a level at a world position: 0 outside the box; level 0 is the base region with
 // its edges clamped; level k is mip k - 1 at base texel / 2^k.
 fn vdbFrameMultiScaleSample(base: texture_3d<f32>, mips: texture_3d<f32>, smp: sampler, ms: VdbFrameMultiScale, level: u32, world: vec3f) -> vec2f {

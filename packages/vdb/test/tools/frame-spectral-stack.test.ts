@@ -33,7 +33,13 @@ import {
   vdbFrameMlpInputs,
   vdbFrameNeuralWeights,
   vdbFrameSpectralMlpLight,
+  vdbFrameMultiScaleMips,
+  vdbFrameMultiScaleSample,
+  vdbFrameMultiScaleSampleRgb,
+  vdbFrameMultiScaleLight,
+  vdbFrameSpectralMultiScaleLight,
   type VDBFrameGridLayout,
+  type VDBFrameTexture3D,
 } from "../../src/tools/internal.js";
 
 type V3 = [number, number, number];
@@ -363,5 +369,130 @@ describe("K7.4a spectral 'mlp' slot totals (the network per channel)", () => {
       if (Math.abs(slotOf(t, 0).x[0] - slotOf(t, 0).x[1]) > 1e-4) differs++;
     }
     expect(differs).toBeGreaterThan(10);
+  });
+});
+
+// K7.4a-3: spectral 'multi-scale' runs K7.3's lookup once per channel (two rgb chains: the extinction stack's, the
+// absorption stack's). Twin-level gates as K7.4a's: the sampling of rgb chains equals the grey chain's of each channel's
+// medium; on a grey medium every channel's slot total is the grey lookup's; on a coloured one channel c is the grey lookup
+// on channel c's medium alone.
+describe("K7.4a-3 spectral 'multi-scale' slot totals (the lookup per channel)", () => {
+  const R = 16;
+  const levels = 5;
+  const box = { boxMin: [-1, -1, -1] as V3, boxSize: [2, 2, 2] as V3 };
+  const ms = { unit: 2 / R, levels, multipleScattering: 0.6, mipLevels: levels - 1 };
+  // a denser, whiter blob than the K6.4 one: diffusion (and so the lookup) adds light only past a few optical depths at
+  // albedo 0.9 (V228), which the K6.4 blob (extinction 3, albedo 0.7) never reaches
+  const dense = (uvw: readonly number[]): [number, number] => {
+    const e = blob(uvw)[0] * 8;
+    return [e, e * 0.1];
+  };
+  // the base textures: extinction rgb / absorption rgb (spectral stacks, channels 0-2) and (extinction, absorption) (grey)
+  const texture = (f: (uvw: V3) => number[]): VDBFrameTexture3D => {
+    const data = new Float64Array(R * R * R * 4);
+    for (let z = 0; z < R; z++)
+      for (let y = 0; y < R; y++)
+        for (let x = 0; x < R; x++) data.set(f([(x + 0.5) / R, (y + 0.5) / R, (z + 0.5) / R]), (x + (y + z * R) * R) * 4);
+    return { data, dimensions: [R, R, R], channels: 4 };
+  };
+  const textures = (base: VDBFrameTexture3D, channels: number[]) => ({
+    base,
+    baseSize: [R, R, R] as V3,
+    baseChannels: channels.length === 2 ? [0, 1] : [0, 1, 2],
+    mips: vdbFrameMultiScaleMips(base, { levels, channels }).levels.map((data, k) => ({ data, dimensions: [R >> (k + 1), R >> (k + 1), R >> (k + 1)] as V3, channels: channels.length })),
+  });
+  const spectralTextures = (scales: V3) => ({
+    e: textures(texture((uvw) => [...scales.map((sc) => dense(uvw)[0] * sc), 0]), [0, 1, 2]),
+    a: textures(texture((uvw) => [...scales.map((sc) => dense(uvw)[1] * sc), 0]), [0, 1, 2]),
+  });
+  const greyTextures = (scale: number) => textures(texture((uvw) => [dense(uvw)[0] * scale, dense(uvw)[1] * scale, 0, 0]), [0, 1]);
+  const spectralSample = (t: ReturnType<typeof spectralTextures>) => (k: number, p: V3) => ({ extinction: vdbFrameMultiScaleSampleRgb(t.e, box, k, p), absorption: vdbFrameMultiScaleSampleRgb(t.a, box, k, p) });
+  const greyTotal = (t: ReturnType<typeof greyTextures>) => (direct: number, world: V3, direction: V3, _depth: number, maxDistance: number) =>
+    Math.min(direct + vdbFrameMultiScaleLight((k, p) => vdbFrameMultiScaleSample(t, box, k, p), ms, world, direction, maxDistance), 1);
+  const spectralTotal = (t: ReturnType<typeof spectralTextures>) => (direct: V3, world: V3, direction: V3, _depth: V3, maxDistance: number): V3 => {
+    const light = vdbFrameSpectralMultiScaleLight(spectralSample(t), ms, world, direction, maxDistance);
+    return [0, 1, 2].map((c) => Math.min(direct[c]! + light[c]!, 1)) as V3;
+  };
+  // the transmittance marches read the base field (trilinear of the same texels), as the kernels read the stacks
+  const spectralAt = (scales: V3) => (_c: number, uvw: V3) => {
+    const [e, a] = dense(uvw);
+    return { extinction: scales.map((sc) => e * sc) as V3, absorption: scales.map((sc) => a * sc) as V3 };
+  };
+  const greyAt = (scale: number) => (_c: number, uvw: V3): [number, number] => {
+    const [e, a] = dense(uvw);
+    return [e * scale, a * scale];
+  };
+  const slotOf = (t: ReturnType<typeof vdbFrameSpectralTransmittanceVoxel3d>[], i: number) => {
+    const groups = t.map((g) => vdbFrameUnpackSpectralGroup(g[0], g[1], g[2]));
+    return i === 0 ? groups[0]!.b : i === 1 ? groups[1]!.a : groups[1]!.b;
+  };
+
+  it("the rgb sampling of the two chains is the grey sampling of each channel's medium (every level)", () => {
+    const scales: V3 = [1.6, 1, 0.45];
+    const t = spectralTextures(scales);
+    const grey = scales.map(greyTextures);
+    for (let i = 0; i < 60; i++) {
+      const p: V3 = [rand() * 2.2 - 1.1, rand() * 2.2 - 1.1, rand() * 2.2 - 1.1];
+      for (let k = 0; k < levels; k++) {
+        const s = spectralSample(t)(k, p);
+        for (let c = 0; c < 3; c++) {
+          const g = vdbFrameMultiScaleSample(grey[c]!, box, k, p);
+          expect(s.extinction[c]).toBeCloseTo(g[0], 12);
+          expect(s.absorption[c]).toBeCloseTo(g[1], 12);
+        }
+      }
+    }
+  });
+
+  it("a grey medium: every channel's slot total is the grey 'multi-scale' total (f64, 1e-12), off the diffusion one", () => {
+    const t = spectralTextures([1, 1, 1]);
+    const g = greyTextures(1);
+    let moved = 0;
+    for (let i = 0; i < 40; i++) {
+      const cell: V3 = [Math.floor(rand() * 8), Math.floor(rand() * 8), Math.floor(rand() * 8)];
+      const grey = vdbFrameTransmittanceVoxel3d(greyAt(1), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, null, { slotTotal: greyTotal(g) });
+      const plain = vdbFrameTransmittanceVoxel3d(greyAt(1), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, null);
+      const s = [0, 1].map((group) => vdbFrameSpectralTransmittanceVoxel3d(spectralAt([1, 1, 1]), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, group, { slotTotal: spectralTotal(t) }));
+      const greyTotals = [grey[0][2], grey[0][3], grey[1][0]];
+      for (let k = 0; k < 3; k++) {
+        for (let c = 0; c < 3; c++) expect(slotOf(s, k).x[c]).toBeCloseTo(greyTotals[k]!, 12);
+        if (Math.abs(greyTotals[k]! - [plain[0][2], plain[0][3], plain[1][0]][k]!) > 1e-6) moved++;
+      }
+    }
+    // the lookup moved the totals off diffusion (the test sees the multi-scale term, not only the march)
+    expect(moved).toBeGreaterThan(20);
+  });
+
+  it("a coloured medium: channel c is the grey lookup on channel c's medium (up to his march stop); the channels differ", () => {
+    const scales: V3 = [1.6, 1, 0.45];
+    const t = spectralTextures(scales);
+    const greys = scales.map(greyTextures);
+    let differs = 0;
+    let equal = 0;
+    let compared = 0;
+    for (let i = 0; i < 30; i++) {
+      const cell: V3 = [Math.floor(rand() * 8), Math.floor(rand() * 8), Math.floor(rand() * 8)];
+      const s = [0, 1].map((group) => vdbFrameSpectralTransmittanceVoxel3d(spectralAt(scales), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, group, { slotTotal: spectralTotal(t) }));
+      for (let c = 0; c < 3; c++) {
+        const grey = vdbFrameTransmittanceVoxel3d(greyAt(scales[c]!), grid, 0, cell, lights, [0, 1, 0], 0.6, -1, null, { slotTotal: greyTotal(greys[c]!) });
+        const pairs: [number, number][] = [
+          [slotOf(s, 0).x[c]!, grey[0][2]],
+          [slotOf(s, 1).x[c]!, grey[0][3]],
+          [slotOf(s, 2).x[c]!, grey[1][0]],
+          [slotOf(s, 0).y[c]!, grey[2][0]],
+        ];
+        for (const [spectral, g] of pairs) {
+          compared++;
+          if (Math.abs(spectral - g) < 1e-10) equal++;
+          // the spectral march stops on the smallest channel's depth (his rule, kept): blue (the thinnest) marches as its
+          // grey medium; red and green may march past their own stop, where the direct light is below e^-6
+          if (c === 2) expect(spectral).toBeCloseTo(g, 10);
+          else expect(Math.abs(spectral - g)).toBeLessThan(Math.exp(-6));
+        }
+      }
+      for (let k = 0; k < 3; k++) if (Math.abs(slotOf(s, k).x[0] - slotOf(s, k).x[1]) > 1e-4) differs++;
+    }
+    expect(equal).toBeGreaterThan(compared * 0.9);
+    expect(differs).toBeGreaterThan(20);
   });
 });
