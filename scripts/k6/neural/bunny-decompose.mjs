@@ -1,4 +1,5 @@
-// K6.Nb2-b (issue #14): RESEARCH ONLY. Splits the 'neural' frame bias of his absorbing bunny (fixtures/k3/bunny_cloud.wvdb,
+// K6.Nb2-b (issue #14), K6.Nb2-b-a (issue #49: any sun-only report scene of oracle-assets.mjs: his bunny, WDAS, smoke):
+// RESEARCH ONLY. Splits the 'neural' frame bias of his absorbing bunny (fixtures/k3/bunny_cloud.wvdb,
 // EVALUATION ONLY: nothing derived from it is trained on, shipped or committed beyond numbers in docs, D35 (2)) into the
 // network's per-voxel fluence error and what the frame does with the fluence. Our code (MIT).
 //
@@ -14,7 +15,9 @@
 //              tracer): the scattered fluence averaged over the voxel's cell (start points ∝ σ, as scene-finetune.mjs
 //              `targets`), at the voxel centre, with the training phase (HG 0.8) over the cell, and the direct
 //              transmittance at the centre. Writes <label>-targets.json
-//              (--label=<dump label> --oracle=<dir> --seed=1 --opaths=512 --paths=512 --workers=8)
+//              (--label=<dump label> --oracle=<dir> --seed=1 --opaths=512 --paths=512 --workers=8;
+//               K6.Nb2-b-a: --fast skips the centre-point targets, --tseed=<n> the targets' random stream, --tag=<suffix> a
+//               second targets file of the same dump, e.g. another path count)
 //     gridtargets  the trainer's own target at the same voxels (trace.mjs, ratio NEE): the scattered fluence in the dumped
 //              last-cascade medium (the 64³ grid the network sees), with the scene phase and HG 0.8; adds them to
 //              <label>-targets.json (--label --paths=256 --workers=8)
@@ -34,6 +37,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { createRandom, getFeatures, marchShadow, neuralHidden, neuralInputs, readNetworkModule, runNetwork } from './features.mjs';
+import { loadAsset, sceneDef } from './oracle-assets.mjs';
 import { createTraceScene, estimateScatteredFluence } from './trace.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -44,16 +48,8 @@ const command = positional[0] ?? 'table';
 const CELL = 8;
 const MAX_BOUNCES = 4096;
 const SUN = [100, 200, 100];
-const DUAL = { g1: 0.8, g2: -0.3, w: 0.2 };
-const HG = { g1: 0.8, g2: 0.8, w: 0 };
 const TRAINING = { g1: 0.8, g2: 0.8, w: 0 }; // the shipped network's training phase (K6.N)
 const REC = 17; // dipole-oracle.mjs record: pixel, D, F, Jx, Jy, Jz, E, rx, ry, rz, paths, F2, E2, Eu, m2, m3, m4
-const SCENES = {
-  'bunny-absorbing': { extinction: 100, albedo: 0.5, phase: DUAL },
-  'bunny-absorbing-hg': { extinction: 100, albedo: 0.5, phase: HG },
-  'bunny-thin': { extinction: 5, albedo: 1, phase: DUAL },
-  'bunny-thin-hg': { extinction: 5, albedo: 1, phase: HG },
-};
 const norm = (v) => {
   const l = Math.hypot(v[0], v[1], v[2]);
   return [v[0] / l, v[1] / l, v[2] / l];
@@ -67,15 +63,6 @@ const pairs = (b64) => {
 };
 
 // --- the medium and its tracer (dipole-oracle.mjs's, with a box entry for points outside the box) ---------------------
-
-async function loadBunny() {
-  const t = await import(path.join(ROOT, 'packages/vdb/dist/tools/index.js'));
-  const v = t.wvdbDenseVolume(t.readWvdb(new Uint8Array(readFileSync(path.join(ROOT, 'fixtures/k3/bunny_cloud.wvdb')))));
-  const dims = [...v.density.dimensions];
-  const density = new Float32Array(new SharedArrayBuffer(dims[0] * dims[1] * dims[2] * 4));
-  for (let i = 0; i < density.length; i++) density[i] = v.density.data[i * v.density.texelBytes] / 255;
-  return { dims, lo: [...v.bbox[0]], hi: [...v.bbox[1]], mean: v.meanDensity, density };
-}
 
 function buildMajorants({ dims, density }) {
   const cd = dims.map((d) => Math.ceil(d / CELL));
@@ -247,7 +234,7 @@ if (!isMainThread && workerData.kind === 'grid') {
   }
   parentPort.postMessage(out);
 } else if (!isMainThread) {
-  const { medium, majorants, jobs, paths, seed, sigma, scene } = workerData;
+  const { medium, majorants, jobs, paths, seed, sigma, scene, fast } = workerData;
   const vs = [0, 1, 2].map((a) => (medium.hi[a] - medium.lo[a]) / medium.dims[a]);
   const tr = makeTracer({ dims: medium.dims, density: medium.density, cd: majorants.cd, maj: majorants.maj, vs, sigma });
   const toLight = norm(SUN);
@@ -308,12 +295,13 @@ if (!isMainThread && workerData.kind === 'grid') {
       }
       return point();
     };
-    const pt = fluence(point, scene.phase, paths, random);
+    // --fast (K6.Nb2-b-a): no centre-point target (a side column of the table) where the cell has density
+    const pt = fast && job.cellMax > 0 ? null : fluence(point, scene.phase, paths, random);
     const cl = job.cellMax > 0 ? fluence(cell, scene.phase, paths, random) : pt;
     const train = job.cellMax > 0 ? fluence(cell, TRAINING, paths, random) : fluence(point, TRAINING, paths, random);
     let D = 0;
     for (let i = 0; i < 32; i++) D += tr.transmittance(centre, toLight, random) / 32;
-    out.push({ id: job.id, cell: cl.mean, cellSe: cl.se, point: pt.mean, pointSe: pt.se, training: train.mean, trainingSe: train.se, direct: D });
+    out.push({ id: job.id, cell: cl.mean, cellSe: cl.se, point: (pt ?? cl).mean, pointSe: (pt ?? cl).se, training: train.mean, trainingSe: train.se, direct: D });
   }
   parentPort.postMessage(out);
 }
@@ -392,13 +380,13 @@ async function targets() {
   const seed = Number(option('seed', 1));
   const opaths = Number(option('opaths', 512));
   const paths = Number(option('paths', 512));
+  const tseed = Number(option('tseed', seed)); // the targets' own random stream (a second path count: another seed)
   const workers = Number(option('workers', 8));
   const { dump, r, cascades } = readDump(label);
   const sceneName = dump.scene;
-  const scene = SCENES[sceneName];
-  if (!scene) throw new Error(`unknown scene ${sceneName}`);
+  const scene = sceneDef(sceneName);
   const started = Date.now();
-  const medium = await loadBunny();
+  const medium = await loadAsset(scene.asset);
   const majorants = buildMajorants(medium);
   const side = Math.max(...[0, 1, 2].map((a) => medium.hi[a] - medium.lo[a]));
   const sigma = scene.extinction / medium.mean / side;
@@ -443,7 +431,7 @@ async function targets() {
     Array.from({ length: workers }, (_, w) =>
       new Promise((resolve, reject) => {
         const mine = jobs.filter((j) => j.id % workers === w);
-        const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { medium, majorants, jobs: mine, paths, seed, sigma, scene } });
+        const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { medium, majorants, jobs: mine, paths, seed: tseed, sigma, scene, fast: process.argv.includes('--fast') } });
         worker.once('message', (m) => {
           for (const x of m) results.set(x.id, x);
           worker.terminate().then(resolve);
@@ -476,7 +464,7 @@ async function targets() {
       v.cpuNetwork = Math.exp(Math.min(runNetwork(net, features, cache), 4));
     }
   }
-  const file = path.join(OUT, `${label}-targets.json`);
+  const file = path.join(OUT, `${label}${option('tag', '')}-targets.json`);
   writeFileSync(file, JSON.stringify({ label, scene: sceneName, oracle: { dir: oracleDir, seed, paths: opaths }, paths, resolution: r, cascades: cascades.map((c) => ({ min: c.min, size: c.size, voxel: c.voxel })), shadowGridResolution: dump.shadowGridResolution, reach: dump.reach, adapter: dump.adapter, voxels: list }));
   console.log(`-> ${file} (${((Date.now() - started) / 1000).toFixed(0)} s)`);
 }
@@ -488,7 +476,7 @@ async function gridTargets() {
   const file = path.join(OUT, `${label}-targets.json`);
   const data = JSON.parse(readFileSync(file, 'utf8'));
   const { dump, r, cascades } = readDump(label);
-  const scene = SCENES[data.scene];
+  const scene = sceneDef(data.scene);
   const last = cascades.length - 1;
   const grid = { resolution: r, voxel: dump.voxel, min: dump.min, size: dump.size, unit: Math.max(...dump.voxel) };
   const gridData = pairs(dump.grid);
@@ -522,9 +510,9 @@ async function gridTargets() {
 function table() {
   const label = option('label', 'bunny-absorbing-64');
   const frame = option('frame', null);
-  const data = JSON.parse(readFileSync(path.join(OUT, `${label}-targets.json`), 'utf8'));
+  const data = JSON.parse(readFileSync(path.join(OUT, `${label}${option('tag', '')}-targets.json`), 'utf8'));
   const { cascades: dumpCascades, r } = readDump(label);
-  const scene = SCENES[data.scene];
+  const scene = sceneDef(data.scene);
   const a = scene.albedo;
   const ph = scene.phase;
   const l = norm(SUN);

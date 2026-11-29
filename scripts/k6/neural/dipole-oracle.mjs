@@ -29,14 +29,14 @@
 //     [--paths=64] [--workers=12] [--seed=1] [--out=<dir>] [--positions]
 //   K6.Nb2-b: --positions also writes each sample's collision point x (world, 3 floats) to `<scene>-s<seed>-p<paths>.pos.bin`
 //   (the same order as the records), for bunny-decompose.mjs.
-//   scenes: bunny-thin[-hg], bunny-absorbing[-hg], wdas[-hg] (the report's), proc-<kind>-<seed>-<extinction>[-hg]
+//   scenes: bunny-thin[-hg], bunny-absorbing[-hg], wdas[-hg], smoke[-hg] (the report's; oracle-assets.mjs), proc-<kind>-<seed>-<extinction>[-hg]
 //   (a procedural medium of media.mjs at 128³, normalised as an asset: e.g. proc-cumulus-3-40-hg)
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { createRandom } from './features.mjs';
-import { createMedium } from './media.mjs';
+import { loadAsset, sceneDef, DUAL, HG } from './oracle-assets.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const option = (name, fallback) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=').slice(1).join('=') ?? fallback;
@@ -44,8 +44,6 @@ const CELL = 8;
 const MAX_BOUNCES = 4096;
 const SUN = [100, 200, 100];
 const VIEW = { dir: [0.9, 0.35, 1.1], dist: 0.8, fov: 60 };
-const DUAL = { g1: 0.8, g2: -0.3, w: 0.2 };
-const HG = { g1: 0.8, g2: 0.8, w: 0 };
 // Record layout per collision sample (Float64)
 const REC = 17; // pixel, D, F, Jx, Jy, Jz, E, rx, ry, rz, paths, F2 (mean square of F's path values), E2, Eu (E from the uniform paths: a check),
 // m2, m3, m4 (the Legendre moments ∫ L P_l(ω·(−l)) dω about the light's travel; m0 = F, m1 = J·(−l))
@@ -56,72 +54,6 @@ const norm = (v) => {
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const hg = (c, g) => (1 - g * g) / (4 * Math.PI * Math.pow(Math.max(1 + g * g - 2 * g * c, 1e-6), 1.5));
 const phaseOf = (c, ph) => (ph.w > 0 ? (1 - ph.w) * hg(c, ph.g1) + ph.w * hg(c, ph.g2) : hg(c, ph.g1));
-
-// --- scenes -------------------------------------------------------------------------------------------------------------
-
-function sceneDef(name) {
-  const isHg = name.endsWith('-hg');
-  const base = isHg ? name.slice(0, -3) : name;
-  const phase = isHg ? HG : DUAL;
-  if (base === 'bunny-thin') return { name, asset: 'bunny', extinction: 5, albedo: 1, phase };
-  if (base === 'bunny-absorbing') return { name, asset: 'bunny', extinction: 100, albedo: 0.5, phase };
-  if (base === 'wdas') return { name, asset: 'wdas', extinction: 40, albedo: 1, phase };
-  const m = /^proc-([a-z]+)-(\d+)-([\d.]+)(?:-a([\d.]+))?$/.exec(base);
-  if (m) return { name, asset: `proc-${m[1]}-${m[2]}`, extinction: Number(m[3]), albedo: m[4] ? Number(m[4]) : 1, phase };
-  throw new Error(`unknown scene ${name}`);
-}
-
-/** A medium: density (normalised, Float32 over a SharedArrayBuffer, x fastest), its texel dims, world box and mean. */
-async function loadAsset(asset) {
-  const shared = (n) => new Float32Array(new SharedArrayBuffer(n * 4));
-  if (asset === 'bunny') {
-    const t = await import(path.join(ROOT, 'packages/vdb/dist/tools/index.js'));
-    const v = t.wvdbDenseVolume(t.readWvdb(new Uint8Array(readFileSync(path.join(ROOT, 'fixtures/k3/bunny_cloud.wvdb')))));
-    const dims = [...v.density.dimensions];
-    const density = shared(dims[0] * dims[1] * dims[2]);
-    for (let i = 0; i < density.length; i++) density[i] = v.density.data[i * v.density.texelBytes] / 255;
-    return { dims, lo: [...v.bbox[0]], hi: [...v.bbox[1]], mean: v.meanDensity, density };
-  }
-  if (asset === 'wdas') {
-    const t = await import(path.join(ROOT, 'packages/vdb/dist/tools/internal.js'));
-    const { readImageHeader } = await import(path.join(ROOT, 'packages/vdb/dist/core/pool/image-header.js'));
-    const bytes = readFileSync(path.join(ROOT, 'fixtures/wdas/wdas_cloud_quarter_fp8.nvdb'));
-    const image = t.NvdbFile.fromArrayBuffer(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)).gridImage(0);
-    const h = readImageHeader(image);
-    const dims = [0, 1, 2].map((k) => h.indexBBoxMax[k] - h.indexBBoxMin[k] + 1);
-    const vs = h.voxelSize[0];
-    const lo = [0, 1, 2].map((k) => (h.indexBBoxMin[k] - 0.5) * vs + h.vecD[k]);
-    const hi = [0, 1, 2].map((k) => (h.indexBBoxMax[k] + 0.5) * vs + h.vecD[k]);
-    const stats = t.vdbSparseDensityStats(image, false);
-    const dense = t.vdbResampleDense(image, { bbox: [lo, hi], dimensions: dims, filter: 'point' }).values;
-    const density = shared(dims[0] * dims[1] * dims[2]);
-    // vdbResampleDense is x-major (z fastest); the tracer reads x fastest
-    const [nx, ny, nz] = dims;
-    for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) density[x + nx * (y + ny * z)] = dense[(x * ny + y) * nz + z];
-    return { dims, lo, hi, mean: stats.meanNonZero, density };
-  }
-  const [, kind, seed] = asset.split('-');
-  const medium = createMedium(kind, Number(seed));
-  const n = 128;
-  const dims = [n, n, n];
-  const lo = medium.boxMin;
-  const hi = medium.boxMax;
-  const density = shared(n * n * n);
-  let sum = 0;
-  let count = 0;
-  for (let z = 0; z < n; z++)
-    for (let y = 0; y < n; y++)
-      for (let x = 0; x < n; x++) {
-        const p = [x, y, z].map((v, a) => lo[a] + ((v + 0.5) / n) * (hi[a] - lo[a]));
-        const d = medium.density(p[0], p[1], p[2]);
-        density[x + n * (y + n * z)] = d;
-        if (d > 0) {
-          sum += d;
-          count++;
-        }
-      }
-  return { dims, lo, hi, mean: count ? sum / count : 1, density };
-}
 
 /** Majorant of each CELL³ block, over the texels its (edge-clamped) trilinear lookups read. */
 function buildMajorants({ dims, density }) {
