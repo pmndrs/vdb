@@ -23,6 +23,10 @@
 //              <label>-targets.json (--label --paths=256 --workers=8)
 //     table    the decomposition (frame bias in the oracle's sense, Σ (ss + MS) / Σ (ss + αE) − 1 over the collisions)
 //              and the per-voxel statistics of <label>-targets.json [--frame=<the report's 'neural' bias, %>]
+//              K7.4d (issue #16): --net=<train.mjs --json network> runs that network on the dumped inputs (the CPU twin,
+//              last cascade) in place of the kernel's read-back stack: a candidate's network term and, from the shipped
+//              network's CPU column, the frame it would render, with no new dump or targets (--brief: one line;
+//              --classes: the candidate per direct-depth class; --cubic: with the inputs of a cubic feature chain)
 //
 // The oracle's frame bias columns (all against the exact Σ (ss + α E) of dipole-oracle.mjs):
 //   exit      ss exact + α F(x) / 4π                 the isotropic exit with a perfect fluence at x (dipole-oracle 'iso')
@@ -36,7 +40,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { createRandom, getFeatures, marchShadow, neuralHidden, neuralInputs, readNetworkModule, runNetwork } from './features.mjs';
+import { buildMips, createNetwork, createRandom, getFeatures, marchShadow, neuralHidden, neuralInputs, readNetworkModule, runNetwork } from './features.mjs';
+import { canonicalPhase, inputSpec } from './inputs.mjs';
 import { loadAsset, sceneDef } from './oracle-assets.mjs';
 import { createTraceScene, estimateScatteredFluence } from './trace.mjs';
 
@@ -519,6 +524,8 @@ function table() {
   const { rec, pos, n } = readOracle(data.oracle.dir, data.scene, data.oracle.seed, data.oracle.paths);
   const byKey = new Map(data.voxels.map((v) => [`${v.c}:${v.index}`, v]));
   const hasGrid = data.voxels.every((v) => v.gridMedium !== undefined);
+  const netPath = option('net', null);
+  if (netPath) candidateNetwork(netPath, label, data, scene);
   const k4 = a / (4 * Math.PI);
   // per collision: the exact and every column's in-scattered radiance (each × the same pixel weight 1)
   const cols = ['exact', 'ss', 'exit', 'gridF', 'gridFpoint', 'gridFtraining', 'network', 'networkCpu', 'direct', 'directExact', 'ssGrid', 'ssGridExact'];
@@ -536,6 +543,7 @@ function table() {
     const Dg = s ? lerp((v) => v.gpuDirect) : 1;
     const De = s ? lerp((v) => v.direct) : D;
     const Scpu = s && s.every(({ c, index }) => byKey.get(`${c}:${index}`).cpuNetwork !== undefined) ? lerp((v) => v.cpuNetwork) : S;
+    const Scand = netPath && s ? lerp((v) => v.candidate ?? v.gpuTotal - v.gpuDirect) : S;
     rows.push({
       exact: ss + a * E,
       ss,
@@ -547,6 +555,7 @@ function table() {
       gridMediumTraining: ss + k4 * (s && hasGrid ? lerp((v) => v.gridMediumTraining) : NaN),
       network: ss + k4 * S,
       networkCpu: ss + k4 * Scpu,
+      candidate: ss + k4 * Scand,
       direct: a * phaseOf(cosLight, ph) * Dg + k4 * S,
       directExact: a * phaseOf(cosLight, ph) * De + k4 * S,
       ssGrid: a * phaseOf(cosLight, ph) * Dg,
@@ -563,6 +572,32 @@ function table() {
     return Math.sqrt(v.reduce((x, y) => x + (y - m) ** 2, 0) / (groups - 1) / groups);
   };
   const pct = (v) => `${v >= 0 ? '+' : ''}${(100 * v).toFixed(1)}`;
+  if (netPath) {
+    // the candidate against the shipped network's CPU column (the same inputs, the same twin): the frame moves by the
+    // difference, since every later column (direct, residual) adds the same terms
+    const move = bias(rows, 'candidate') - bias(rows, 'networkCpu');
+    const term = bias(rows, 'candidate') - bias(rows, 'gridF');
+    const shipped = bias(rows, 'networkCpu') - bias(rows, 'gridF');
+    const f = frame !== null ? Number(frame) / 100 : NaN;
+    console.log(`${label} ${path.basename(netPath)}${process.argv.includes('--cubic') ? ' (cubic inputs)' : ''}: network term ${pct(term)} (shipped, CPU twin ${pct(shipped)}; kernel ${pct(bias(rows, 'network') - bias(rows, 'gridF'))}), frame ${frame !== null ? `${pct(f)} -> ${pct(f + move)}` : `moves ${pct(move)}`}, perfect fluence ${frame !== null ? pct(f - (bias(rows, 'network') - bias(rows, 'gridF'))) : 'n/a'}`);
+    if (process.argv.includes('--classes') && hasGrid) {
+      // the candidate per voxel class (read-weighted): against the full-medium cell target and against the trainer's own
+      // target in the grid medium with the SCENE phase (the fit of a network trained for that phase)
+      const tauOf = (v) => -Math.log(Math.max(v.direct, 1e-9));
+      const sets = [['all', () => true], ['tau < 1', (v) => tauOf(v) < 1], ['1 <= tau < 3', (v) => tauOf(v) >= 1 && tauOf(v) < 3], ['3 <= tau < 6', (v) => tauOf(v) >= 3 && tauOf(v) < 6], ['tau >= 6', (v) => tauOf(v) >= 6], ['empty cell', (v) => !(v.cellMax > 0)]];
+      const all = data.voxels.filter((v) => v.candidate !== undefined);
+      const total = all.reduce((x, v) => x + v.weight, 0);
+      console.log('| class | voxels | read share % | candidate vs full medium % | vs grid-medium target (scene phase: the fit) % | shipped vs grid-medium target % |');
+      console.log('|---|---|---|---|---|---|');
+      for (const [name, f] of sets) {
+        const set = all.filter(f);
+        if (!set.length) continue;
+        const w = (k) => set.reduce((x, v) => x + v.weight * (typeof k === 'function' ? k(v) : v[k]), 0);
+        console.log(`| ${name} | ${set.length} | ${(100 * w(() => 1) / total).toFixed(1)} | ${pct(w('candidate') / w('cell') - 1)} | ${pct(w('candidate') / w('gridMedium') - 1)} | ${pct(w((v) => v.gpuTotal - v.gpuDirect) / w('gridMedium') - 1)} |`);
+      }
+    }
+    if (process.argv.includes('--brief')) return;
+  }
   console.log(`## ${label} (${data.scene}; grid ${r}, ${data.cascades.length} cascade(s), voxel ${data.cascades.map((c) => c.voxel.map((x) => x.toFixed(4)).join(' × ')).join(' | ')}; ${n} collisions${missing ? `, ${missing} outside the grid` : ''}; ${data.voxels.length} voxels, ${data.paths} paths each; ${data.adapter})`);
   console.log(`single scattering share of the exact image: ${(100 * (sum(rows, 'ss') / sum(rows, 'exact'))).toFixed(1)} %`);
   console.log('');
@@ -662,6 +697,64 @@ function table() {
   const dd = cpu.reduce((x, v) => x + v.weight * Math.abs(v.cpuDirect - v.gpuDirect), 0) / cpu.reduce((x, v) => x + v.weight * v.gpuDirect, 0);
   console.log('');
   console.log(`CPU twin on the dumped inputs vs the kernel (last cascade, ${cpu.length} voxels, read-weighted): scattered ${(100 * dw).toFixed(2)} % mean abs, direct ${(100 * dd).toFixed(2)} %`);
+}
+
+// K7.4d: a train.mjs --json network (eval.mjs's reader) on the dumped inputs of the last cascade, as `targets` runs the
+// shipped one (cpuNetwork). Extra inputs: 'phase' (the scene phase's canonical lobes) and 'g' (its mean cosine).
+function candidateNetwork(file, label, data, scene) {
+  const json = JSON.parse(readFileSync(file, 'utf8'));
+  const spec = inputSpec(json.spec.features, json.spec.extra);
+  const net = createNetwork(spec.inputs, neuralHidden);
+  let offset = 0;
+  for (const key of ['w1', 'b1', 'w2', 'b2', 'w3', 'b3']) {
+    net[key].set(json.weights.slice(offset, offset + net[key].length));
+    offset += net[key].length;
+  }
+  const { dump, r, cascades } = readDump(label);
+  const last = cascades.length - 1;
+  let grid = { resolution: r, voxel: dump.voxel, min: dump.min, size: dump.size, unit: Math.max(...dump.voxel) };
+  let levels = [{ resolution: r, data: pairs(dump.grid) }, ...dump.mips.map((m) => ({ resolution: m.size[0], data: pairs(m.data) }))];
+  if (process.argv.includes('--cubic')) {
+    // --cubic: the inputs a cubic feature chain would give (voxel-aspect-check.mjs): the dumped medium regridded to cubic
+    // voxels of the largest side (box means from the same corner), CPU mips
+    const f = dump.voxel.map((v) => Math.round(grid.unit / v));
+    const from = levels[0].data;
+    const data = new Float32Array(r * r * r * 2);
+    for (let z = 0; z < r; z++)
+      for (let y = 0; y < r; y++)
+        for (let x = 0; x < r; x++)
+          for (let c = 0; c < 2; c++) {
+            let sum = 0;
+            for (let dz = 0; dz < f[2]; dz++)
+              for (let dy = 0; dy < f[1]; dy++)
+                for (let dx = 0; dx < f[0]; dx++) {
+                  const [sx, sy, sz] = [x * f[0] + dx, y * f[1] + dy, z * f[2] + dz];
+                  if (sx < r && sy < r && sz < r) sum += from[(sx + (sy + sz * r) * r) * 2 + c];
+                }
+            data[(x + (y + z * r) * r) * 2 + c] = sum / (f[0] * f[1] * f[2]);
+          }
+    grid = { resolution: r, voxel: [grid.unit, grid.unit, grid.unit], min: dump.min, size: [grid.unit * r, grid.unit * r, grid.unit * r], unit: grid.unit };
+    levels = buildMips(grid, data);
+  }
+  // 'world' features are what the kernel reads when the dump has a reach; a 'grid' network on a shifted reach (or the
+  // reverse) is not what the renderer would run
+  const reach = dump.reach && dump.reach.shift !== 0 ? dump.reach : null;
+  const ms = 1 - meanCosine(scene.phase);
+  const features = new Float32Array(spec.inputs);
+  const extra = spec.extra === 'phase' ? canonicalPhase(scene.phase.g1, scene.phase.g2, scene.phase.w) : spec.extra === 'g' ? [meanCosine(scene.phase)] : spec.extra === 'none' ? [] : null;
+  if (!extra) throw new Error(`--net: extra '${spec.extra}' is not supported here (none, g, phase)`);
+  const depths = [0, 0, 0];
+  const cache = { h1: new Float32Array(neuralHidden), h2: new Float32Array(neuralHidden) };
+  const toLight = norm(SUN);
+  for (const v of data.voxels) {
+    if (v.c !== last) continue;
+    const g = cascades[v.c];
+    const world = v.ijk.map((x, a) => g.min[a] + (x + 0.5) * g.voxel[a]);
+    marchShadow(grid, levels, world, toLight, ms, depths);
+    getFeatures(grid, levels, world, toLight, depths, features, reach);
+    extra.forEach((x, i) => (features[neuralInputs + i] = x));
+    v.candidate = Math.exp(Math.min(runNetwork(net, features, cache), 4));
+  }
 }
 
 // --- dump ---------------------------------------------------------------------------------------------------------------
