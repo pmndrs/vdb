@@ -1,8 +1,7 @@
 import { NVDB_SUPPORTED_GRID_TYPES, WVDB_SUPPORTED_VERSIONS } from "@pmndrs/vdb/tools";
 
-// Phase 0 smoke: prove the workspace wiring (TS imports across packages,
-// Vite dev server) and report WebGPU capability without requiring it —
-// CI runs headless where an adapter may be absent.
+// The home page's WebGPU report: says whether this browser can run the demos (they need WebGPU), and proves the
+// workspace wiring (a TS import from the package) for the e2e smoke test. Headless CI often has no adapter.
 const report = document.querySelector<HTMLDivElement>("#webgpu-report");
 if (!report) throw new Error("missing #webgpu-report element");
 
@@ -13,26 +12,21 @@ function line(text: string): void {
 }
 
 report.textContent = "";
-line(
-  `workspace ok — @pmndrs/vdb/tools .nvdb grid types: ${NVDB_SUPPORTED_GRID_TYPES.join(", ")}, ` +
-    `.wvdb versions: ${WVDB_SUPPORTED_VERSIONS.join(", ")}`,
-);
 
 if (!navigator.gpu) {
-  line("WebGPU: not available in this browser.");
+  line("WebGPU is not available in this browser: the demos will show a notice instead of running. Try a current Chrome, Edge or Safari.");
   report.dataset["webgpu"] = "unavailable";
 } else {
   try {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) {
-      line("WebGPU: API present, but no adapter (headless/software env?).");
+      line("WebGPU: the API is present, but no adapter was returned (a headless or software-only environment?).");
       report.dataset["webgpu"] = "no-adapter";
     } else {
       const max = adapter.limits.maxStorageBufferBindingSize;
       line(
-        `WebGPU: adapter ready — maxStorageBufferBindingSize ` +
-          `${(max / (1024 * 1024)).toFixed(0)} MiB (default is 128 MiB; ` +
-          `we raise it at device creation, per D4).`,
+        `WebGPU: ready. This adapter binds storage buffers up to ${(max / (1024 * 1024)).toFixed(0)} MiB ` +
+          `(a grid pool is one storage buffer; the demos ask for the adapter's limit instead of the 128 MiB default).`,
       );
       report.dataset["webgpu"] = "ok";
     }
@@ -41,3 +35,8 @@ if (!navigator.gpu) {
     report.dataset["webgpu"] = "error";
   }
 }
+
+line(
+  `workspace ok — @pmndrs/vdb/tools reads .nvdb grid types ${NVDB_SUPPORTED_GRID_TYPES.join(", ")} ` +
+    `and .wvdb versions ${WVDB_SUPPORTED_VERSIONS.join(", ")}.`,
+);

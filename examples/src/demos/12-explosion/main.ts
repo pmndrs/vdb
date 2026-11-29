@@ -78,7 +78,7 @@ const shell = mountShowcase({ strip: "row",
   number: "12",
   title: "Explosion",
   blurb:
-    "EmberGen's ground explosion plays frame by frame through one dense source, and its flames light the ground and the cars around it: an animated, self-lit volume with no shader rebuilds.",
+    "EmberGen's ground explosion plays frame by frame through one dense source, and its flames light the ground and the props around it: an animated, self-lit volume with no shader rebuilds.",
 });
 
 const state: Demo12State = { ready: false, loading: true, frames: 0, frame: -1, presentation: PRESENTATION, missing: [], uncaptured: [] };
@@ -425,7 +425,7 @@ async function run(): Promise<void> {
           const dims = source.volume.dimensions;
           const texBytes = dims[0] * dims[1] * dims[2] * (source.volume.emission ? 2 : 1);
           shell.stats(
-            `${state.adapter} · ${presenter.width}×${presenter.height} px · ${frameMs.toFixed(1)} ms/frame (provisional, D25)\n` +
+            `${state.adapter} · ${presenter.width}×${presenter.height} px · ${frameMs.toFixed(1)} ms/frame (this page; not a benchmark)\n` +
             `dense ${dims.join("×")} r8 density${source.volume.emission ? " + flames" : ""}, ${MiB(texBytes)} on the GPU · frame ${Math.max(0, shown)} / ${frames.length}`,
           );
         }

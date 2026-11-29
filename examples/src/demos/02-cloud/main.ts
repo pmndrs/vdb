@@ -1,12 +1,20 @@
 /**
- * Demo 02 — cloud: the WebVDB main goal (SPEC §5, docs/archive/v1/PLAN.md Phase 3), on
- * the K2 three adapter.
+ * Demo 02 — cloud: the shortest way from a `.nvdb` file to a picture, with the
+ * three adapter.
  *
  * Fragment-raymarches a NanoVDB fog volume: the grid goes into a
  * `VDBGridPool` on the renderer's device, a `VDBGridNode` puts the pool into
  * three's node system, and `VDBVolumeMaterial` marches grid `id` of it. An
  * orbit camera, a sun-lit cloud look, and range controls for the live material
  * uniforms. Publishes `window.__DEMO02__` for the e2e gate.
+ *
+ * ## The look
+ *
+ * `densityScale` is extinction per INDEX voxel, so a good value depends on the
+ * grid's resolution, and the material's default (40) draws any grid as an
+ * opaque, flat silhouette. The interactive page derives its values from the
+ * grid's size (see "Interactive" below); `?density=`, `?shadowDensity=`,
+ * `?sun=` and `?ambient=` override them.
  *
  * ## Presentation
  *
@@ -75,6 +83,12 @@ const FIXTURE = params.get("fixture") ?? (TEST_MODE ? "primitive" : "auto");
 const QUALITY_STEP_SIZE = Number(params.get("stepSize") ?? "0.75");
 const QUALITY_SHADOW_STEPS = Number(params.get("shadowSteps") ?? "12");
 const SAMPLE_BUDGET_CAP = Math.max(1, Number(params.get("sampleBudgetCap") ?? "8192") | 0);
+/** Interactive look: the optical depth across the grid's longest side at density 1 (see the range controls). */
+const LOOK_DEPTH = 14;
+const numberParam = (name: string, fallback: number): number => {
+  const v = Number(params.get(name) ?? NaN);
+  return Number.isFinite(v) ? v : fallback;
+};
 const POSE_INDEX = Math.max(0, Math.min(TEST_POSES.length - 1, Number(params.get("pose") ?? "0") | 0));
 
 function fixtureCandidates(): string[] {
@@ -117,7 +131,7 @@ function addRange(label: string, uni: { value: number }, min: number, max: numbe
   row.className = "ctl";
   const id = `ctl-${label.replace(/\s+/g, "-")}`;
   const out = document.createElement("output");
-  const fmt = (v: number): string => v.toFixed(step < 1 ? 2 : 0);
+  const fmt = (v: number): string => v.toFixed(step < 0.01 ? 3 : step < 1 ? 2 : 0);
   out.textContent = fmt(uni.value);
   const input = document.createElement("input");
   input.type = "range";
@@ -405,13 +419,27 @@ async function run(): Promise<void> {
     return;
   }
 
-  // Interactive.
-  addRange("density", material.densityScale, 1, 200, 1);
+  // Interactive. `densityScale` is extinction per INDEX voxel at density 1, so the look depends on the grid's
+  // resolution: the material's default (40) makes any grid an opaque, ambient-only silhouette. Aim at an optical
+  // depth of about `LOOK_DEPTH` across the longest side instead, and let the short shadow march (`shadowSteps`
+  // steps of `stepSize` voxels) stand for a quarter of that side, so the sun side and the far side differ.
+  const ib = info.indexBBox;
+  const longest = Math.max(ib.max[0] - ib.min[0], ib.max[1] - ib.min[1], ib.max[2] - ib.min[2]) + 1;
+  material.densityScale.value = numberParam("density", LOOK_DEPTH / longest);
+  material.shadowDensity.value = numberParam("shadowDensity", Math.max(1, longest / (4 * QUALITY_SHADOW_STEPS * QUALITY_STEP_SIZE)));
+  // The sun term is `sunIntensity * phase`, and a Henyey-Greenstein phase is about 0.06 to the side (1 / 4π for
+  // isotropic scattering), so a sun that reads as one needs an intensity well above the ambient term.
+  material.sunIntensity.value = numberParam("sun", 18);
+  material.ambient.value = numberParam("ambient", 0.12);
+  material.maxSteps.value = Math.min(1024, Math.ceil((longest * 1.8) / QUALITY_STEP_SIZE));
+  material.sunDirection.value.set(-0.5, 0.7, 0.5).normalize();
+  addRange("density", material.densityScale, 0.002, 1, 0.002);
   addRange("step", material.stepSize, 0.1, 3, 0.05);
   addRange("maxSteps", material.maxSteps, 32, 1024, 1);
-  addRange("sun", material.sunIntensity, 0, 10, 0.1);
+  addRange("sun", material.sunIntensity, 0, 40, 0.5);
   addRange("anisotropy", material.anisotropy, -0.9, 0.9, 0.05);
   addRange("shadowSteps", material.shadowSteps, 0, 64, 1);
+  addRange("shadow reach", material.shadowDensity, 1, 40, 0.5);
   addRange("ambient", material.ambient, 0, 1, 0.01);
 
   setViewport(window.innerWidth, window.innerHeight);

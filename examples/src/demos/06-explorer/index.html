@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WebVDB · 06 explorer</title>
+    <title>06 · explorer · @pmndrs/vdb</title>
     <style>
       :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
       * { box-sizing: border-box; }
@@ -26,7 +26,8 @@
         text-align: center; font-size: 0.75rem; opacity: 0.85; transition: background 0.15s, border-color 0.15s;
       }
       #dropzone.drag-over { background: rgba(157, 180, 255, 0.15); border-color: #9db4ff; }
-      #dropzone .samples { margin-top: 0.5rem; display: flex; gap: 0.35rem; flex-wrap: wrap; justify-content: center; }
+      #dropzone .samples { margin-top: 0.5rem; display: flex; gap: 0.3rem; flex-wrap: wrap; justify-content: center; }
+      #dropzone .samples button { font-size: 0.7rem; padding: 0.2rem 0.4rem; }
       button { font: inherit; background: rgba(255,255,255,0.1); color: inherit; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; padding: 0.25rem 0.5rem; cursor: pointer; }
       button:hover { background: rgba(255,255,255,0.18); }
       input[type="file"] { font-size: 0.7rem; max-width: 100%; }
@@ -44,7 +45,18 @@
       #leaf-note { font-size: 0.7rem; opacity: 0.75; margin-top: 0.25rem; }
       #stats { font-variant-numeric: tabular-nums; opacity: 0.85; margin: 0.35rem 0; white-space: pre-line; }
       #err { color: #ff9b9b; white-space: pre-wrap; margin-top: 0.5rem; }
-      #panel.test-hidden #dropzone { display: none; }
+      /* Test mode keeps the panel as the golden image has it: only the read-outs. */
+      #panel.test-hidden #dropzone, #panel.test-hidden .interactive-only { display: none; }
+      /* Interactive: the view sits beside the panel, not under it. */
+      @media (min-width: 46rem) { body.interactive #app { left: 24.5rem; } }
+      [hidden] { display: none !important; }
+      .row { display: flex; align-items: center; gap: 0.4rem; margin: 0.35rem 0; flex-wrap: wrap; }
+      .row label { opacity: 0.8; white-space: nowrap; }
+      .row select { flex: 1; min-width: 0; font: inherit; }
+      .row input[type="range"] { flex: 1; min-width: 4rem; }
+      button:disabled { opacity: 0.45; cursor: default; }
+      #save-note { font-size: 0.7rem; opacity: 0.8; min-height: 1em; }
+      #panel code { background: rgba(255,255,255,0.1); padding: 0.05em 0.3em; border-radius: 4px; }
     </style>
   </head>
   <body>
@@ -52,15 +64,58 @@
     <div id="panel">
       <h1>06 · explorer</h1>
       <div><a href="../../../">&larr; all demos</a> · drag-drop .vdb/.nvdb inspector</div>
+      <div class="interactive-only" style="margin-top: 0.3rem; opacity: 0.85">
+        Open your own OpenVDB or NanoVDB file: nothing leaves the browser.
+        <a href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/06-explorer">source</a> ·
+        <a href="https://pmndrs.github.io/vdb/">docs</a>
+      </div>
       <div id="dropzone">
-        Drop a <code>.vdb</code> or <code>.nvdb</code> file here
+        Drop a <code>.vdb</code> or <code>.nvdb</code> file anywhere on the page
         <div><input type="file" id="file-input" accept=".vdb,.nvdb" /></div>
         <div class="samples">
-          <button id="sample-vdb" type="button">sample: smoke.vdb</button>
-          <button id="sample-nvdb" type="button">sample: sphere_fog_fp8.nvdb</button>
+          <button type="button" data-sample="smoke">smoke.vdb (fog)</button>
+          <button type="button" data-sample="vdb">sphere.vdb (level set)</button>
+          <button type="button" data-sample="teapot">utahteapot.vdb (level set, 19 MB)</button>
+          <button type="button" data-sample="nvdb">sphere_fog_fp8.nvdb</button>
+          <button type="button" data-sample="wdas">WDAS cloud .nvdb (2 grids, 14 MB)</button>
         </div>
       </div>
-      <div id="stats">no grid loaded</div>
+      <div class="interactive-only">
+        <div class="row">
+          <label for="grid-select">grid</label>
+          <select id="grid-select" data-testid="grid-select" disabled></select>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="leaf-toggle" /> leaf boxes</label>
+          <span id="density-row" class="row" style="flex: 1; margin: 0" hidden>
+            <label for="density">density</label>
+            <input type="range" id="density" min="-4" max="2" step="0.02" value="-1" />
+          </span>
+        </div>
+        <div class="row">
+          <label for="save-encoding">save as</label>
+          <select id="save-encoding">
+            <option value="same">as loaded</option>
+            <option value="fp8">Fp8 (8-bit)</option>
+            <option value="fpn">FpN (variable)</option>
+            <option value="fp16">Fp16</option>
+            <option value="fp4">Fp4</option>
+            <option value="half">Half</option>
+            <option value="float">Float</option>
+          </select>
+          <select id="save-codec">
+            <option value="blosc">Blosc</option>
+            <option value="zip">ZIP</option>
+            <option value="none">no codec</option>
+          </select>
+        </div>
+        <div class="row">
+          <button id="save-nvdb" type="button" disabled>save .nvdb</button>
+          <button id="save-mesh" type="button" disabled title="Level sets only: the zero surface, meshed with vdbLevelSetMesh">save mesh (.ply)</button>
+        </div>
+        <div id="save-note" data-testid="save-note"></div>
+      </div>
+      <div id="stats" data-testid="stats-06">no grid loaded</div>
       <h2>metadata</h2>
       <div id="meta"></div>
       <h2>inspect</h2>

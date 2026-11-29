@@ -424,7 +424,7 @@ async function run(): Promise<void> {
           const q = QUALITY[controls.quality];
           shell.stats(
             `${state.adapter} · ${presenter.pixelWidth}×${presenter.pixelHeight} · froxels ${q.width}×${q.height}×${q.depth}\n` +
-              `${frameMs.toFixed(1)} ms/frame (provisional, D25)\n${totalBytes}`,
+              `${frameMs.toFixed(1)} ms/frame (this page; not a benchmark)\n${totalBytes}`,
           );
         }
       })

@@ -305,7 +305,7 @@ export async function createViewer(
           ui.state.frameMs = frameMs;
           if (now - lastStats > 400 || ui.state.frames <= 3) {
             lastStats = now;
-            ui.stats(`${ui.state.adapter} · ${presenter.pixelWidth}×${presenter.pixelHeight} · ${frameMs.toFixed(1)} ms/frame (provisional)` + (statsLine ? `\n${statsLine()}` : ""));
+            ui.stats(`${ui.state.adapter} · ${presenter.pixelWidth}×${presenter.pixelHeight} · ${frameMs.toFixed(1)} ms/frame (this page; not a benchmark)` + (statsLine ? `\n${statsLine()}` : ""));
           }
         })
         .catch((err: unknown) => ui.fail(err))

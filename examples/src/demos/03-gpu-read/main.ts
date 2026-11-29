@@ -1,8 +1,7 @@
 /**
  * Demo 03 — gpu-read: read a NanoVDB volume on the GPU with WebGPU.
  *
- * Goal (docs/archive/v1/PLAN.md Phase 3, docs/archive/v1/SPEC.md §5 row 03 — a *stated main goal*,
- * marked "educational"): a single, self-contained file that a newcomer can
+ * Goal: a single, self-contained file that a newcomer can
  * read top to bottom and come away understanding how NanoVDB volumes get
  * from disk to a GPU shader and back. Everything you need is in this one
  * file; there is no framework underneath it, on purpose — this is raw

@@ -1,7 +1,7 @@
 /**
- * Demo 10 — the froxel renderer (K3), interactive: mjurczyk's FrameRenderer ported to TSL over dense
- * and sparse sources (`VDBFrameVolume`, `VDBFrameRenderer`), with the level-set and point scenes of his
- * examples page (`VDBLevelSetMaterial`, `VDBPoints`). Public API only.
+ * Demo 10 — the froxel renderer, interactive: `VDBFrameRenderer` and `VDBFrameVolume` (the three adapter over the
+ * core's compute frame renderer, a port of mjurczyk's FrameRenderer) over dense and sparse sources, with the
+ * level-set and point scenes of his examples page (`VDBLevelSetMaterial`, `VDBPoints`). Public API only.
  *
  * A scene picker offers the scenes whose fixtures exist (HEAD-probed); the panel names the fixture
  * script for the rest. The controls set `frameRenderer.settings` and the volume's props live; the
@@ -13,8 +13,7 @@
  * `?play=0` and `?frame=N` (the explosion sequence), `?source=dense|sparse` (first scene), `?panel=0` (hide the panel). `window.__DEMO10__` is the e2e state;
  * `window.__DEMO10_API__.capture()` summarizes the last read-back frame.
  *
- * Frame times are submit-to-done wall times of one frame on this page: provisional (D25), not a
- * benchmark.
+ * Frame times are submit-to-done wall times of one frame on this page, not a benchmark.
  */
 import "../webgpu-gate.js";
 import { fixtureUrl } from "../assets.js";
@@ -316,7 +315,7 @@ async function run(): Promise<void> {
     panel.select<VDBFramePhaseName>("phase", "phase", [
       { value: "isotropic", label: "isotropic" },
       { value: "henyey-greenstein", label: "Henyey-Greenstein" },
-      { value: "dual-lobe", label: "dual-lobe (his demos)" },
+      { value: "dual-lobe", label: "dual-lobe (forward + back)" },
       { value: "lorenz-mie", label: "Lorenz-Mie" },
       { value: "lorenz-mie-rgb", label: "Lorenz-Mie RGB" },
     ], controls.phase, (v) => {
@@ -646,7 +645,7 @@ async function run(): Promise<void> {
             `${state.adapter} · ${PRESENTATION}\n` +
             `${px} px` +
             (def.kind === "froxel" ? ` · froxels ${state.froxels}, ${q.subSteps} sub-steps` : "") +
-            `\nframe ${frameMs.toFixed(1)} ms (submit→done; provisional, D25)\n` +
+            `\nframe ${frameMs.toFixed(1)} ms (submit→done on this page; not a benchmark)\n` +
             `${state.info}`;
         }
       })

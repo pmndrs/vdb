@@ -1,10 +1,9 @@
 /**
  * Demo 01 — hello-nvdb: read voxels of a NanoVDB grid in a three.js TSL
- * compute pass, through the K2 adapter (`VDBGridPool` + `VDBGridNode`).
+ * compute pass, through the three adapter (`VDBGridPool` + `VDBGridNode`).
  *
- * v1 proved this with a hand-written WGSL traversal bound as a
- * `ptr<storage, array<u32>, read>` parameter (the Phase 1 spike). Since K2.3
- * the grid lives in a pool and the generated `vdb*` module reads it:
+ * The grid lives in a pool (one storage buffer) and the generated `vdb*` WGSL
+ * module reads it:
  *
  *   1. The host makes the device with `VDBGridPool.requiredLimits(adapter)`
  *      and hands it to `WebGPURenderer` (so the pool outlives the renderer).
