@@ -290,7 +290,7 @@ async function main(): Promise<void> {
       gridType: info.type,
       bounds: volume.bounds,
       hasBrickMajorant: info.hasBrickMajorant,
-      majorantOnGpu: info.majorantOnGpu,
+      majorantBuilt: info.majorantBuilt,
       majorantDims: dims,
       size: [tracer.width, tracer.height],
       samples: tracer.samples,
