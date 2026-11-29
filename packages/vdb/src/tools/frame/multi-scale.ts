@@ -24,7 +24,9 @@
  * - {@link vdbFrameMultiScaleToHalf}: the f16 texels the GPU writes (twin of `csMsPack`);
  * - {@link vdbFrameTexture3DLinear}: the GPU's linear filter with clamp-to-edge;
  * - {@link vdbFrameMultiScaleSample} / {@link vdbFrameMultiScaleLight}: the WGSL lookup
- *   (`vdbFrameMultiScaleSample` / `vdbFrameMultiScaleLight`).
+ *   (`vdbFrameMultiScaleSample` / `vdbFrameMultiScaleLight`);
+ * - K7.4a-3 {@link vdbFrameMultiScaleSampleRgb} / {@link vdbFrameSpectralMultiScaleLight}: the spectral lookup per channel
+ *   (`vdbFrameMultiScaleSample3` / `vdbFrameMultiScaleLight3`).
  *
  * Layout. The base (level 0) is the host's grid texture: `size` texels per axis, at `origin` in it. Levels 1 to
  * levels − 1 are the mips of one 3D texture (mip j = level j + 1). Their sizes halve exactly:
@@ -367,4 +369,54 @@ export function vdbFrameMultiScaleLight(
   // frameShadowDepth: 1D diffusion of the summed bulk.
   const total = g > 0 ? Math.min(depths[0], depths[1] + Math.log(depths[2] * 0.75 + 1)) : depths[0];
   return Math.max(Math.exp(-total) - Math.exp(-depths[0]), 0);
+}
+
+/**
+ * K7.4a-3: channels 0–2 of `level` at a world position (one texture of WGSL `vdbFrameMultiScaleSample3`): the same
+ * addressing as {@link vdbFrameMultiScaleSample}, the base region's components 0–2 at level 0 and the mip's 0–2 above
+ * (spectral chains are made with `channels: [0, 1, 2]`). `baseChannels` is ignored.
+ */
+export function vdbFrameMultiScaleSampleRgb(textures: VDBFrameMultiScaleTextures, grid: Pick<VDBFrameMultiScaleGrid, "boxMin" | "boxSize">, level: number, world: Vec3): Vec3 {
+  const uvw = [0, 1, 2].map((a) => (world[a]! - grid.boxMin[a]!) / grid.boxSize[a]!);
+  if (uvw.some((v) => v < 0 || v > 1)) return [0, 0, 0];
+  const size = textures.baseSize;
+  const q: Vec3 = [uvw[0]! * size[0], uvw[1]! * size[1], uvw[2]! * size[2]];
+  if (level === 0) {
+    const o = textures.baseOrigin ?? [0, 0, 0];
+    const c: Vec3 = [o[0] + Math.min(Math.max(q[0], 0.5), size[0] - 0.5), o[1] + Math.min(Math.max(q[1], 0.5), size[1] - 0.5), o[2] + Math.min(Math.max(q[2], 0.5), size[2] - 0.5)];
+    const s = vdbFrameTexture3DLinear(textures.base, c);
+    return [s[0]!, s[1]!, s[2]!];
+  }
+  const scale = 2 ** level;
+  const s = vdbFrameTexture3DLinear(textures.mips[level - 1]!, [q[0] / scale, q[1] / scale, q[2] / scale]);
+  return [s[0]!, s[1]!, s[2]!];
+}
+
+/**
+ * K7.4a-3: the scattered light (total − direct) of each colour channel (WGSL `vdbFrameMultiScaleLight3`): channel c is
+ * {@link vdbFrameMultiScaleLight} on channel c's (extinction, absorption) levels, with the one `multipleScattering`
+ * (1 − g) of the spectral march. A grey medium gives the grey lookup in every channel.
+ *
+ * @param sampleLevel Extinction rgb and absorption rgb of level k at a world position (e.g. two
+ *   {@link vdbFrameMultiScaleSampleRgb}, one per stack and chain).
+ */
+export function vdbFrameSpectralMultiScaleLight(
+  sampleLevel: (level: number, world: Vec3) => { extinction: Vec3; absorption: Vec3 },
+  grid: Pick<VDBFrameMultiScaleGrid, "unit" | "levels" | "multipleScattering" | "levelOffset" | "mipLevels">,
+  world: Vec3,
+  direction: Vec3,
+  maxDistance: number,
+): Vec3 {
+  const channel = (c: number) =>
+    vdbFrameMultiScaleLight(
+      (k, p) => {
+        const s = sampleLevel(k, p);
+        return [s.extinction[c]!, s.absorption[c]!];
+      },
+      grid,
+      world,
+      direction,
+      maxDistance,
+    );
+  return [channel(0), channel(1), channel(2)];
 }

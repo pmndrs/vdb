@@ -286,6 +286,11 @@
       "min": 23789,
       "gz": 6583
     },
+    "vdb frame transmittance (multi-scale) (spectral)": {
+      "raw": 34736,
+      "min": 23167,
+      "gz": 6373
+    },
     "vdb frame resolve (spectral, rgba16float)": {
       "raw": 5117,
       "min": 4041,

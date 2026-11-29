@@ -122,7 +122,8 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
     /**
      * K7.4a 'mlp' / 'neural': a slot's total of each channel from its direct transmittance, the voxel's world position,
      * the unit direction to the light, the direct optical depth of each channel and the march length (e.g. direct +
-     * `vdbFrameSpectralMlpLight(...)`), after 'two-sided' and before the occluder visibility (the grey twin's order).
+     * `vdbFrameSpectralMlpLight(...)`; K7.4a-3 'multi-scale': min(direct + `vdbFrameSpectralMultiScaleLight(...)`, 1)),
+     * after 'two-sided' and before the occluder visibility (the grey twin's order).
      */
     slotTotal?: ((direct: Vec3, world: Vec3, direction: Vec3, opticalDepth: Vec3, maxDistance: number) => Vec3) | null;
     /**

@@ -225,6 +225,9 @@ K7.14b (the native-parity workflow fetches openvdb.org's explosion / waterfall, 
 same with `spectral` on or off (the K7.4 report's 26–66-point spectral cost is gone), his coloured 'dark-smoke' bunny
 'neural' −61.9 → +19.5 % bias ([handoff](../archive/handoffs/K7-4a.md)). Open: K7.4a-1 (owner: the spectral default, after
 K6.T), K7.4a-2, K7.4a-3.
+**Status 2026-11-29 (K7.4a-3):** spectral 'multi-scale' runs K7.3's lookup per channel (V260): no spectral mode falls back
+to diffusion; grey media render byte-identical with `spectral` on or off; 'dark-smoke' bunny −61.9 → −57.9 % bias
+([handoff](../archive/handoffs/K7-4a-3.md)). Also fixed a K7.16 release bug (spectral 'neural' mips re-made every update).
 **Status 2026-11-29 (K7.15-16 branch):** K7.15 (the 'frame' sky marches only when read, V220) and K7.16 (frame textures of
 turned-off features freed, V221) done; k6-frames byte-identical to main. Open: K7.15a (hardware probe run), K7.16a.
 **Status 2026-11-29 (K7-12-14 branch):** K7.12 (`segments: 'per-grid'`; native index reads verified, default unchanged:

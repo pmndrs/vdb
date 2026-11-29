@@ -719,7 +719,8 @@ class FrameRenderer implements VDBFrameRenderer {
       if (vdbFrameScatteringIsMlp(kind) && this.#scattering.mipsStale(kind, version)) this.#scattering.recordMips(pass, group0, this.#grid!.shadow, version, spectral ? this.#grid!.absorption : null);
       if (kind === "multi-scale" && this.#scattering.mipsStale(kind, version)) {
         pass.end();
-        this.#scattering.recordMultiScale(encoder, this.#grid!.shadow, this.#grid!.shadowLayout.origins[grid.count - 1]!, version);
+        // K7.4a-3 spectral: the absorption stack's chain too
+        this.#scattering.recordMultiScale(encoder, this.#grid!.shadow, this.#grid!.shadowLayout.origins[grid.count - 1]!, version, spectral ? this.#grid!.absorption : null);
         pass = encoder.beginComputePass({ label: `${this.#label} froxels (after the multi-scale mips)` });
       }
     }
@@ -730,7 +731,7 @@ class FrameRenderer implements VDBFrameRenderer {
       pass.setPipeline(built.pipeline);
       pass.setBindGroup(0, group0);
       pass.setBindGroup(1, this.#transmittanceBind(built.layouts[1]!, gt));
-      // K7.4a: spectral 'mlp' binds group 2 too (its absorption mips beside the extinction ones)
+      // K7.4a / K7.4a-3: spectral 'mlp' and 'multi-scale' bind group 2 too (absorption mips beside the extinction ones)
       const group2 = this.#scattering.group2(grid.scattering, built.layouts[2]);
       if (group2) pass.setBindGroup(2, group2);
       // K6.4 spectral: one dispatch over the cascades x the slot groups in use
@@ -992,7 +993,7 @@ class FrameRenderer implements VDBFrameRenderer {
     // K6.5: the volume shadow maps alone ('volume' lighting, or no volume in view) need only the grid
     if (!transmittance) return { count, drawGrid, drawTransmittance: false, drawEnvironmentGrid: false, scattering: "none", groups };
     // K6.3: the scattered-light term of the slots ('mlp', 'multi-scale' as a pipeline key; two-sided, octaves uniforms)
-    // K7.4a: spectral 'mlp' runs per channel; spectral 'multi-scale' is 'none' (kind())
+    // K7.4a / K7.4a-3: spectral 'mlp' and 'multi-scale' run per channel
     const scattering = count > 0 ? this.#scattering.kind(s, this.mlp) : "none";
     const last = Math.max(0, count - 1);
     const plan =
@@ -1222,9 +1223,11 @@ class FrameRenderer implements VDBFrameRenderer {
         this.#gridDrawn = -1;
       }
     }
-    const grey = s.lighting === "frame" && !s.spectral;
+    // K7.4a-3: grey and spectral alike (K7.16 kept them for grey media only, so spectral 'neural' made new mips and redrew
+    // the transmittance every update)
+    const frame = s.lighting === "frame";
     const mode = s.multipleScattering;
-    this.#scattering.release({ mlp: grey && (mode === "neural" || mode === "mlp"), multiScale: grey && mode === "multi-scale" });
+    this.#scattering.release({ mlp: frame && (mode === "neural" || mode === "mlp"), multiScale: frame && mode === "multi-scale" });
   }
 
   #ensureTextures(W: number, H: number, D: number, temporal: boolean, multi: boolean, layers: number, spectral = false): Textures {

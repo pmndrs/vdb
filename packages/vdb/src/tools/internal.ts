@@ -406,6 +406,8 @@ export {
   vdbFrameTexture3DLinear,
   vdbFrameMultiScaleSample,
   vdbFrameMultiScaleLight,
+  vdbFrameMultiScaleSampleRgb,
+  vdbFrameSpectralMultiScaleLight,
   vdbFrameMultiScaleLevelOffset,
 } from "./frame/multi-scale.js";
 export type {
