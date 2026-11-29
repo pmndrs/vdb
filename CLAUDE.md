@@ -21,6 +21,9 @@ in docs/dev/DIVERGES.md with the reason.
 
 ## Working rules
 
+- **Open work is GitHub issues.** Every open TASKS row links its issue on `pmndrs/vdb`. Pick work from issues labelled
+  `agent`; say on the issue that you're taking it. A new open row gets an issue (same labels) in the same commit; close it
+  from the merge commit (`Closes #N`). Issues on other repos (pathtracer, OpenVDB, his) are outward: the owner's call.
 - **Workspace resolution:** published exports point at `dist/` only; in-repo imports reach source through
   tsconfig `paths` and Vite/Vitest aliases. Never add a `development` export condition.
 - **The core is engine-free.** `packages/vdb/src/core` and `src/tools` never import `three` or any engine, and
