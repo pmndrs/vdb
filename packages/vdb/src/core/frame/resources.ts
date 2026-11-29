@@ -78,6 +78,13 @@ export class VDBRetireQueue {
   }
 }
 
+/**
+ * K7.16 (his VDB-168 `spectralReleaseRenders`): updates in a row that need less (fewer spectral slot groups, one source
+ * group) before the frame renderer frees what the scene no longer uses. Settings-driven releases (temporal off, 'volume'
+ * lighting) happen at the next update.
+ */
+export const VDB_FRAME_RELEASE_UPDATES = 120;
+
 /** `GPUTextureUsage` values, restated (the globals do not exist in Node). */
 export const TEXTURE_USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04, STORAGE_BINDING: 0x08, RENDER_ATTACHMENT: 0x10 } as const;
 /** `GPUBufferUsage` values. */

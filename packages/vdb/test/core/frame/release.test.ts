@@ -1,0 +1,309 @@
+/**
+ * K7.15 / K7.16 on the fake device (no kernels run): the frame renderer's 'frame' sky march flag (lights uniform
+ * `sky.w`, the transmittance signature) and the textures it frees when a feature is turned off (his VDB-167 / VDB-168).
+ * Each toggle counts the live textures the renderer made: off retires them (destroyed two updates later, in a later
+ * task: K6.10a), on makes them again, empty, and the passes that fill them draw again (their signatures reset).
+ */
+
+import { describe, expect, it } from "vitest";
+import { computeFake } from "../fake-compute.js";
+import { FakeBuffer } from "../fake-gpu.js";
+import { vdbDenseSource } from "../../../src/core/source/dense.js";
+import { VDB_FRAME_LIGHTS, vdbCreateFrameRenderer, vdbFrameRendererGrid, vdbFrameRendererScattering, vdbFrameRendererTextures, type VDBFrameInternalSettings, type VDBFrameLight, type VDBFrameRenderer, type VDBFrameSettings } from "../../../src/core/frame/index.js";
+import { VDB_FRAME_RELEASE_UPDATES } from "../../../src/core/frame/resources.js";
+import { vdbFrameSpectralTransmittanceVoxel3d, vdbFrameTransmittanceVoxel3d, type VDBFrameGridLayout } from "../../../src/tools/internal.js";
+
+interface FakeTexture {
+  label: string;
+  width: number;
+  height: number;
+  depthOrArrayLayers: number;
+  mipLevelCount: number;
+  destroyed: boolean;
+  createView(): object;
+  destroy(): void;
+}
+
+/** The compute fake plus textures (live set), a sampler, writeTexture and an ArrayBuffer-aware writeBuffer. */
+function frameFake() {
+  const { fake, device } = computeFake();
+  const live = new Set<FakeTexture>();
+  const f = fake as unknown as Record<string, unknown>;
+  f.createTexture = (d: GPUTextureDescriptor) => {
+    const size = d.size as number[] | GPUExtent3DDict;
+    const [width, height, depth] = Array.isArray(size) ? [size[0]!, size[1] ?? 1, size[2] ?? 1] : [size.width, size.height ?? 1, size.depthOrArrayLayers ?? 1];
+    const t: FakeTexture = {
+      label: d.label ?? "",
+      width,
+      height,
+      depthOrArrayLayers: depth,
+      mipLevelCount: d.mipLevelCount ?? 1,
+      destroyed: false,
+      createView: () => ({}),
+      destroy() {
+        this.destroyed = true;
+        live.delete(t);
+      },
+    };
+    live.add(t);
+    return t;
+  };
+  f.createSampler = () => ({});
+  f.features = new Set<string>();
+  const q = fake.queue as unknown as Record<string, unknown>;
+  q.writeTexture = () => {};
+  // the renderer writes whole ArrayBuffers (the shared fake reads `data.buffer`, Traps)
+  q.writeBuffer = (buffer: FakeBuffer, offset: number, data: ArrayBuffer | ArrayBufferView, dataOffset = 0, size?: number) => {
+    const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    const n = size ?? bytes.byteLength - dataOffset;
+    buffer.data.set(bytes.subarray(dataOffset, dataOffset + n), offset);
+  };
+  const labels = () => [...live].map((t) => t.label.replace(/^vdb frame /, "")).sort();
+  return { fake, device, live, labels };
+}
+
+/** A dense 8³ source on its own stub device (its textures are not the renderer's). */
+function denseSource() {
+  const stub = { createTexture: (d: GPUTextureDescriptor) => ({ ...d, createView: () => ({}), destroy() {} }), createSampler: () => ({}), queue: { writeTexture() {} } } as unknown as GPUDevice;
+  const tex = { data: new Uint8Array(512).fill(100), dimensions: [8, 8, 8], format: "r8unorm", texelBytes: 1, mip: null };
+  return vdbDenseSource(stub, { kind: "dense", normalize: "clamp01", lod: 0, dimensions: [8, 8, 8], bbox: null, density: tex, mask: null, albedo: null, emission: null, densityStats: { sum: 1, count: 1 }, densityStatsSource: "texels", meanDensity: 0.4, maxDensity: 0.4, activeTexels: 512, gridNames: { density: "density" } } as never);
+}
+
+/** A camera at the origin looking down −z (WebGPU depth) and a unit box at z = −3, x offset `x`. */
+const VIEW = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+function perspective(fovy: number, aspect: number, near: number, far: number): number[] {
+  const f = 1 / Math.tan(fovy / 2);
+  return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far / (near - far), -1, 0, 0, (near * far) / (near - far), 0];
+}
+const box = (x: number) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, -3, 1];
+const SUN: VDBFrameLight = { id: 1, kind: "directional", direction: [-0.3, -1, -0.2], color: [1, 1, 1] };
+const POINT: VDBFrameLight = { id: 2, kind: "point", position: [1, 2, -2], color: [1, 1, 1], distance: 0, decay: 2 };
+const SPOT: VDBFrameLight = { id: 3, kind: "spot", position: [-1, 2, -2], direction: [0.3, -1, 0], color: [1, 1, 1], distance: 0, decay: 2, cosAngle: 0.8, cosPenumbra: 0.9 };
+
+function setup(settings: Partial<VDBFrameSettings & VDBFrameInternalSettings> = {}) {
+  const gpu = frameFake();
+  const renderer = vdbCreateFrameRenderer(gpu.device, { settings: { width: 16, height: 16, depth: 8, shadowResolution: 16, shadowCascades: 1, jitter: false, ...settings } });
+  const a = renderer.addVolume(denseSource(), { matrixWorld: box(0) });
+  let frameId = 0;
+  const update = (lights: readonly VDBFrameLight[] = [SUN]) => {
+    const enc = gpu.device.createCommandEncoder();
+    const u = renderer.update(enc, { frameId: frameId++, camera: { view: VIEW, projection: perspective(1, 1, 0.1, 100), near: 0.1, far: 100, id: 1 }, viewport: { drawingBuffer: [64, 64], canvas: [64, 64] }, lights });
+    gpu.device.queue.submit([enc.finish()]);
+    return u;
+  };
+  /** n updates, then the later task in which the retire queue destroys what came due. */
+  const run = async (n: number, lights?: readonly VDBFrameLight[]) => {
+    for (let i = 0; i < n; i++) update(lights);
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  return { ...gpu, renderer, a, update, run };
+}
+
+const grid = (r: VDBFrameRenderer) => vdbFrameRendererGrid(r)?.textures ?? null;
+
+describe("K7.16 the frame renderer frees the textures of features turned off (his VDB-168)", () => {
+  it("temporal off frees the froxel history at the next update; on makes it again (no history the first frame)", async () => {
+    const t = setup({ lighting: "volume", temporal: true });
+    await t.run(1);
+    expect(t.labels().filter((l) => l.startsWith("history"))).toEqual(["history 0", "history 1"]);
+    const before = vdbFrameRendererTextures(t.renderer)!.history!;
+    t.renderer.settings.temporal = false;
+    // retired at this update, destroyed two updates later in a later task (K6.10a)
+    await t.run(1);
+    expect(before.every((h) => !(h as unknown as FakeTexture).destroyed)).toBe(true);
+    expect(vdbFrameRendererTextures(t.renderer)!.history).toBeNull();
+    await t.run(2);
+    expect(before.every((h) => (h as unknown as FakeTexture).destroyed)).toBe(true);
+    expect(t.labels().filter((l) => l.startsWith("history"))).toEqual([]);
+    t.renderer.settings.temporal = true;
+    await t.run(1);
+    const again = vdbFrameRendererTextures(t.renderer)!.history!;
+    expect(again).not.toBeNull();
+    expect(again[0]).not.toBe(before[0]);
+    expect(t.labels().filter((l) => l.startsWith("history"))).toEqual(["history 0", "history 1"]);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+
+  it("'volume' lighting frees the 'frame' stacks (all of the grid without castShadows); 'frame' again re-creates and redraws them", async () => {
+    const t = setup({ lighting: "frame", temporal: false });
+    await t.run(1);
+    // the grid record is updated in place: keep its textures
+    const first = { ...grid(t.renderer)! };
+    expect(first.transmittance && first.environment).toBeTruthy();
+    expect(t.labels()).toEqual(expect.arrayContaining(["environment grid", "shadow grid", "transmittance"]));
+    expect(t.renderer.redrawStats.transmittance).toEqual({ drawn: 1, skipped: 0 });
+    await t.run(1);
+    expect(t.renderer.redrawStats.transmittance).toEqual({ drawn: 1, skipped: 1 });
+
+    // 'volume' lighting with castShadows and a shadow light: the shadow grid stays (the volume shadow maps read it)
+    t.renderer.settings.lighting = "volume";
+    t.renderer.settings.castShadows = true;
+    const shadowSun: VDBFrameLight = { ...SUN, shadow: { size: 32 } } as VDBFrameLight;
+    await t.run(3, [shadowSun]);
+    const volumeGrid = grid(t.renderer)!;
+    expect(volumeGrid.shadow).toBe(first.shadow);
+    expect(volumeGrid.transmittance).toBeNull();
+    expect(volumeGrid.environment).toBeNull();
+    expect((first.transmittance as unknown as FakeTexture).destroyed).toBe(true);
+    expect((first.environment as unknown as FakeTexture).destroyed).toBe(true);
+    expect(t.labels()).not.toContain("transmittance");
+    expect(t.labels()).toContain("shadow grid");
+
+    // without castShadows: nothing of the grid
+    t.renderer.settings.castShadows = false;
+    await t.run(3);
+    expect(grid(t.renderer)).toBeNull();
+    expect((first.shadow as unknown as FakeTexture).destroyed).toBe(true);
+    expect(t.labels().filter((l) => /grid|transmittance/.test(l))).toEqual([]);
+
+    // 'frame' again: new, empty textures, drawn again (not skipped)
+    t.renderer.settings.lighting = "frame";
+    const stats = { ...t.renderer.redrawStats.transmittance };
+    const density = { ...t.renderer.redrawStats.shadowDensity };
+    await t.run(1);
+    const again = grid(t.renderer)!;
+    expect(again.shadow).not.toBe(first.shadow);
+    expect(again.transmittance).not.toBeNull();
+    expect(t.renderer.redrawStats.transmittance.drawn).toBe(stats.drawn + 1);
+    expect(t.renderer.redrawStats.shadowDensity.drawn).toBe(density.drawn + 1);
+    expect(t.renderer.redrawStats.environmentGrid.skipped + t.renderer.redrawStats.environmentGrid.drawn).toBe(0); // no environment
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+
+  it("spectral slot groups grow at once and shrink after VDB_FRAME_RELEASE_UPDATES updates that need fewer", async () => {
+    const t = setup({ lighting: "frame", temporal: false, spectral: true });
+    // three scene lights: slots 0–2 → groups 0 (sky, slot 0) and 1 (slots 1, 2)
+    await t.run(1, [SUN, POINT, SPOT]);
+    const big = { ...grid(t.renderer)! };
+    expect(big.groups).toBe(2);
+    // one light needs one group: kept for VDB_FRAME_RELEASE_UPDATES − 1 updates
+    await t.run(VDB_FRAME_RELEASE_UPDATES - 1, [SUN]);
+    expect(grid(t.renderer)!.groups).toBe(2);
+    expect(grid(t.renderer)!.transmittance).toBe(big.transmittance);
+    // a need for more in between restarts the count
+    await t.run(1, [SUN, POINT, SPOT]);
+    await t.run(VDB_FRAME_RELEASE_UPDATES - 1, [SUN]);
+    expect(grid(t.renderer)!.groups).toBe(2);
+    const drawn = t.renderer.redrawStats.transmittance.drawn;
+    await t.run(1, [SUN]);
+    const small = grid(t.renderer)!;
+    expect(small.groups).toBe(1);
+    expect(small.transmittance).not.toBe(big.transmittance);
+    // only the stack: the shadow grid is the same (not drawn again); the transmittance draws again
+    expect(small.shadow).toBe(big.shadow);
+    expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+    expect(small.transmittanceLayout.size[0] * small.transmittanceLayout.size[1] * small.transmittanceLayout.size[2]).toBeLessThan(big.transmittanceLayout.size[0] * big.transmittanceLayout.size[1] * big.transmittanceLayout.size[2]);
+    await t.run(2, [SUN]);
+    expect((big.transmittance as unknown as FakeTexture).destroyed).toBe(true);
+    // more again: at once
+    await t.run(1, [SUN, POINT, SPOT]);
+    expect(grid(t.renderer)!.groups).toBe(2);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+
+  it("multi-group partials (froxels and grid) go after VDB_FRAME_RELEASE_UPDATES updates with one source group", async () => {
+    const t = setup({ lighting: "frame", temporal: false });
+    const b = t.renderer.addVolume(denseSource(), { matrixWorld: box(0.3) });
+    await t.run(1);
+    const froxelPartials = vdbFrameRendererTextures(t.renderer)!.partials;
+    const gridPartials = grid(t.renderer)!.partials;
+    expect(froxelPartials).not.toBeNull();
+    expect(gridPartials).not.toBeNull();
+    b.remove();
+    await t.run(VDB_FRAME_RELEASE_UPDATES - 1);
+    expect(vdbFrameRendererTextures(t.renderer)!.partials).toBe(froxelPartials);
+    expect(grid(t.renderer)!.partials).toBe(gridPartials);
+    await t.run(3);
+    expect(vdbFrameRendererTextures(t.renderer)!.partials).toBeNull();
+    expect(grid(t.renderer)!.partials).toBeNull();
+    expect((froxelPartials as unknown as FakeTexture).destroyed).toBe(true);
+    expect((gridPartials as unknown as FakeTexture).destroyed).toBe(true);
+    expect(t.labels().filter((l) => l.includes("partials"))).toEqual([]);
+    t.renderer.dispose();
+  });
+
+  it("the 'neural' feature mips go when the multiple scattering mode changes, and come back drawn", async () => {
+    const t = setup({ lighting: "frame", temporal: false, multipleScattering: "neural" });
+    await t.run(1);
+    const mips = vdbFrameRendererScattering(t.renderer).mips;
+    expect(mips).not.toBeNull();
+    t.renderer.settings.multipleScattering = true;
+    await t.run(3);
+    expect(vdbFrameRendererScattering(t.renderer).mips).toBeNull();
+    expect((mips as unknown as FakeTexture).destroyed).toBe(true);
+    t.renderer.settings.multipleScattering = "neural";
+    const drawn = t.renderer.redrawStats.transmittance.drawn;
+    await t.run(1);
+    expect(vdbFrameRendererScattering(t.renderer).mips).not.toBeNull();
+    expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+});
+
+describe("K7.15 the sky up / down marches only when something reads them (his VDB-167)", () => {
+  const skyW = (t: ReturnType<typeof setup>) => {
+    const lights = t.fake.buffers.find((b) => b.label === "vdb frame lights")!;
+    return new Float32Array(lights.data.buffer, VDB_FRAME_LIGHTS.fields.get("sky")!.offset, 4)[3];
+  };
+
+  it("sky.w is 1 with a probe, hemisphere light, AO pairs over ambient light or the 'outward' environment, else 0", async () => {
+    const t = setup({ lighting: "frame", temporal: false, ambientOcclusion: false });
+    const ambient: VDBFrameLight = { id: 9, kind: "ambient", color: [0.1, 0.1, 0.1] };
+    const hemi: VDBFrameLight = { id: 10, kind: "hemisphere", sky: [0.3, 0.3, 0.3], ground: [0.1, 0.1, 0.1], up: [0, 1, 0] };
+    const probe: VDBFrameLight = { id: 11, kind: "probe", sh: Array.from({ length: 27 }, (_, i) => (i < 3 ? 0.1 : 0)) };
+    t.update([SUN]);
+    expect(skyW(t)).toBe(0);
+    t.update([SUN, ambient]); // ambient without AO is unshadowed: nothing reads the sky entries
+    expect(skyW(t)).toBe(0);
+    t.update([SUN, hemi]);
+    expect(skyW(t)).toBe(1);
+    t.update([SUN, probe]);
+    expect(skyW(t)).toBe(1);
+    t.renderer.settings.ambientOcclusion = true;
+    t.update([SUN, ambient]); // pair 0 is the sky marches
+    expect(skyW(t)).toBe(1);
+    t.update([SUN]);
+    expect(skyW(t)).toBe(0);
+    t.renderer.dispose();
+  });
+
+  it("the flag is in the transmittance signature: a light that reads the sky redraws, the same lights skip", async () => {
+    const t = setup({ lighting: "frame", temporal: false, ambientOcclusion: false });
+    const hemi: VDBFrameLight = { id: 10, kind: "hemisphere", sky: [0, 0, 0], ground: [0, 0, 0], up: [0, 1, 0] };
+    t.update([SUN]);
+    t.update([SUN]);
+    expect(t.renderer.redrawStats.transmittance).toEqual({ drawn: 1, skipped: 1 });
+    // a black hemisphere light changes no other signature value (its colours are not in it): only the march flag
+    t.update([SUN, hemi]);
+    expect(t.renderer.redrawStats.transmittance).toEqual({ drawn: 2, skipped: 1 });
+    t.update([SUN, hemi]);
+    expect(t.renderer.redrawStats.transmittance).toEqual({ drawn: 2, skipped: 2 });
+    t.renderer.dispose();
+  });
+
+  it("the twins: skipped sky entries are 1 (diffusion, single scattering, spectral), the slots unchanged; AO pairs march anyway", () => {
+    const R = 4;
+    const layout: VDBFrameGridLayout = { count: 1, resolution: R, columns: 1, atlasSize: [1, 1], gridMin: [[-1, -1, -1]], gridSize: [[2, 2, 2]], gridVoxel: [[0.5, 0.5, 0.5]] };
+    const gridAt = (_c: number, uvw: readonly number[]): [number, number] => [1.5 + uvw[0]! + 0.5 * uvw[1]!, 0.3];
+    const lights = [[0.3, 1, 0.2, 1]] as never;
+    for (const ms of [0, 0.4]) {
+      const on = vdbFrameTransmittanceVoxel3d(gridAt, layout, 0, [1, 2, 1], lights, [0, 1, 0], ms, -1);
+      const off = vdbFrameTransmittanceVoxel3d(gridAt, layout, 0, [1, 2, 1], lights, [0, 1, 0], ms, -1, null, { skyMarch: false });
+      expect(on[0][0]).toBeLessThan(1);
+      expect([off[0][0], off[0][1]]).toEqual([1, 1]);
+      expect([off[0][2], off[0][3], ...off[1], ...off[2], ...off[3]]).toEqual([on[0][2], on[0][3], ...on[1], ...on[2], ...on[3]]);
+      const pairs = vdbFrameTransmittanceVoxel3d(gridAt, layout, 0, [1, 2, 1], lights, [0, 1, 0], ms, -1, null, { skyMarch: false, ambientDirections: [[0, 1, 0]] });
+      expect(pairs[0][0]).toBe(on[0][0]);
+      const spectralAt = (_c: number, uvw: readonly number[]) => ({ extinction: [1.5 + uvw[0]!, 1.2, 0.9] as [number, number, number], absorption: [0.2, 0.2, 0.2] as [number, number, number] });
+      const son = vdbFrameSpectralTransmittanceVoxel3d(spectralAt, layout, 0, [1, 2, 1], lights, [0, 1, 0], ms, -1, 0);
+      const soff = vdbFrameSpectralTransmittanceVoxel3d(spectralAt, layout, 0, [1, 2, 1], lights, [0, 1, 0], ms, -1, 0, { skyMarch: false });
+      expect(son[0][0]).toBeLessThan(1);
+      expect([...soff[0], soff[1][0], soff[1][1]]).toEqual([1, 1, 1, 1, 1, 1]);
+      expect([soff[1][2], soff[1][3], ...soff[2]]).toEqual([son[1][2], son[1][3], ...son[2]]);
+    }
+  });
+});

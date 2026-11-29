@@ -108,6 +108,7 @@ import {
   vdbFrameFroxel,
   vdbFrameGridDensityVoxel,
   vdbFrameGridVoxelWorld,
+  vdbFrameFindCascade,
   vdbFrameLightingFroxel,
   vdbFrameStackSample,
   vdbFrameStackShadows,
@@ -255,6 +256,11 @@ interface Result {
   mlpG?: number;
   /** `?probe=frame`: live cascades, redraw counters after a second identical update. */
   frame?: { cascades: number; redraw: unknown };
+  /**
+   * K7.15 `?probe=frame`: the read-back sky up / down entries of the voxels the transmittance pass marched (grey: the first
+   * target's x, y; spectral: group 0's sky entry), how many are not 1, and whether the twin marched them.
+   */
+  skyEntries?: { checked: number; notOne: number; twinMarched: boolean };
   /** K6.4 `&spectral=1`: the slot groups the twin expects and the groups the renderer's stack holds. */
   spectral?: { groups: number; gpuGroups: number };
   compile?: { variants: number; errors: string[]; seconds: Record<string, number> };
@@ -822,6 +828,11 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-stochastic-pick": ["select(vec3i(0), vec3i(1), xi < p - b);", "select(vec3i(0), vec3i(1), xi >= p - b);"],
   "wgsl-stochastic-key": ["vdbFrameRand3(f.fragCoord, (vi << 16u) | i)", "vdbFrameRand3(f.fragCoord, vi << 16u)"],
   "wgsl-stochastic-seed": ["vec3u(vdbFrame.flags.w, 0x9e3779b9u, 0x7f4a7c15u)", "vec3u(vdbFrame.flags.w + 1u, 0x9e3779b9u, 0x7f4a7c15u)"],
+  // K7.15 (`&distant=none|ambient`): the transmittance pass marches the sky up / down although nothing reads them (grey
+  // and spectral kernels)
+  "wgsl-sky-march": ["let skyMarch = vdbFrameLights.sky.w > 0.5 ||", "let skyMarch = true ||"],
+  // K7.15: the pass never marches the sky (the AO pairs' pair 0 and the 'outward' rows must then fail)
+  "wgsl-sky-skip": ["let skyMarch = vdbFrameLights.sky.w > 0.5 ||", "let skyMarch = false &&"],
 };
 
 /** Installs the `?mutate=wgsl-*` patch; the returned check throws when it matched no module. */
@@ -894,6 +905,23 @@ const PROBE_LIGHTS: VDBFrameLight[] = [
 const PROBE_SH = Array.from({ length: 9 }, (_, i) => [0, 1, 2].map((c) => (i * 3 + c < 3 ? 0.08 : 0.02 * Math.sin(i * 3 + c))) as VDBFrameVec3);
 /** K6.Q1b: the twins' light probe (?mutate=probe-term: the probe's sky up / down terms dropped). */
 const TWIN_PROBE = MUTATE === "probe-term" ? null : PROBE_SH;
+/**
+ * K7.15 `&distant=none|ambient` (frame probes): the probe lights without the ambient-class lights (none: no ambient,
+ * hemisphere or probe light; ambient: the ambient light only), so the transmittance pass skips the sky marches unless
+ * the AO pairs (`&ao=`, with ambient light) or an 'outward' environment (`&env=outward`) read them. Default: all.
+ */
+const DISTANT = (params.get("distant") ?? "all") as "all" | "none" | "ambient";
+const FRAME_LIGHTS = DISTANT === "all" ? PROBE_LIGHTS : PROBE_LIGHTS.filter((l) => l.kind !== "hemisphere" && l.kind !== "probe" && (DISTANT === "ambient" || l.kind !== "ambient"));
+/** The frame twins' ambient-class terms of `FRAME_LIGHTS`. */
+const FRAME_AMBIENT: VDBFrameVec3 = DISTANT === "none" ? [0, 0, 0] : [0.05, 0.06, 0.08];
+const FRAME_HEMI = DISTANT === "all" ? { hemiSky: [0.3, 0.4, 0.6] as VDBFrameVec3, hemiGround: [0.2, 0.15, 0.1] as VDBFrameVec3 } : { hemiSky: [0, 0, 0] as VDBFrameVec3, hemiGround: [0, 0, 0] as VDBFrameVec3 };
+const FRAME_PROBE = DISTANT === "all" ? TWIN_PROBE : null;
+/**
+ * K7.15: whether the transmittance pass marches the sky up / down (the renderer's rule: a probe or hemisphere light, AO
+ * pairs over ambient light, an 'outward' environment); `?mutate=sky-skip` makes the twin skip them anyway.
+ */
+const SKY_MARCH = MUTATE === "sky-skip" ? false : DISTANT === "all" || (DISTANT === "ambient" && AO_PAIRS > 0) || ENV_MODE === "outward";
+if (DISTANT === "none" && AO_PAIRS > 0) throw new Error("&distant=none has no ambient-class light: the AO pairs never run (use &distant=ambient)");
 
 /** K6.5b: the synthetic occluder maps of the probe lights (`?occluders=1`), or null. */
 async function probeOccluders(device: GPUDevice): Promise<SynthOccluders | null> {
@@ -1140,6 +1168,23 @@ async function probeGather(device: GPUDevice): Promise<void> {
  * (`vdbFrameDensityFroxel`, `vdbFrameLightingFroxel`) on the read-back transmittance. A second identical update must
  * skip the grid and the transmittance (his redraw signatures).
  */
+/**
+ * K7.15: the sky up / down entries of the read-back transmittance at the voxels with extinction within half a voxel (the
+ * voxels the pass marches; `marched(cc, x, y, z)`), counting those that are not 1 (`entry` reads them from the stack).
+ */
+function skyEntryCheck(count: number, R: number, marched: (cc: number, cell: VDBFrameVec3) => boolean, entry: (cc: number, cell: VDBFrameVec3) => number[]): NonNullable<Result["skyEntries"]> {
+  const out = { checked: 0, notOne: 0, twinMarched: SKY_MARCH };
+  for (let cc = 0; cc < count; cc++)
+    for (let z = 0; z < R; z++)
+      for (let y = 0; y < R; y++)
+        for (let x = 0; x < R; x++) {
+          if (!marched(cc, [x, y, z])) continue;
+          out.checked++;
+          if (entry(cc, [x, y, z]).some((v) => v !== 1)) out.notOne++;
+        }
+  return out;
+}
+
 async function probeFrame(device: GPUDevice): Promise<void> {
   if (SPECTRAL) return probeFrameSpectral(device);
   const groups = Number(params.get("groups") ?? 1);
@@ -1210,7 +1255,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const eyeWorld = lookAt([3.2, 1.6, 4.4], [0.2, 0, 0]);
   const view = vdbMat4Invert(eyeWorld);
   const projection = perspective(0.75, GW / GH, 0.1, 100);
-  const lights = PROBE_LIGHTS;
+  const lights = FRAME_LIGHTS;
   const occ = await probeOccluders(device);
   const occluders = occ?.inputs ?? [];
   const frame = (frameId: number) => ({ frameId, camera: { view, projection, near: 0.1, far: 100, id: 1 }, viewport: { drawingBuffer: [GW, GH] as [number, number], canvas: [GW, GH] as [number, number] }, lights, environment, occluders });
@@ -1222,11 +1267,11 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const tex = vdbFrameRendererTextures(renderer)!;
   const gt = grid.textures;
   const shadowStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.shadow, gt.shadowLayout.size, 8)), size: gt.shadowLayout.size, channels: 4 };
-  const transStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.transmittance, gt.transmittanceLayout.size, 8)), size: gt.transmittanceLayout.size, channels: 4 };
+  const transStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.transmittance!, gt.transmittanceLayout.size, 8)), size: gt.transmittanceLayout.size, channels: 4 };
   const scatter = halves(await readTexture(device, tex.scatter, [GW, GH, GD], 8));
   // K6.2b: the environment buffer and grid the kernels read (the buffer is checked by ?probe=environment)
   const env = parseEnvironment(await readBuffer(device, vdbFrameRendererEnvironment(renderer).buffer, VDB_FRAME_ENVIRONMENT.size));
-  const envGridTex: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.environment, [R, R, R], 8)), size: [R, R, R], channels: 4 };
+  const envGridTex: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.environment!, [R, R, R], 8)), size: [R, R, R], channels: 4 };
   // K6.3: the scattered-light term's mips ('mlp': rgba16float box mips; 'multi-scale': K7.3's rg16float chain)
   const sc = vdbFrameRendererScattering(renderer);
   const mlpMips: VDBFrameTexture3d[] = [];
@@ -1397,6 +1442,8 @@ async function probeFrame(device: GPUDevice): Promise<void> {
             ambientDirections: MUTATE === "ao-pairs" ? AO_DIRECTIONS.slice(0, -1) : AO_DIRECTIONS,
             // K6.Q1d: the fifth target (?mutate=ao-phase: the twin drops b)
             ambientDipole: FRAME_DIPOLE ? (MUTATE === "ao-phase" ? [0, 0, 0, 0, 0, 0, 0, 0, 0] : ambientDipoleMatrix(AO_DIRECTIONS)) : null,
+            // K7.15: the sky marches only when something reads them
+            skyMarch: SKY_MARCH,
           });
           for (let k = 0; k < 4; k++) {
             const o = gt.transmittanceLayout.origins[4 * cc + k]!;
@@ -1408,6 +1455,22 @@ async function probeFrame(device: GPUDevice): Promise<void> {
           }
         }
   result.transmittanceStats = tstats;
+  // K7.15: the sky entries (the first target's x, y) of the voxels the pass marched
+  const nearGrid = (cc: number, cell: VDBFrameVec3) => {
+    const world = vdbFrameGridVoxelWorld(layout, cc, cell);
+    const voxel = layout.gridVoxel[cc]!;
+    let near = 0;
+    for (let i = 0; i < 8; i++) {
+      const p: VDBFrameVec3 = [world[0] + ((i & 1) - 0.5) * voxel[0], world[1] + (((i >> 1) & 1) - 0.5) * voxel[1], world[2] + (((i >> 2) & 1) - 0.5) * voxel[2]];
+      const c = vdbFrameFindCascade(layout, p, 0);
+      if (c >= 0) near += gridAt(c, vdbFrameGridUvw(layout, c, p))[0];
+    }
+    return near > 0;
+  };
+  result.skyEntries = skyEntryCheck(layout.count, R, nearGrid, (cc, [x, y, z]) => {
+    const o = gt.transmittanceLayout.origins[4 * cc]!;
+    return at(transStack, [o[0] + x, o[1] + y, o[2] + z]).slice(0, 2);
+  });
 
   // (b') K6.2b: the environment grid from the read-back grid and buffer
   if (envFlags.grid && env.valid) {
@@ -1508,9 +1571,8 @@ async function probeFrame(device: GPUDevice): Promise<void> {
         }
         const f = vdbFrameFroxel([GW, GH, GD], columns, range, projectionInverse, fragCoord);
         const cpu = vdbFrameLightingFroxel(sums, f.viewNear, f.viewFar, eyeWorld, {
-          ambient: [0.05, 0.06, 0.08],
-          hemiSky: [0.3, 0.4, 0.6],
-          hemiGround: [0.2, 0.15, 0.1],
+          ambient: FRAME_AMBIENT,
+          ...FRAME_HEMI,
           lights: sorted.map((l) => ({ position: l.position, color: [l.color[0], l.color[1], l.color[2]] as VDBFrameVec3, spot: l.spot, penumbra: l.color[3], falloff: l.falloff })),
           shadowLightCount: sceneSlots,
           phase,
@@ -1524,7 +1586,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
           environmentShadowSlot: sceneSlots,
           occluderAt: lightingOccluder,
           ambientOcclusion: AO_PAIRS > 0 && MUTATE !== "ao",
-          ...(MUTATE === "sky" ? {} : { ...(TWIN_PROBE ? { probe: TWIN_PROBE } : {}), sky: [0, 1, 0] as VDBFrameVec3 }),
+          ...(MUTATE === "sky" ? {} : { ...(FRAME_PROBE ? { probe: FRAME_PROBE } : {}), sky: [0, 1, 0] as VDBFrameVec3 }),
         });
         const i = ((z * GH + y) * GW + x) * 4;
         compare(stats, [x, y, z], [scatter[i]!, scatter[i + 1]!, scatter[i + 2]!, scatter[i + 3]!], cpu, 2, 2 ** -20);
@@ -1618,7 +1680,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const eyeWorld = lookAt([3.2, 1.6, 4.4], [0.2, 0, 0]);
   const view = vdbMat4Invert(eyeWorld);
   const projection = perspective(0.75, GW / GH, 0.1, 100);
-  const lights = PROBE_LIGHTS;
+  const lights = FRAME_LIGHTS;
   const occ = await probeOccluders(device);
   const occluders = occ?.inputs ?? [];
   const frame = (frameId: number) => ({ frameId, camera: { view, projection, near: 0.1, far: 100, id: 1 }, viewport: { drawingBuffer: [GW, GH] as [number, number], canvas: [GW, GH] as [number, number] }, lights, environment, occluders });
@@ -1632,11 +1694,11 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   if (!gt.absorption || !tex.spectral) throw new Error("spectral: no absorption stack or scatterAlpha");
   const shadowStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.shadow, gt.shadowLayout.size, 8)), size: gt.shadowLayout.size, channels: 4 };
   const absorptionStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.absorption, gt.shadowLayout.size, 8)), size: gt.shadowLayout.size, channels: 4 };
-  const transStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.transmittance, gt.transmittanceLayout.size, 8)), size: gt.transmittanceLayout.size, channels: 4 };
+  const transStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.transmittance!, gt.transmittanceLayout.size, 8)), size: gt.transmittanceLayout.size, channels: 4 };
   const scatter = halves(await readTexture(device, tex.scatter, [GW, GH, GD], 8));
   const scatterAlpha = halves(await readTexture(device, tex.spectral.scatterAlpha, [GW, GH, GD], 8));
   const env = parseEnvironment(await readBuffer(device, vdbFrameRendererEnvironment(renderer).buffer, VDB_FRAME_ENVIRONMENT.size));
-  const envGridTex: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.environment, [R, R, R], 8)), size: [R, R, R], channels: 4 };
+  const envGridTex: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.environment!, [R, R, R], 8)), size: [R, R, R], channels: 4 };
   // K7.4a spectral 'mlp': the extinction rgb and absorption rgb feature mips (rgba16float chains)
   const sc = vdbFrameRendererScattering(renderer);
   const mlpOn = MS_MODE === "mlp" || MS_MODE === "neural";
@@ -1802,6 +1864,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
               ambientDipole: FRAME_DIPOLE ? (MUTATE === "ao-phase" ? [0, 0, 0, 0, 0, 0, 0, 0, 0] : ambientDipoleMatrix(AO_DIRECTIONS)) : null,
               // K7.4a: spectral 'mlp', the network per channel
               slotTotal: spectralSlotTotal,
+              // K7.15: the sky marches only when something reads them
+              skyMarch: SKY_MARCH,
             });
             // ?mutate=ao-grey: group 0's visibilities grey (the green channel in every channel)
             if (MUTATE === "ao-grey" && twinGroup === 0 && AO_PAIRS > 0) {
@@ -1822,6 +1886,23 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
             }
           }
   result.transmittanceStats = tstats;
+  // K7.15: group 0's sky entry (t0 xyzw, t1 xy: up rgb, down rgb) of the voxels the pass marched
+  const nearSpectral = (cc: number, cell: VDBFrameVec3) => {
+    const world = vdbFrameGridVoxelWorld(layout, cc, cell);
+    const voxel = layout.gridVoxel[cc]!;
+    let near = 0;
+    for (let i = 0; i < 8; i++) {
+      const p: VDBFrameVec3 = [world[0] + ((i & 1) - 0.5) * voxel[0], world[1] + (((i >> 1) & 1) - 0.5) * voxel[1], world[2] + (((i >> 2) & 1) - 0.5) * voxel[2]];
+      const c = vdbFrameFindCascade(layout, p, 0);
+      if (c >= 0) near += gridAt(c, vdbFrameGridUvw(layout, c, p)).extinction.reduce((a, b) => a + b, 0);
+    }
+    return near > 0;
+  };
+  result.skyEntries = skyEntryCheck(layout.count, R, nearSpectral, (cc, [x, y, z]) => {
+    const o0 = targetOrigin(cc, 0, 0);
+    const o1 = targetOrigin(cc, 0, 1);
+    return [...at(transStack, [o0[0] + x, o0[1] + y, o0[2] + z]), ...at(transStack, [o1[0] + x, o1[1] + y, o1[2] + z]).slice(0, 2)];
+  });
 
   // (b') the environment grid from the read-back stacks and buffer
   if (envFlags.grid && env.valid) {
@@ -1916,11 +1997,10 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
         }
         const f = vdbFrameFroxel([GW, GH, GD], columns, range, projectionInverse, fragCoord);
         const [c0, c1] = vdbFrameSpectralLightingFroxel(sums, f.viewNear, f.viewFar, eyeWorld, {
-          ambient: [0.05, 0.06, 0.08],
-          hemiSky: [0.3, 0.4, 0.6],
-          hemiGround: [0.2, 0.15, 0.1],
+          ambient: FRAME_AMBIENT,
+          ...FRAME_HEMI,
           skyDirection: [0, 1, 0],
-          ...(MUTATE === "sky" || !TWIN_PROBE ? {} : { lightProbe: TWIN_PROBE }),
+          ...(MUTATE === "sky" || !FRAME_PROBE ? {} : { lightProbe: FRAME_PROBE }),
           ambientOcclusion: AO_PAIRS > 0 && MUTATE !== "ao",
           ambientWeight: frameAmbientWeight,
           lights: sorted.map((l) => ({ position: l.position, color: [l.color[0], l.color[1], l.color[2]] as VDBFrameVec3, spot: l.spot, penumbra: l.color[3], falloff: l.falloff })),

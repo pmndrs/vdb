@@ -125,6 +125,11 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
      * `vdbFrameSpectralMlpLight(...)`), after 'two-sided' and before the occluder visibility (the grey twin's order).
      */
     slotTotal?: ((direct: Vec3, world: Vec3, direction: Vec3, opticalDepth: Vec3, maxDistance: number) => Vec3) | null;
+    /**
+     * K7.15 (his VDB-167): false when nothing reads group 0's sky entry: it stays 1, unmarched (ignored with
+     * `ambientDirections`, as the kernel). Default true.
+     */
+    skyMarch?: boolean;
   } = {},
 ): VDBFrameSpectralTransmittanceTargets3d {
   const ones: VDBFrameSpectralTransmittanceTargets3d = [
@@ -175,10 +180,12 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
   const entry = (m: VDBFrameSpectralMarch): VDBFrameSpectralShadow => ({ x: m.y, y: m.x });
   if (group === 0) {
     const sky = normalize3(skyDirection);
-    const up = march(sky, 1e20);
-    const down = march([-sky[0], -sky[1], -sky[2]], 1e20);
-    const total = (f: VDBFrameSpectralMarch, b: VDBFrameSpectralMarch) => (multipleScattering > 0 ? map3((c) => vdbFrameIsotropicDiffusion(f.z[c]!, b.z[c]!, f.w[c]!)) : f.y);
     const dirs = o.ambientDirections;
+    // K7.15: the sky marches only when something reads them (the AO pairs read pair 0 from them)
+    const skyMarch = o.skyMarch !== false || (!!dirs && dirs.length > 0);
+    const up = skyMarch ? march(sky, 1e20) : unmarched();
+    const down = skyMarch ? march([-sky[0], -sky[1], -sky[2]], 1e20) : unmarched();
+    const total = (f: VDBFrameSpectralMarch, b: VDBFrameSpectralMarch) => (multipleScattering > 0 && skyMarch ? map3((c) => vdbFrameIsotropicDiffusion(f.z[c]!, b.z[c]!, f.w[c]!)) : f.y);
     if (dirs && dirs.length > 0) {
       // K6.Q1a: each pair's isotropic-light totals of each channel (pair 0: the sky marches), averaged per side; octaves
       // at the voxel's grid albedo (its own cascade's texel)

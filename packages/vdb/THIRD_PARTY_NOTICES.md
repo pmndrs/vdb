@@ -40,8 +40,8 @@ under `dist/`):
 - `src/core/compute/pyramid.ts`
 - `src/core/frame/emission.ts`
 - `src/core/frame/phase.ts`
-- `src/core/frame/renderer.ts`
-- `src/core/frame/scattering.ts` (also commit `4e2d46f`)
+- `src/core/frame/renderer.ts` (also commits `4b5393d`, `92421cc`, v0.31.0)
+- `src/core/frame/scattering.ts` (also commits `4e2d46f`, `92421cc`)
 - `src/core/frame/settings.ts`
 - `src/core/frame/shadows.ts` (also commits `62a6e3e`, `c13f2d5`)
 - `src/core/frame/wgsl/chunks.ts`
@@ -49,7 +49,7 @@ under `dist/`):
 - `src/core/frame/wgsl/environment.ts`
 - `src/core/frame/wgsl/gather.ts`
 - `src/core/frame/wgsl/integrate.ts`
-- `src/core/frame/wgsl/lighting.ts`
+- `src/core/frame/wgsl/lighting.ts` (also commit `4b5393d`, v0.31.0)
 - `src/core/frame/wgsl/resolve.ts`
 - `src/core/frame/wgsl/shadows.ts` (also commit `62a6e3e`)
 - `src/core/source/dense-fill.ts`
