@@ -123,19 +123,29 @@ export class Presenter {
 
   /**
    * Renders the scene: direct, into the canvas (resolves when the GPU is done); readback, into the page's own
-   * target, read back, shown (unless `show: false`) and returned.
+   * target, read back, shown (unless `show: false`) and returned. `draw` replaces `renderer.render(scene, camera)`: it
+   * gets the target to fill (null: the canvas), e.g. demo 13's `JitterAccumulator`.
    */
-  async present(scene: THREE.Scene, camera: THREE.Camera, options: { show?: boolean } = {}): Promise<Uint8ClampedArray<ArrayBuffer> | null> {
+  async present(
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    options: { show?: boolean; draw?: ((target: THREE.RenderTarget | null) => void) | null } = {},
+  ): Promise<Uint8ClampedArray<ArrayBuffer> | null> {
     const { renderer } = this;
+    const draw =
+      options.draw ??
+      ((target: THREE.RenderTarget | null) => {
+        renderer.setRenderTarget(target);
+        renderer.render(scene, camera);
+      });
     if (PRESENTATION === "direct") {
+      draw(null);
       renderer.setRenderTarget(null);
-      renderer.render(scene, camera);
       await this.device?.queue.onSubmittedWorkDone();
       return null;
     }
     this.main ??= this.target();
-    renderer.setRenderTarget(this.main);
-    renderer.render(scene, camera);
+    draw(this.main);
     renderer.setRenderTarget(null);
     const bytes = await this.readTarget(this.main);
     if (options.show !== false) this.show(bytes);
@@ -170,6 +180,11 @@ export interface Viewer {
   motion: { enabled: boolean; rebase(): void };
   /** Starts the render loop; `tick` runs before each frame. */
   start(tick?: (now: number) => void, statsLine?: () => string): void;
+  /**
+   * Replaces how the loop draws a frame (default: `renderer.render(scene, camera)` into the given target, null: the
+   * canvas); null restores it. The coverage probe always renders plainly.
+   */
+  setDraw(draw: ((target: THREE.RenderTarget | null) => void) | null): void;
   api: ShowcaseApi;
 }
 
@@ -263,6 +278,7 @@ export async function createViewer(
 
   const api: ShowcaseApi = { capture: () => presenter.capture(), coverage };
   let frameMs = 0;
+  let draw: ((target: THREE.RenderTarget | null) => void) | null = null;
   let lastStats = 0;
 
   function start(tick?: (now: number) => void, statsLine?: () => string): void {
@@ -281,7 +297,7 @@ export async function createViewer(
       }
       const t0 = performance.now();
       presenter
-        .present(scene, camera)
+        .present(scene, camera, { draw })
         .then(() => {
           const ms = performance.now() - t0;
           frameMs = frameMs === 0 ? ms : frameMs * 0.9 + ms * 0.1;
@@ -300,5 +316,8 @@ export async function createViewer(
     requestAnimationFrame(loop);
   }
 
-  return { renderer, device, scene, camera, orbit, presenter, content, motion, start, api };
+  const setDraw = (fn: ((target: THREE.RenderTarget | null) => void) | null): void => {
+    draw = fn;
+  };
+  return { renderer, device, scene, camera, orbit, presenter, content, motion, start, setDraw, api };
 }

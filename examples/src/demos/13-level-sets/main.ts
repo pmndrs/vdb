@@ -6,7 +6,12 @@
  *
  * Query (with the shell's `presentation`, `still`, `panel`, `gallery`): `?model=all|icosahedron|teapot|venus|bunny`
  * (the piece in focus), `?load=a,b` (load only these; e2e), `?material=clay|porcelain|bronze|chrome|glass`,
- * `?env=studio|shore|townsquare`, `?normals=1`.
+ * `?env=studio|shore|townsquare`, `?normals=1`, `?aa=0` (no antialiasing at rest).
+ *
+ * Antialiasing (G13c-a1): a traced surface has no triangle edges for MSAA, and a groove a few voxels wide (the teapot's
+ * lid) aliases into a dotted line of specks at one ray per pixel. While the camera rests the page averages 16 frames
+ * jittered over a 4×4 sub-pixel grid (`JitterAccumulator`): the converged frame is the 4×4 supersampled one. A moving
+ * camera (the auto sway too) shows the plain frame, so nothing ghosts.
  */
 import "../webgpu-gate.js";
 import { fixtureUrl } from "../assets.js";
@@ -18,6 +23,7 @@ import { UltraHDRLoader } from "three/addons/loaders/UltraHDRLoader.js";
 import type { VDBTslNode } from "@pmndrs/vdb/three";
 import { GALLERY_ASSETS, MiB, PRESENTATION, createViewer, errorText, mountShowcase, params, probe } from "../showcase-shell.js";
 import { SCULPTURES, Sculpture, resolveSculpture, type SculptureDef } from "./sculptures.js";
+import { JitterAccumulator } from "../jitter-accumulator.js";
 
 const ui = mountShowcase({
   number: "13",
@@ -118,6 +124,16 @@ async function run(): Promise<void> {
   // G13c: the shadow map carries colour, so glass casts the light it lets through (VDBLevelSetPhysicalMaterial's
   // transmitted shadow), not black.
   (renderer.shadowMap as unknown as { transmitted: boolean }).transmitted = true;
+  // G13c-a1: jittered accumulation while the camera rests (16 frames, the 4×4 grid). Every change the camera matrices
+  // don't show goes through refreshShadows(), whose frames reset the mean (tick below).
+  const accumulator = new JitterAccumulator(renderer, { samples: 16 });
+  const antialias = { on: params.get("aa") !== "0" };
+  const applyAntialias = (): void => {
+    viewer.setDraw(antialias.on ? (target) => accumulator.render(scene, camera, target) : null);
+    accumulator.reset();
+    state.info.aa = { on: antialias.on, samples: accumulator.pattern.length, count: 0 };
+  };
+  applyAntialias();
   orbit.maxPolarAngle = Math.PI * 0.49;
   orbit.minDistance = 0.8;
   orbit.maxDistance = 14;
@@ -343,6 +359,10 @@ async function run(): Promise<void> {
     controls.normals = v;
     applyMaterial();
   });
+  panel.checkbox("aa", "antialias at rest", antialias.on, (v) => {
+    antialias.on = v;
+    applyAntialias();
+  });
 
   await setEnvironment(controls.env);
   focus(present.some(([d]) => d.id === controls.model) ? controls.model : "all", true);
@@ -356,17 +376,20 @@ async function run(): Promise<void> {
     const voxels = sum((s) => s.stats.activeVoxels);
     const one = shown.length === 1 ? shown[0]! : null;
     const coarsest = Math.max(...shown.map((s) => s.stats.bake200Coarser));
+    const aa = antialias.on ? ` · AA ${Math.max(0, accumulator.count)}/${accumulator.pattern.length}` : "";
     return (
-      `${one ? `${one.def.label} · ${one.stats.dims.join("×")}` : `${shown.length} pieces`} · ${(voxels / 1e6).toFixed(2)} M active voxels\n` +
+      `${one ? `${one.def.label} · ${one.stats.dims.join("×")}` : `${shown.length} pieces`} · ${(voxels / 1e6).toFixed(2)} M active voxels${aa}\n` +
       `${MiB(sum((s) => s.stats.sparseBytes))} sparse · dense f32 ${MiB(sum((s) => s.stats.denseF32Bytes))} · 200³ bake ${coarsest >= 1 ? `${coarsest.toFixed(1)}× coarser` : `${(1 / coarsest).toFixed(1)}× finer (small grid)`}`
     );
   }
 
   viewer.start((now) => {
     tickTween(now);
+    state.info.aa = { on: antialias.on, samples: accumulator.pattern.length, count: antialias.on ? Math.max(0, accumulator.count) : 0 };
     if (shadowFrames > 0) {
       shadowFrames--;
       sun.shadow.needsUpdate = true;
+      accumulator.reset();
     }
   }, statsLine);
 
