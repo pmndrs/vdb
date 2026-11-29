@@ -9,10 +9,11 @@ import { K3_PRESETS } from "../examples/src/harness/k3-presets.js";
 // K3.9 (non-timing part, D25 / D38 (4)): goldens of the WDAS quarter cloud on the sparse source at the named presets
 // (`examples/src/harness/k3-presets.ts`), per lighting mode, 1920 x 1080 through the harness's `?image=1` (no timing taken).
 //
-// The goldens under `k3-9-wdas.spec.ts-snapshots/` are macOS arm64 SwiftShader renders committed under the `-chromium-linux`
-// name the config's `snapshotPathTemplate` gives every platform. CI has no WDAS fixture (git-ignored, local only), so these
-// tests skip there; a Linux run with the fixture may differ from them (the demo-06 trap: float and rasteriser details).
-// Re-make them with `pnpm exec playwright test e2e/k3-9-wdas.spec.ts --workers=1 -u` on the same kind of machine.
+// The goldens under `k3-9-wdas.spec.ts-snapshots/` are Linux x86_64 SwiftShader renders (K3.9-b: the Playwright 1.61.1 noble
+// image under `linux/amd64`, Rosetta-emulated on an arm64 Mac), what an ubuntu-24.04 CI runner with the fixture renders. CI has
+// no WDAS fixture (git-ignored, local only), so these tests skip there. arm64 renders (macOS or Linux, byte-identical to each
+// other) differ from them by 1/255 on < 100 pixels per image, well inside TOLERANCE. Re-make them with
+// `bash scripts/e2e-linux-goldens.sh --platform linux/amd64 e2e/k3-9-wdas.spec.ts --workers=1 --update-snapshots=all`.
 //
 // Tolerance: see TOLERANCE below (measured, K3.9 handoff). `K3_9_MUTATE=shadowSteps|lighting|substeps` changes the page
 // under test so the comparison must fail (the fail-before check).
