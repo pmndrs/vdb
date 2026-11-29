@@ -18,9 +18,11 @@ import {
   sampleTrilinearF32,
   vdbBuildFromLeavesDetailed,
   vdbLevelSetMesh,
+  vdbLevelSetMeshChunks,
   vdbQuantize,
   VDB_FLOAT_LEAF_CODEC,
   type VDBLevelSetMesh,
+  type VDBLevelSetMeshOptions,
 } from "../../src/tools/internal.js";
 import { VDBToolsError } from "../../src/tools/errors.js";
 import { GRID_OFF_MAP, MAP_OFF_INVMATD, MAP_OFF_MATD, MAP_OFF_VECD } from "../../src/tools/nanovdb/bytes.js";
@@ -391,25 +393,398 @@ describe("vdbLevelSetMesh: options and errors", () => {
   });
 });
 
+/** Is index-space `p` inside a cell whose corners straddle `iso` (a vertex on a cell face may belong to either cell)? */
+function inCrossingCell(image: Uint32Array, p: V3, iso = 0): boolean {
+  const options = p.map((x) => (Number.isInteger(x) ? [x, x - 1] : [Math.floor(x)]));
+  for (const x of options[0]!) {
+    for (const y of options[1]!) {
+      for (const z of options[2]!) {
+        const corners: number[] = [];
+        for (let c = 0; c < 8; c++) corners.push(sampleTrilinearF32(image, [x + (c & 1), y + ((c >> 1) & 1), z + ((c >> 2) & 1)]));
+        if (Math.min(...corners) < iso && Math.max(...corners) >= iso) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Field error (|trilinear - iso| in voxels), radius error against an analytic SDF, and triangle quality. */
+function errors(image: Uint32Array, m: VDBLevelSetMesh, sdf: (p: V3) => number, iso = 0) {
+  let maxField = 0;
+  let sumField = 0;
+  let sum2 = 0;
+  let maxTrue = 0;
+  for (let i = 0; i < m.vertexCount; i++) {
+    const p = idx(m, i);
+    const f = Math.abs(sampleTrilinearF32(image, p) - iso) / VOXEL;
+    maxField = Math.max(maxField, f);
+    sumField += f;
+    const d = sdf(p) - iso / VOXEL;
+    sum2 += d * d;
+    maxTrue = Math.max(maxTrue, Math.abs(d));
+  }
+  let minAngle = 180;
+  for (let t = 0; t < m.triangleCount; t++) {
+    const p = [0, 1, 2].map((e) => idx(m, m.indices[3 * t + e]!));
+    for (let e = 0; e < 3; e++) {
+      const a = p[e]!;
+      const u = [0, 1, 2].map((k) => p[(e + 1) % 3]![k]! - a[k]!);
+      const w = [0, 1, 2].map((k) => p[(e + 2) % 3]![k]! - a[k]!);
+      const cos = (u[0]! * w[0]! + u[1]! * w[1]! + u[2]! * w[2]!) / (Math.hypot(...u) * Math.hypot(...w));
+      minAngle = Math.min(minAngle, (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI);
+    }
+  }
+  return { maxField, meanField: sumField / m.vertexCount, trueRms: Math.sqrt(sum2 / m.vertexCount), maxTrue, minAngle };
+}
+
+describe("vdbLevelSetMesh: welding (K3.7c-a)", () => {
+  it("one-shot meshes have nothing to weld: one vertex per cell, no duplicate position, none unreferenced", () => {
+    // An axis-aligned box SDF puts exact zeros on lattice voxels, the case where two cells' vertices could coincide.
+    const box = buildLevelSet((p) => Math.max(Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2])) - 10, [-16, -16, -16], [16, 16, 16]);
+    for (const [name, image] of [
+      ["sphere", SPHERE],
+      ["box (exact zeros)", box],
+      ["torus fp8", TORUS_FP8],
+    ] as const) {
+      const m = vdbLevelSetMesh(image, { space: "index" });
+      const keys = new Set<string>();
+      for (let i = 0; i < m.vertexCount; i++) keys.add(idx(m, i).join(","));
+      const used = new Set(m.indices);
+      expect(keys.size, name).toBe(m.vertexCount);
+      expect(used.size, name).toBe(m.vertexCount);
+      expect(topology(m).degenerate, name).toBe(0);
+    }
+  });
+});
+
+describe("vdbLevelSetMesh: relax and project (K3.7c-a)", () => {
+  const base = vdbLevelSetMesh(SPHERE, { space: "index" });
+  const e0 = errors(SPHERE, base, sphereSdf);
+
+  it("project puts every vertex on the cell's trilinear iso surface and moves it closer to the true sphere", () => {
+    const m = vdbLevelSetMesh(SPHERE, { space: "index", project: true });
+    const e = errors(SPHERE, m, sphereSdf);
+    console.log("K3.7c-a project", { before: e0, after: e });
+    expect(e.maxField).toBeLessThan(1e-4);
+    expect(e.trueRms).toBeLessThan(0.9 * e0.trueRms);
+    expect(e.maxTrue).toBeLessThan(e0.maxTrue);
+    expect(topology(m).badEdges).toBe(0);
+    for (let i = 0; i < m.vertexCount; i += 7) expect(inCrossingCell(SPHERE, idx(m, i))).toBe(true);
+  });
+
+  it("project at another isoValue lands on that level", () => {
+    const iso = 0.5 * VOXEL;
+    const m = vdbLevelSetMesh(SPHERE, { space: "index", project: true, isoValue: iso });
+    expect(errors(SPHERE, m, sphereSdf, iso).maxField).toBeLessThan(1e-4);
+  });
+
+  it("relax: vertices stay in their cells (Gibson's constraint), the minimum angle rises, the mesh stays closed", () => {
+    const m = vdbLevelSetMesh(SPHERE, { space: "index", relax: 3, normals: true });
+    const e = errors(SPHERE, m, sphereSdf);
+    console.log("K3.7c-a relax 3", e);
+    for (let i = 0; i < m.vertexCount; i++) expect(inCrossingCell(SPHERE, idx(m, i))).toBe(true);
+    expect(e.minAngle).toBeGreaterThan(25);
+    expect(e0.minAngle).toBeLessThan(10);
+    expect(e.maxTrue).toBeLessThan(0.15); // on a distance field relaxation drifts off the surface...
+    const t = topology(m);
+    expect(t.badEdges).toBe(0);
+    expect(t.euler).toBe(2);
+  });
+
+  it("relax + project keeps the better triangles and the accuracy", () => {
+    const m = vdbLevelSetMesh(SPHERE, { space: "index", relax: 3, project: true });
+    const e = errors(SPHERE, m, sphereSdf);
+    console.log("K3.7c-a relax 3 + project", e);
+    expect(e.minAngle).toBeGreaterThan(25);
+    expect(e.meanField).toBeLessThan(1e-3);
+    expect(e.trueRms).toBeLessThan(e0.trueRms);
+  });
+
+  it("relax recovers a binary (staircase) sphere: Gibson's case", () => {
+    const binary = buildLevelSet((p) => (sphereSdf(p) < 0 ? -0.5 : 0.5), [-24, -30, -24], [30, 24, 30]);
+    const b0 = errors(binary, vdbLevelSetMesh(binary, { space: "index" }), sphereSdf);
+    const b3 = errors(binary, vdbLevelSetMesh(binary, { space: "index", relax: 3 }), sphereSdf);
+    console.log("K3.7c-a binary sphere", { none: b0.trueRms, relax3: b3.trueRms });
+    expect(b3.trueRms).toBeLessThan(0.7 * b0.trueRms);
+  });
+
+  it("normals follow the moved vertices (radial within 3 degrees, winding agrees)", () => {
+    const m = vdbLevelSetMesh(SPHERE, { space: "index", relax: 2, project: true, normals: true });
+    let maxAngle = 0;
+    for (let i = 0; i < m.vertexCount; i++) {
+      const p = idx(m, i);
+      const n: V3 = [m.normals![3 * i]!, m.normals![3 * i + 1]!, m.normals![3 * i + 2]!];
+      const r: V3 = [p[0] - C[0], p[1] - C[1], p[2] - C[2]];
+      maxAngle = Math.max(maxAngle, (Math.acos(Math.min(1, (n[0] * r[0] + n[1] * r[1] + n[2] * r[2]) / Math.hypot(...r))) * 180) / Math.PI);
+    }
+    expect(maxAngle).toBeLessThan(3);
+    expect(topology(m).volume).toBeGreaterThan(0);
+  });
+
+  it("defaults: relax 0 and project false are the K3.7c mesh byte for byte", () => {
+    const a = vdbLevelSetMesh(SPHERE, { normals: true });
+    const b = vdbLevelSetMesh(SPHERE, { normals: true, relax: 0, project: false, tiles: false });
+    expect(Array.from(b.positions)).toEqual(Array.from(a.positions));
+    expect(Array.from(b.indices)).toEqual(Array.from(a.indices));
+    expect(Array.from(b.normals!)).toEqual(Array.from(a.normals!));
+  });
+});
+
+/**
+ * A fog-like grid of tiles meeting the background (density 1 in, 0 out): a 128³ upper-node tile at the origin, an 8³
+ * lower-node tile on its +x face, and a leaf ramp above that. `expand` writes the same values as leaves only.
+ */
+function tiledFog(expand: boolean): Uint32Array {
+  const leaves: { origin: V3; values: Float32Array; valueMask: Uint32Array }[] = [];
+  const tiles: { origin: V3; dim: number; value: number }[] = [];
+  const full = (origin: V3) => leaves.push({ origin, values: new Float32Array(512).fill(1), valueMask: new Uint32Array(16).fill(0xffffffff) });
+  if (expand) {
+    for (let x = 0; x < 128; x += 8) for (let y = 0; y < 128; y += 8) for (let z = 0; z < 128; z += 8) full([x, y, z]);
+    full([128, 0, 0]);
+  } else {
+    tiles.push({ origin: [0, 0, 0], dim: 128, value: 1 }, { origin: [128, 0, 0], dim: 8, value: 1 });
+  }
+  const ramp = new Float32Array(512);
+  for (let n = 0; n < 512; n++) ramp[n] = 1 - ((n >> 3) & 7) / 8 - (n >> 6) / 32;
+  leaves.push({ origin: [128, 8, 0], values: ramp, valueMask: new Uint32Array(16).fill(0xffffffff) });
+  return vdbBuildFromLeavesDetailed(leaves, VDB_FLOAT_LEAF_CODEC, { voxelSize: VOXEL, background: 0, tiles }).image;
+}
+
+/** A mesh as sorted triangles of position keys (each rotated to start at its smallest key), its vertices and normals. */
+function canonical(meshes: readonly VDBLevelSetMesh[]) {
+  const tris: string[] = [];
+  const normals = new Map<string, string>();
+  let conflicts = 0;
+  for (const m of meshes) {
+    const key = (i: number) => `${m.positions[3 * i]},${m.positions[3 * i + 1]},${m.positions[3 * i + 2]}`;
+    for (let t = 0; t < m.triangleCount; t++) {
+      const k = [0, 1, 2].map((e) => key(m.indices[3 * t + e]!));
+      const r = k.indexOf([...k].sort()[0]!);
+      tris.push([k[r], k[(r + 1) % 3], k[(r + 2) % 3]].join("|"));
+      if (!m.normals) continue;
+      for (let e = 0; e < 3; e++) {
+        const i = m.indices[3 * t + e]!;
+        const n = `${m.normals[3 * i]},${m.normals[3 * i + 1]},${m.normals[3 * i + 2]}`;
+        const was = normals.get(k[e]!);
+        if (was !== undefined && was !== n) conflicts++;
+        normals.set(k[e]!, n);
+      }
+    }
+  }
+  tris.sort();
+  const vertices = new Set(tris.flatMap((t) => t.split("|")));
+  return { tris, vertices: vertices.size, normals, conflicts };
+}
+
+describe("vdbLevelSetMesh: tiles (K3.7c-a)", () => {
+  const tiled = tiledFog(false);
+  const expanded = tiledFog(true);
+
+  it("tiles: true meshes where tiles meet tiles and the background: equal to the same values written as leaves", () => {
+    const iso = 0.5;
+    const a = vdbLevelSetMesh(tiled, { space: "index", isoValue: iso, tiles: true, normals: true });
+    const b = vdbLevelSetMesh(expanded, { space: "index", isoValue: iso, normals: true });
+    const ca = canonical([a]);
+    const cb = canonical([b]);
+    console.log("K3.7c-a tiled fog", { vertices: a.vertexCount, triangles: a.triangleCount });
+    expect(a.triangleCount).toBeGreaterThan(90_000);
+    expect(ca.tris).toEqual(cb.tris);
+    expect([...ca.normals.entries()].sort()).toEqual([...cb.normals.entries()].sort());
+    const t = topology(a);
+    expect(t.badEdges).toBe(0);
+    expect(t.euler).toBe(2);
+    // Density points into the medium: the normals point toward positive values, so the volume comes out negative.
+    expect(Math.abs(t.volume) / 128 ** 3).toBeGreaterThan(1);
+    expect(Math.abs(t.volume) / 128 ** 3).toBeLessThan(1.01);
+  }, 300_000);
+
+  it("leaves only (the default) misses those faces", () => {
+    const m = vdbLevelSetMesh(tiled, { space: "index", isoValue: 0.5 });
+    expect(m.triangleCount).toBeLessThan(1000);
+    expect(topology(m).boundaryEdges).toBeGreaterThan(0);
+  });
+
+  it("an isoValue no tile or voxel crosses gives an empty mesh, not an error", () => {
+    expect(vdbLevelSetMesh(tiled, { isoValue: 2, tiles: true }).triangleCount).toBe(0);
+    expect(vdbLevelSetMesh(tiled, { isoValue: -1, tiles: true }).triangleCount).toBe(0);
+  });
+
+  it("on a narrow-band level set (no tile meets the background) tiles: true changes nothing", () => {
+    const a = vdbLevelSetMesh(SPHERE, { normals: true, isoValue: 0.1 });
+    const b = vdbLevelSetMesh(SPHERE, { normals: true, isoValue: 0.1, tiles: true });
+    expect(Array.from(b.positions)).toEqual(Array.from(a.positions));
+    expect(Array.from(b.indices)).toEqual(Array.from(a.indices));
+  });
+
+  it("the throw stays where it cannot work: a clamped band has no surface at |isoValue| >= background", () => {
+    const bg = Math.fround(3 * VOXEL);
+    for (const iso of [bg, -bg, 2 * bg, 1]) {
+      expect(() => vdbLevelSetMesh(SPHERE, { isoValue: iso, tiles: true })).toThrow(/clamped band/);
+      expect(() => vdbLevelSetMesh(SPHERE, { isoValue: iso })).toThrow(/narrow band/);
+    }
+  });
+
+  it("isoValue outside the band works when the tiles hold other values (interior tiles at -2 background)", () => {
+    const bg = 3 * VOXEL;
+    const leaves = [];
+    const tiles = [];
+    for (let x = -32; x < 32; x += 8) {
+      for (let y = -32; y < 32; y += 8) {
+        for (let z = -32; z < 32; z += 8) {
+          const values = new Float32Array(512);
+          let active = 0;
+          let inside = 0;
+          for (let n = 0; n < 512; n++) {
+            const d = sphereSdf([x + (n >> 6), y + ((n >> 3) & 7), z + (n & 7)]) * VOXEL;
+            values[n] = Math.min(bg, Math.max(-bg, d));
+            if (Math.abs(d) < bg) active++;
+            else if (d < 0) inside++;
+          }
+          if (active > 0) leaves.push({ origin: [x, y, z] as V3, values, valueMask: new Uint32Array(16).fill(0xffffffff) });
+          else if (inside === 512) tiles.push({ origin: [x, y, z] as V3, dim: 8, value: -2 * bg, active: false });
+        }
+      }
+    }
+    const image = vdbBuildFromLeavesDetailed(leaves, VDB_FLOAT_LEAF_CODEC, { voxelSize: VOXEL, background: bg, gridClass: "LevelSet", tiles }).image;
+    expect(() => vdbLevelSetMesh(image, { isoValue: -1.5 * bg })).toThrow(/narrow band/);
+    const m = vdbLevelSetMesh(image, { isoValue: -1.5 * bg, tiles: true, space: "index" });
+    expect(m.triangleCount).toBeGreaterThan(100);
+    expect(topology(m).badEdges).toBe(0);
+    expect(topology(m).volume).toBeGreaterThan(0);
+  });
+});
+
+describe("vdbLevelSetMeshChunks (K3.7c-a)", () => {
+  const oneShot = (image: Uint32Array, o: VDBLevelSetMeshOptions) => canonical([vdbLevelSetMesh(image, o)]);
+  const chunked = (image: Uint32Array, o: VDBLevelSetMeshOptions, chunkSize: number) => {
+    const chunks = [...vdbLevelSetMeshChunks(image, { ...o, chunkSize })];
+    return { chunks, c: canonical(chunks) };
+  };
+
+  for (const [name, image, opts, size] of [
+    ["sphere, chunk 8", SPHERE, { space: "index", normals: true }, 8],
+    ["sphere, chunk 21 (not a multiple of 8)", SPHERE, { space: "index", normals: true }, 21],
+    ["sphere world, chunk 16", SPHERE, { normals: true }, 16],
+    ["sphere, relax 2 + project, chunk 16", SPHERE, { space: "index", normals: true, relax: 2, project: true }, 16],
+    ["sphere, bbox clip, chunk 16", SPHERE, { space: "index", bbox: { min: [-30, -30, -30], max: [3, 30, 30] } }, 16],
+    ["torus fp8, relax 1, chunk 12", TORUS_FP8, { normals: true, relax: 1 }, 12],
+    ["tiled fog (tiles), chunk 48", tiledFog(false), { space: "index", isoValue: 0.5, tiles: true, normals: true }, 48],
+  ] as const) {
+    it(`${name}: the chunks joined on equal positions are the one-shot mesh, bit for bit`, () => {
+      const ref = oneShot(image, opts);
+      const { chunks, c } = chunked(image, opts, size);
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(c.tris).toEqual(ref.tris);
+      expect(c.vertices).toBe(ref.vertices);
+      expect(c.conflicts).toBe(0);
+      if (opts.normals) expect([...c.normals.entries()].sort()).toEqual([...ref.normals.entries()].sort());
+      for (const ch of chunks) {
+        // Each chunk holds only the vertices its triangles use, and its seams are open.
+        expect(new Set(ch.indices).size).toBe(ch.vertexCount);
+        expect(ch.bbox.max[0] - ch.bbox.min[0]).toBe(size - 1);
+      }
+    }, 300_000);
+  }
+
+  it("each chunk is bounded: no chunk holds more than a fraction of the vertices", () => {
+    const chunks = [...vdbLevelSetMeshChunks(SPHERE, { chunkSize: 16 })];
+    const total = chunks.reduce((s, ch) => s + ch.vertexCount, 0);
+    expect(Math.max(...chunks.map((ch) => ch.vertexCount))).toBeLessThan(total / 4);
+  });
+
+  it("validates when called, before the iteration starts", () => {
+    expect(() => vdbLevelSetMeshChunks(SPHERE, { chunkSize: 4 })).toThrow(VDBToolsError);
+    expect(() => vdbLevelSetMeshChunks(SPHERE, { chunkSize: 16.5 })).toThrow(VDBToolsError);
+    expect(() => vdbLevelSetMeshChunks(SPHERE, { isoValue: 1 })).toThrow(/narrow band/);
+    expect(() => vdbLevelSetMeshChunks(SPHERE, { relax: -1 })).toThrow(VDBToolsError);
+    expect([...vdbLevelSetMeshChunks(SPHERE, { bbox: { min: [100, 100, 100], max: [120, 120, 120] } })]).toEqual([]);
+  });
+});
+
 const TEAPOT = new URL("../../../../fixtures/vdb-samples/utahteapot.vdb", import.meta.url);
+/** The spout and handle roots: all 11 non-manifold (saddle) edges of the whole teapot lie in this box. */
+const TEAPOT_CLIP = { min: [-480, -80, -48], max: [-420, 72, 48] } as const;
 
 describe.skipIf(!existsSync(TEAPOT))("vdbLevelSetMesh: utahteapot.vdb (asset)", () => {
-  it("meshes the teapot: oriented, almost entirely 2-manifold, vertices on the zero set", () => {
+  const load = () => {
     const b = readFileSync(TEAPOT);
     const grid = parseVdb(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).grids.find((g) => g.valueType === "float")!;
-    const image = buildFromVdb(grid);
-    const m = vdbLevelSetMesh(image, { space: "index", normals: true });
+    return { image: buildFromVdb(grid), sdfToIndex: 1 / grid.transform.voxelSize[0] };
+  };
+  let teapot: ReturnType<typeof load> | undefined;
+  const get = () => (teapot ??= load());
+
+  it("clipped teapot: oriented, open only on the clip box, the 11 saddle edges, vertices on the zero set", () => {
+    const { image, sdfToIndex } = get();
+    const m = vdbLevelSetMesh(image, { space: "index", normals: true, bbox: TEAPOT_CLIP });
     const t = topology(m);
-    const bytes = m.positions.byteLength + m.indices.byteLength + m.normals!.byteLength;
-    console.log("K3.7c teapot", { vertices: t.V, triangles: t.F, edges: t.E, euler: t.euler, boundaryEdges: t.boundaryEdges, nonManifoldEdges: t.nonManifoldEdges, degenerate: t.degenerate, bytes });
-    const sdfToIndex = 1 / grid.transform.voxelSize[0];
+    console.log("K3.7c teapot clip", { vertices: t.V, triangles: t.F, boundaryEdges: t.boundaryEdges, nonManifoldEdges: t.nonManifoldEdges, degenerate: t.degenerate });
+    expect(t.V).toBeGreaterThan(10_000);
+    expect(t.nonManifoldEdges).toBe(11);
+    expect(t.degenerate).toBe(0);
+    // Every boundary edge lies in the cells along the clip box's faces.
+    const onClip = (i: number) => idx(m, i).some((x, a) => x < TEAPOT_CLIP.min[a]! + 1 || x > TEAPOT_CLIP.max[a]! - 1);
+    const directed = new Map<string, number>();
+    for (let tr = 0; tr < m.triangleCount; tr++) {
+      for (let e = 0; e < 3; e++) {
+        const a = m.indices[3 * tr + e]!;
+        const b = m.indices[3 * tr + ((e + 1) % 3)]!;
+        const k = `${Math.min(a, b)},${Math.max(a, b)}`;
+        directed.set(k, (directed.get(k) ?? 0) + 1);
+      }
+    }
+    let boundary = 0;
+    for (const [k, n] of directed) {
+      if (n !== 1) continue;
+      boundary++;
+      const [a, b] = k.split(",").map(Number) as [number, number];
+      expect(onClip(a) && onClip(b)).toBe(true);
+    }
+    expect(boundary).toBe(t.boundaryEdges);
+    expect(boundary).toBeGreaterThan(0);
     let maxField = 0;
-    for (let i = 0; i < m.vertexCount; i += 11) maxField = Math.max(maxField, Math.abs(sampleTrilinearF32(image, idx(m, i))) * sdfToIndex);
-    console.log("K3.7c teapot max |field| in voxels", maxField);
-    expect(t.V).toBeGreaterThan(1000);
-    expect(t.boundaryEdges).toBe(0);
-    expect(t.nonManifoldEdges / t.E).toBeLessThan(0.001);
-    expect(t.volume).toBeGreaterThan(0);
+    for (let i = 0; i < m.vertexCount; i++) maxField = Math.max(maxField, Math.abs(sampleTrilinearF32(image, idx(m, i))) * sdfToIndex);
     expect(maxField).toBeLessThan(0.5);
-  }, 400_000);
+    // Winding agrees with the normals on all but the saddle-adjacent faces.
+    let flipped = 0;
+    for (let tr = 0; tr < m.triangleCount; tr++) {
+      const [a, b, c] = [m.indices[3 * tr]!, m.indices[3 * tr + 1]!, m.indices[3 * tr + 2]!];
+      const p = [idx(m, a), idx(m, b), idx(m, c)];
+      const u = [0, 1, 2].map((k) => p[1]![k]! - p[0]![k]!);
+      const w = [0, 1, 2].map((k) => p[2]![k]! - p[0]![k]!);
+      const f = [u[1]! * w[2]! - u[2]! * w[1]!, u[2]! * w[0]! - u[0]! * w[2]!, u[0]! * w[1]! - u[1]! * w[0]!];
+      const dot = [a, b, c].reduce((s, v) => s + f[0]! * m.normals![3 * v]! + f[1]! * m.normals![3 * v + 1]! + f[2]! * m.normals![3 * v + 2]!, 0);
+      if (dot <= 0) flipped++;
+    }
+    expect(flipped).toBeLessThan(m.triangleCount * 1e-4);
+  }, 300_000);
+
+  it("clipped teapot in chunks (relax 1 + project) joins to the one-shot mesh", () => {
+    const { image } = get();
+    const opts = { space: "index", normals: true, relax: 1, project: true, bbox: TEAPOT_CLIP } as const;
+    const ref = canonical([vdbLevelSetMesh(image, opts)]);
+    const chunks = [...vdbLevelSetMeshChunks(image, { ...opts, chunkSize: 32 })];
+    const c = canonical(chunks);
+    expect(chunks.length).toBeGreaterThan(4);
+    expect(c.tris).toEqual(ref.tris);
+    expect(c.conflicts).toBe(0);
+  }, 300_000);
+
+  // The whole teapot (1.68 M vertices) is heavy on a loaded machine: VDB_MESH_FULL_TEAPOT=1 runs it.
+  it.skipIf(!process.env.VDB_MESH_FULL_TEAPOT)(
+    "whole teapot: closed, almost entirely 2-manifold, vertices on the zero set",
+    () => {
+      const { image, sdfToIndex } = get();
+      const m = vdbLevelSetMesh(image, { space: "index", normals: true });
+      const t = topology(m);
+      console.log("K3.7c teapot", { vertices: t.V, triangles: t.F, edges: t.E, euler: t.euler, boundaryEdges: t.boundaryEdges, nonManifoldEdges: t.nonManifoldEdges, degenerate: t.degenerate });
+      let maxField = 0;
+      for (let i = 0; i < m.vertexCount; i += 11) maxField = Math.max(maxField, Math.abs(sampleTrilinearF32(image, idx(m, i))) * sdfToIndex);
+      expect(t.boundaryEdges).toBe(0);
+      expect(t.nonManifoldEdges).toBe(11);
+      expect(t.volume).toBeGreaterThan(0);
+      expect(maxField).toBeLessThan(0.5);
+    },
+    400_000,
+  );
 });

@@ -106,8 +106,38 @@ const { positions, indices, normals } = mesh;
 
 Vertices sit within a fraction of a voxel of the zero set (0.02 voxel from the analytic sphere in the tests), so the mesh
 is as fine as the grid: the OpenVDB teapot gives 1.68 million vertices (81 MB with normals), a 43-voxel-diameter sphere
-8,700. `space: 'index'` returns voxel coordinates. `isoValue` must stay inside the narrow band (`|isoValue| <
-background`), because only leaves are visited. A grid whose map mirrors an axis keeps its triangles outward in world space.
+8,700. `space: 'index'` returns voxel coordinates. A grid whose map mirrors an axis keeps its triangles outward in world
+space. Every cell has one vertex, so a mesh has nothing to weld (no two vertices share a position in the tests).
+
+Options that change the vertices, all off by default:
+
+- `project: true` moves each vertex onto the iso surface of its cell's trilinear field. On the test sphere it takes the
+  field error at the vertices to zero and the error against the true sphere from 0.011 to 0.009 voxel (rms), with
+  triangles of the same shape.
+- `relax: n` runs n iterations of Gibson's relaxation: each vertex moves to the mean of its neighbours, but never out of
+  its cell. It is meant for binary-like data (a mask stored as ±value), where it halves the staircase error. On a
+  distance field it gives better-shaped triangles (smallest angle 8° → 30° on the sphere) but pulls vertices off the
+  surface (0.06 voxel at 3 iterations), so pair it with `project: true` there.
+- `tiles: true` also meshes where tiles meet the background or each other, with no leaf in between, as a fog volume
+  can have (normals then point toward higher density, into the medium). Without it, `isoValue` must stay inside a
+  level set's narrow band (`|isoValue| < background`). With it, any level works on a grid whose tiles hold other
+  values; a clamped level set (every tile ±background) still throws, because it stores no surface out there.
+
+For a grid whose whole mesh would not fit in memory, `vdbLevelSetMeshChunks` returns the same mesh in index-space chunks,
+one at a time. Each chunk holds the triangles of the cells whose min corner is in its `bbox`, and only the vertices those
+use. A vertex on a seam has bit-identical positions and normals in both chunks, so joining the chunks on equal positions
+gives the one-shot mesh. The teapot in chunks of 128 is 100 chunks, the largest 43,000 vertices.
+
+{/* snippet: level-set-mesh-chunks */}
+```ts
+import { vdbLevelSetMeshChunks } from '@pmndrs/vdb/tools';
+
+// One chunk in memory at a time; options are checked here, before the first chunk.
+for (const chunk of vdbLevelSetMeshChunks(levelSet, { chunkSize: 128, normals: true, project: true })) {
+    // chunk.bbox: the index-space cells it owns. Hand each chunk to the physics engine or the writer as it comes.
+    upload(chunk.positions, chunk.indices, chunk.normals!);
+}
+```
 
 ### Shadows cost a trace per texel
 

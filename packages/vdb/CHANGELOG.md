@@ -105,6 +105,13 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 - `@pmndrs/vdb/tools` (K3.7c): `vdbLevelSetMesh(image, options)` meshes a level set's zero surface (table-free surface
   nets over the sparse leaves; world or index space, optional normals, iso value, clip box) for collision and export.
   Replaces mjurczyk's `LevelSetMesh`.
+- `@pmndrs/vdb/tools` (K3.7c-a): `vdbLevelSetMeshChunks(image, { chunkSize })` meshes in index-space chunks, one chunk
+  in memory at a time; seam vertices are bit-identical, so the chunks joined on equal positions are the
+  `vdbLevelSetMesh` result (types `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`). New `vdbLevelSetMesh` options,
+  all off by default (the default mesh is unchanged byte for byte): `project` (vertices onto the cell's trilinear iso
+  surface), `relax` (iterations of Gibson's cell-constrained relaxation, for binary-like data or better-shaped
+  triangles with `project`) and `tiles` (also mesh where tiles meet tiles or the background: fog volumes, and an
+  `isoValue` outside a level set's band when its tiles hold other values; a clamped band still throws there).
 
 - `@pmndrs/vdb` (P1.3, P1.4): the `majorant` WGSL profile for delta and ratio tracking. `vdbMajorantInit(g, o, d, tMin,
   tMax)` / `vdbMajorantNext(&it)` walk a piecewise-constant bound of the sampled field along an index-space ray;

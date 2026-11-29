@@ -111,7 +111,8 @@ bounded) as an internal option; its default waits for the K6.T timing (K3.2f-a).
 goldens per lighting mode (SwiftShader, macOS, `e2e/k3-9-wdas.spec.ts`) and the A/B image record
 (`docs/dev/research/k3-9-ab.json`); the ≥ 60 fps 1080p gate waits for a quiet machine (D25). K3.9-a (misc-1129): the
 'frame' gap to the reference is the 64³ shadow grid (30.84 dB alone) far more than froxels and steps (38.24 dB). K3.7c: surface-nets mesh
-(`vdbLevelSetMesh`).
+(`vdbLevelSetMesh`); K3.7c-a: `project` / `relax` / `tiles` options and the chunked mesher (`vdbLevelSetMeshChunks`),
+decimation left as K3.7c-b.
 
 Compete on rendering (D18). Bring mjurczyk's renderer (three-openvdb, MIT) in as the basis of our three.js
 renderer, re-based on the sparse core, and lift its engine-independent parts into shared foundations that every
