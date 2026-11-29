@@ -35,11 +35,24 @@ interface Case {
   counters: Counters;
 }
 
+interface KernelCase {
+  mode: string;
+  kernels: string;
+  stats: boolean;
+  want: { gather: number; grid: number; union: number; policy: number };
+  counters: Counters & { marked: number; kernelMarks: Record<string, unknown> | null };
+  gridHits: number;
+  gridTreeSamples: number;
+  pass: boolean;
+  why: string[];
+}
+
 interface Result {
   done: boolean;
   error?: string;
   adapter?: string;
   cases: Case[];
+  kernels?: KernelCase[];
   eviction?: { mode: string; rounds: { half: number; mismatches: number; over: number; hits: number; counters: Counters }[] }[];
   imageChange?: { mode: string; mismatches: number; over: number; hits: number; dropped: number }[];
   warnings: string[];
@@ -121,3 +134,32 @@ for (const [mutate, mode] of MUTATIONS) {
     expect(r.cases.some((c) => !passes(c) || c.hits === 0), detail).toBe(true);
   });
 }
+
+// K3.2f-e: which kernels read and mark the cache (brickKernels 'all' | 'gather-marks' | 'gather-only', with and without
+// the per-kernel mark sections of brickMarkStats). A gather probe and a grid probe (the source's WGSL for each kernel)
+// read two sample sets in one window: per-kernel marks = the twin's pages, residency = the policy's pages, values f32
+// bit-identical to the tree, f16 within the bound, and the grid's samples off its brick path bit-identical to the tree.
+test("K3.2f-e brick kernels: per-kernel marks = twin, residency follows brickKernels, values exact", async ({ page }) => {
+  const r = await run(page, "?phase=kernels");
+  const detail = JSON.stringify({ error: r.error, kernels: r.kernels }, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  console.log(
+    `k3-brick kernels (${r.adapter}):\n  ` +
+      r.kernels!.map((k) => `${k.mode} ${k.kernels}${k.stats ? " stats" : ""}: want ${JSON.stringify(k.want)}, marked ${k.counters.marked}, resident ${k.counters.resident}, grid hits ${k.gridHits}, grid tree ${k.gridTreeSamples}, ${k.pass ? "ok" : k.why.join("; ")}`).join("\n  "),
+  );
+  expect(r.kernels!.length, detail).toBe(12);
+  for (const k of r.kernels!) expect(k.pass, `${k.mode} ${k.kernels} stats=${k.stats}: ${k.why.join("; ")}\n${detail}`).toBe(true);
+  // The sets overlap but differ: the variants are told apart.
+  const w = r.kernels![0]!.want;
+  expect(w.union, detail).toBeGreaterThan(w.gather);
+  expect(w.gather + w.grid, detail).toBeGreaterThan(w.union);
+});
+
+test("K3.2f-e fail-before: mutation 'wgsl-brick-section' (the grid marks the gather's section) fails the kernels probe", async ({ page }) => {
+  const r = await run(page, "?phase=kernels&mode=f32&mutate=wgsl-brick-section");
+  const detail = JSON.stringify({ error: r.error, kernels: r.kernels?.map((k) => ({ kernels: k.kernels, stats: k.stats, pass: k.pass, why: k.why })) }, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.kernels!.length, detail).toBe(6);
+  expect(r.kernels!.filter((k) => k.stats).every((k) => !k.pass), detail).toBe(true);
+});

@@ -6,6 +6,9 @@
  * - `?brickWarm=N` draws N frames before the harness's own ones, each followed by the core sources' settle (the marks
  *   readback lands, so the cache fills: a page read in frame k is resident from about frame k + 3). Default 6 with
  *   `?brick=`, else 0. A comparison with the cache off must use the same `brickWarm` (temporal history, AO jitter).
+ * - K3.2f-e: `?brickKernels=all|gather-marks|gather-only` (which frame kernels read and mark the cache),
+ *   `?brickStats=1` (`brickMarkStats`: marks counted per kernel, `kernelMarks` in the counters; the images do not
+ *   change), `?brickCapacity=N` and `?brickBudget=N` (bricks; defaults: the core's).
  *
  * `brickCounters()` reports each core source's counters (`result.brick` in the harnesses).
  */
@@ -20,9 +23,26 @@ export const BRICK: "f32" | "f16" | null = raw === "f32" || raw === "f16" ? raw 
 /** Frames drawn before the harness's own (`?brickWarm=`). */
 export const BRICK_WARM = Math.max(0, Number(params.get("brickWarm") ?? (BRICK ? 6 : 0)));
 
-/** Spread into the `./three` `vdbSparseSource` options (internal `brickCache`). */
-export function brickOptions(): { brickCache?: "f32" | "f16" } {
-  return BRICK ? { brickCache: BRICK } : {};
+type BrickKernels = "all" | "gather-marks" | "gather-only";
+const kernels = params.get("brickKernels");
+if (kernels !== null && kernels !== "all" && kernels !== "gather-marks" && kernels !== "gather-only") throw new Error(`?brickKernels= must be all, gather-marks or gather-only, got ${kernels}`);
+const count = (name: string): number | undefined => {
+  const v = params.get(name);
+  if (v === null) return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`?${name}= must be a positive integer, got ${v}`);
+  return n;
+};
+const BRICK_EXTRA = {
+  ...(kernels !== null ? { brickKernels: kernels as BrickKernels } : {}),
+  ...(params.get("brickStats") === "1" ? { brickMarkStats: true } : {}),
+  ...(count("brickCapacity") !== undefined ? { brickCapacity: count("brickCapacity")! } : {}),
+  ...(count("brickBudget") !== undefined ? { brickBudget: count("brickBudget")! } : {}),
+};
+
+/** Spread into the `./three` `vdbSparseSource` options (internal `brickCache`, K3.2f-e `brickKernels` …). */
+export function brickOptions(): { brickCache?: "f32" | "f16"; brickKernels?: BrickKernels; brickMarkStats?: boolean; brickCapacity?: number; brickBudget?: number } {
+  return BRICK ? { brickCache: BRICK, ...BRICK_EXTRA } : {};
 }
 
 /** The part of `./three`'s `VDBFrameRenderer` the warm-up reads (the core volume of a frame volume). */

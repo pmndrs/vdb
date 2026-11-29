@@ -13,6 +13,7 @@
  */
 
 import type { VDBSlot } from "../types.js";
+import type { VDBBrickKernelUse } from "../../tools/frame/brick-cache.js";
 
 /** One field of the per-volume record: a name and a 16-byte WGSL type. */
 interface RecordField {
@@ -107,6 +108,11 @@ export interface SparseWgslConfig {
   readonly stochastic?: boolean;
   /** K3.2f: level-0 density through the brick cache (absent: off, the WGSL is the K6.7 text byte for byte). */
   readonly brick?: "f32" | "f16";
+  /**
+   * K3.2f-e: how this kernel uses the cache (`tools` `vdbBrickKernelUse`). Absent: read and mark one section (the
+   * K3.2f text byte for byte).
+   */
+  readonly brickUse?: VDBBrickKernelUse;
 }
 
 /** The brick cache's bindings (K3.2f): pages, marks, atlas and, for f16, its sampler. */
@@ -137,7 +143,7 @@ const R = "vdbSrcVolumes[v]";
  * f32: the 8 taps by `textureLoad` and the vendored lerp order (bit-identical to the tree sampler); f16: one filtered
  * fetch at the brick-local position (f16 values, the hardware's filter weights).
  */
-function brickWgsl(mode: "f32" | "f16", maxVolumes: number): string {
+function brickWgsl(mode: "f32" | "f16", maxVolumes: number, use: VDBBrickKernelUse = { read: true, mark: true, section: 0, sections: 1 }): string {
   const sample =
     mode === "f32"
       ? `fn vdbSrcBrickSample(s: u32, p: vec3f) -> f32 {
@@ -161,19 +167,43 @@ fn vdbSrcBrickTexel(s: u32, b: vec3i) -> vec3i {
     return vec3i(vec3u(s % n.x, (s / n.x) % n.y, s / (n.x * n.y)) * 9u) + (b & vec3i(7));
 }
 ${sample}
+${brickLevel0Wgsl(maxVolumes, use)}`;
+}
+
+/** K3.2f / K3.2f-e: the level-0 read of one kernel: mark (into its section), read a resident brick, else the tree. */
+function brickLevel0Wgsl(maxVolumes: number, use: VDBBrickKernelUse): string {
+  if (!use.mark && !use.read) {
+    return `// K3.2f-e: this kernel neither reads nor marks the cache (brickKernels 'gather-only'): the tree.
 fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
-    let h = vec4u(vdbSrcBrickPages[4u * v], vdbSrcBrickPages[4u * v + 1u], vdbSrcBrickPages[4u * v + 2u], vdbSrcBrickPages[4u * v + 3u]);
-    let c = vec3u((vec3i(floor(p)) >> vec3u(3u)) - (vec3i(${R}.densityMin.xyz) >> vec3u(3u)));
-    if h.x != 0xffffffffu && all(c < h.yzw) {
-        let page = h.x + c.x + (c.y + c.z * h.z) * h.y;
-        let bit = 1u << (page & 31u);
-        if (atomicLoad(&vdbSrcBrickMarks[page >> 5u]) & bit) == 0u {
-            atomicOr(&vdbSrcBrickMarks[page >> 5u], bit);
+    return vdbSrcLevel0(g, p);
+}`;
+  }
+  const word = use.sections === 1 ? "page >> 5u" : "word";
+  const mark = use.mark
+    ? `
+        let bit = 1u << (page & 31u);${
+          use.sections === 1
+            ? ""
+            : `
+        // K3.2f-e (brickMarkStats): section ${use.section} of ${use.sections}, one per kernel
+        let word = ${use.section}u * (arrayLength(&vdbSrcBrickMarks) / ${use.sections}u) + (page >> 5u);`
         }
+        if (atomicLoad(&vdbSrcBrickMarks[${word}]) & bit) == 0u {
+            atomicOr(&vdbSrcBrickMarks[${word}], bit);
+        }`
+    : "";
+  const read = use.read
+    ? `
         let e = vdbSrcBrickPages[${4 * maxVolumes}u + page];
         if e != 0u {
             return vdbSrcBrickSample(e - 1u, p);
-        }
+        }`
+    : "";
+  return `fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
+    let h = vec4u(vdbSrcBrickPages[4u * v], vdbSrcBrickPages[4u * v + 1u], vdbSrcBrickPages[4u * v + 2u], vdbSrcBrickPages[4u * v + 3u]);
+    let c = vec3u((vec3i(floor(p)) >> vec3u(3u)) - (vec3i(${R}.densityMin.xyz) >> vec3u(3u)));
+    if h.x != 0xffffffffu && all(c < h.yzw) {
+        let page = h.x + c.x + (c.y + c.z * h.z) * h.y;${mark}${read}
     }
     return vdbSrcLevel0(g, p);
 }`;
@@ -233,7 +263,7 @@ fn vdbSrcLevel0(g: u32, xyz: vec3f) -> f32 {
 
   // K3.2f: the level-0 density read (the brick cache's, which falls back to vdbSrcLevel0 on a miss).
   const level0 = (p: string) => (bb ? `vdbSrcBrickLevel0(v, g, ${p})` : `vdbSrcLevel0(g, ${p})`);
-  if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes));
+  if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes, c.brickUse));
 
   if (c.lod === "node-average") {
     out.push(`

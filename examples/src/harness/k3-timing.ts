@@ -12,7 +12,8 @@
  * `?lod=none|node|pyramid` (sparse), `?hdda=1|0`, `?lighting=volume|frame`, `?w=&h=` (1920x1080),
  * `?froxels=WxHxD` (his 512x512x24), `?substeps=` (32), `?shadowSteps=` (32), `?ms=0|1`, `?dist=` (camera
  * distance / box diagonal, 0.75), `?frames=` (30, measured) `?warmup=` (10), `?shadowRes=` (64), `?fast=0|1` and
- * `?cache=0|1` (K3.2d sparse level-0 sampling: `fastTrilinear`, `cacheAccessor`; default the source's defaults).
+ * `?cache=0|1` (K3.2d sparse level-0 sampling: `fastTrilinear`, `cacheAccessor`; default the source's defaults),
+ * `?jitter=1` (K3.2f-e: the jittered frame, whose 'frame' shadow grid is redrawn every frame; default off).
  *
  * Per measured frame: a whole frame (the core's kernels: `froxelsMs`; in 'frame' lighting the signature-cached grid
  * passes are skipped in a still scene), the scene with the held froxels (`froxels = false`: composite + scene) and
@@ -237,7 +238,8 @@ async function main(): Promise<void> {
     height: FROXELS[1],
     depth: FROXELS[2],
     subSteps: SUBSTEPS,
-    jitter: false,
+    // K3.2f-e: `?jitter=1` redraws the 'frame' shadow grid every frame (its density pass then reads the source each frame)
+    jitter: params.get("jitter") === "1",
     temporal: false,
     lighting: LIGHTING,
     multipleScattering: params.get("ms") !== "0",

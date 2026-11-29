@@ -43,6 +43,7 @@ import { vdbSparseDensityStats } from "../../tools/frame/sparse.js";
 import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslOptions } from "./types.js";
 import { packSparseRecord, sparseBindings, sparseSourceWgsl, SPARSE_FLAG, VDB_SPARSE_RECORD_BYTES, type SparseRecord, type SparseWgslConfig } from "./sparse-wgsl.js";
 import { VDBSparseBrickCache, type VDBSparseBrickCounters, type VDBSparseBrickMode } from "./brick-cache.js";
+import { VDB_BRICK_KERNELS, vdbBrickKernelUse, type VDBBrickKernel, type VDBBrickKernels } from "../../tools/frame/brick-cache.js";
 
 type Vec3 = [number, number, number];
 
@@ -107,6 +108,24 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
   brickBudget?: number;
   /** Most pages over the volumes (default 2²²); volumes past it read the tree. */
   brickPagesMax?: number;
+  /**
+   * K3.2f-e: which frame kernels read and mark the cache: `'all'` (default), `'gather-marks'` (all read, the gather
+   * marks) or `'gather-only'` (the gather reads and marks, the others read the tree). `tools` `VDBBrickKernels`.
+   */
+  brickKernels?: VDBBrickKernels;
+  /**
+   * K3.2f-e: count the marks per kernel (`vdbSparseBrickCacheInfo(source).kernelMarks`): every kernel marks its own
+   * section of the marks buffer; the residency still follows `brickKernels`, so the images do not change. Default false.
+   */
+  brickMarkStats?: boolean;
+}
+
+/**
+ * K3.2f-e (internal): `source.wgsl()` options of the frame kernels: which kernel the WGSL is for (`'gather'` when
+ * absent), so the brick cache can mark per kernel. A dense source ignores it.
+ */
+export interface VDBSparseSourceWgslInternalOptions extends VDBVolumeSourceWgslOptions {
+  readonly brickKernel?: VDBBrickKernel;
 }
 
 /** The pool ids of one volume's channels. `albedo`: one grey grid or three (RGB). */
@@ -414,6 +433,9 @@ class SparseSource implements VDBSparseSource {
   #disposed = false;
   /** K3.2f: the brick cache (null when off) and whether its page layout must be redone. */
   readonly #bricks: VDBSparseBrickCache | null;
+  /** K3.2f-e: which kernels read and mark the cache, and whether each marks its own section (counts per kernel). */
+  readonly #brickKernels: VDBBrickKernels;
+  readonly #brickMarkStats: boolean;
   #bricksLayout = true;
 
   constructor(pool: VDBGridPool, o: VDBSparseSourceInternalOptions) {
@@ -447,6 +469,11 @@ class SparseSource implements VDBSparseSource {
     const brick = o.brickCache ?? "off";
     if (brick !== "off" && brick !== "f32" && brick !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.brickCache)}.`);
     this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes, ...(brick !== "off" ? { brick } : {}) };
+    const brickKernels = o.brickKernels ?? "all";
+    if (brickKernels !== "all" && brickKernels !== "gather-marks" && brickKernels !== "gather-only") throw bad(`brickKernels must be 'all', 'gather-marks' or 'gather-only', got ${JSON.stringify(o.brickKernels)}.`);
+    if (o.brickMarkStats !== undefined && typeof o.brickMarkStats !== "boolean") throw bad("brickMarkStats must be a boolean.");
+    this.#brickKernels = brickKernels;
+    this.#brickMarkStats = o.brickMarkStats ?? false;
     const helpers: VDBModuleHelper[] = [];
     if (skipEmpty) helpers.push("cellBoundTrilinear", "hddaCellEnd");
     if (lod === "node-average") helpers.push("nodeAverage");
@@ -484,6 +511,8 @@ class SparseSource implements VDBSparseSource {
               ...(o.brickCapacity !== undefined ? { capacity: o.brickCapacity } : {}),
               ...(o.brickBudget !== undefined ? { budget: o.brickBudget } : {}),
               ...(o.brickPagesMax !== undefined ? { pagesMax: o.brickPagesMax } : {}),
+              kernels: brickKernels,
+              markStats: this.#brickMarkStats,
             },
             { retire: (destroy) => this.#retire(destroy), rebind: () => this.#ownVersion++ },
           );
@@ -832,7 +861,11 @@ class SparseSource implements VDBSparseSource {
     const slot = checkSlot(o.slot, "wgsl");
     if (o.profile !== "sample" && o.profile !== "march") throw bad(`wgsl: profile must be 'sample' or 'march', got ${JSON.stringify(o.profile)}.`);
     const on = (k: keyof VDBVolumeChannels) => this.#channels[k] && o.channels?.[k] !== false;
-    return { ...this.#wgslBase, slot, profile: o.profile, channels: { mask: on("mask"), albedo: on("albedo"), emission: on("emission") }, stochastic: o.stochastic === true };
+    // K3.2f-e: the kernel's use of the brick cache (absent for the K3.2f defaults: the WGSL is the K3.2f text)
+    const kernel = (o as VDBSparseSourceWgslInternalOptions).brickKernel ?? "gather";
+    if (!VDB_BRICK_KERNELS.includes(kernel)) throw bad(`wgsl: brickKernel must be one of ${VDB_BRICK_KERNELS.join(", ")}, got ${JSON.stringify(kernel)}.`);
+    const brickUse = this.#wgslBase.brick && (this.#brickKernels !== "all" || this.#brickMarkStats) ? { brickUse: vdbBrickKernelUse(this.#brickKernels, kernel, this.#brickMarkStats) } : {};
+    return { ...this.#wgslBase, ...brickUse, slot, profile: o.profile, channels: { mask: on("mask"), albedo: on("albedo"), emission: on("emission") }, stochastic: o.stochastic === true };
   }
 
   wgsl(o: VDBVolumeSourceWgslOptions): string {

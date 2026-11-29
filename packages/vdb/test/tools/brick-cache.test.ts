@@ -1,13 +1,19 @@
 /**
  * K3.2f: the brick cache's CPU side (`tools/frame/brick-cache.ts`): the page layout and lookup, the fill and sample
  * twins against the tree sampler, the r16f bound, and the allocator (`VDBBrickResidency`: free slots, least recently
- * marked out, never a page marked in the same observation, the fill budget, drops and remaps). The core source's
- * use of it is test/core/brick-cache.test.ts; the GPU probe e2e/k3-brick.spec.ts.
+ * marked out, never a page marked in the same observation, the fill budget, drops and remaps), and K3.2f-e's kernel
+ * policy (which kernels read and mark, the per-kernel mark sections and the pages that take bricks). The core
+ * source's use of it is test/core/brick-cache.test.ts; the GPU probe e2e/k3-brick.spec.ts.
  */
 import { describe, expect, it } from "vitest";
 import {
   VDBBrickResidency,
+  VDB_BRICK_KERNELS,
   VDB_BRICK_SIDE,
+  vdbBrickKernelUse,
+  vdbBrickMarkSections,
+  vdbBrickMarkWordCpu,
+  vdbBrickPolicyPages,
   vdbBrickFillCpu,
   vdbBrickFromHalf,
   vdbBrickHalfBound,
@@ -236,5 +242,58 @@ describe("VDBBrickResidency (K3.2f)", () => {
       [201, 4],
     ]);
     expect(r.slotOf(101)).toBe(0);
+  });
+});
+
+describe("kernel policy and mark sections (K3.2f-e)", () => {
+  it("'all' reads and marks in every kernel; 'gather-marks' marks in the gather only; 'gather-only' leaves the others on the tree", () => {
+    const table = (kernels: "all" | "gather-marks" | "gather-only", stats: boolean) =>
+      VDB_BRICK_KERNELS.map((k) => {
+        const u = vdbBrickKernelUse(kernels, k, stats);
+        return `${k}:${u.read ? "r" : "-"}${u.mark ? "m" : "-"}${u.section}/${u.sections}`;
+      });
+    expect(table("all", false)).toEqual(["gather:rm0/1", "grid:rm0/1", "emission:rm0/1"]);
+    expect(table("gather-marks", false)).toEqual(["gather:rm0/1", "grid:r-0/1", "emission:r-0/1"]);
+    expect(table("gather-only", false)).toEqual(["gather:rm0/1", "grid:--0/1", "emission:--0/1"]);
+    // With stats every kernel marks its own section; reads follow the policy.
+    expect(table("all", true)).toEqual(["gather:rm0/3", "grid:rm1/3", "emission:rm2/3"]);
+    expect(table("gather-marks", true)).toEqual(["gather:rm0/3", "grid:rm1/3", "emission:rm2/3"]);
+    expect(table("gather-only", true)).toEqual(["gather:rm0/3", "grid:-m1/3", "emission:-m2/3"]);
+    expect(() => vdbBrickKernelUse("all", "slice" as never)).toThrow(RangeError);
+    expect(() => vdbBrickKernelUse("some" as never, "gather")).toThrow(RangeError);
+  });
+
+  it("splits a marks readback into its sections at the sampler's word address, dropping pages past the layout", () => {
+    const pages = 70; // 3 words a section
+    const words = 4; // the buffer pads a section to 16 bytes
+    const bits = new Uint32Array(3 * words);
+    const set = (page: number, section: number) => {
+      const w = vdbBrickMarkWordCpu(page, section, words);
+      bits[w] = bits[w]! | (1 << (page & 31));
+    };
+    const want = [
+      [0, 31, 32, 69],
+      [5, 32, 64],
+      [69],
+    ];
+    want.forEach((list, s) => list.forEach((p) => set(p, s)));
+    bits[1 * words + 3] = 1; // page 96 of section 1: past the layout (padding)
+    expect(vdbBrickMarkSections(bits, 3, pages)).toEqual(want);
+    expect(vdbBrickMarkSections(bits.subarray(0, words), 1, pages)).toEqual([want[0]]);
+    expect(() => vdbBrickMarkSections(new Uint32Array(5), 3, pages)).toThrow(RangeError);
+  });
+
+  it("gives bricks to the union under 'all' (ascending) and to the gather's section otherwise", () => {
+    const sections = [
+      [1, 4, 9],
+      [0, 4, 7],
+      [2, 9],
+    ];
+    expect(vdbBrickPolicyPages("all", sections)).toEqual([0, 1, 2, 4, 7, 9]);
+    expect(vdbBrickPolicyPages("gather-marks", sections)).toEqual([1, 4, 9]);
+    expect(vdbBrickPolicyPages("gather-only", sections)).toEqual([1, 4, 9]);
+    // One section (no stats): it holds whatever marked.
+    expect(vdbBrickPolicyPages("all", [[3, 8]])).toEqual([3, 8]);
+    expect(vdbBrickPolicyPages("gather-marks", [[3, 8]])).toEqual([3, 8]);
   });
 });

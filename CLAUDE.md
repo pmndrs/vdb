@@ -942,3 +942,12 @@ From v1; details in docs/archive/handoffs/.
 - K7.4c `msExit` (internal) is applied in the GATHERS (the slot totals' scattered part), not in the transmittance kernels:
   a new multiple-scattering mode that writes slot totals is covered without changes; one that phases its own light
   (octaves) must stay excluded. The uniform is `vdbFrame.spectral.z` (0 isotropic, 1 dipole, 2 hg).
+- K3.2f-e: a sparse 'coarse-pyramid' source's brick working set is the GATHER's: a froxel below the pyramid base L₀ reads
+  level 0 (blended toward the base), so at his froxel density WDAS (L₀ 3) marks 210k of its 213k pages. The 'frame' grid
+  density pass reads its cells at their lod, which at `shadowResolution` 64 is ≥ L₀ (the pyramid): it marks no page, and it
+  runs only when the grid is redrawn (`jitter` redraws it every frame); the emission direction pass marks only on probe
+  redraws. Count per kernel with `?brickStats=1` (`kernelMarks`); a redraw-only pass shows in `markedPeak`, not `marked`
+  (the last applied window). `scripts/k3/brick-working-set.mjs` prints the rows.
+- `brickKernels` (internal) changes which kernels mark, not the values: a page is resident only with the current image's
+  brick, so a kernel reading it without marking reads the same values, and a miss reads the tree. A test of a non-marking
+  kernel must look at the residency and the marks (k3-brick `?phase=kernels`), never only at the image.

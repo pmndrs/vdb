@@ -62,6 +62,91 @@ export function vdbBrickPageCpu(layout: VDBBrickPageLayout, p: readonly number[]
   return c[0]! + (c[1]! + c[2]! * layout.dims[1]) * layout.dims[0];
 }
 
+/**
+ * K3.2f-e: the frame kernels that read a sparse source's level-0 density, in mark-section order: the gather (the view
+ * slices; in 'volume' lighting also the shadow marches), the 'frame' lighting grid density pass, the emission
+ * direction pass. A source's WGSL made for no kernel (probes, the reference renderer) counts as the gather.
+ */
+export const VDB_BRICK_KERNELS = ["gather", "grid", "emission"] as const;
+/** One of {@link VDB_BRICK_KERNELS}. */
+export type VDBBrickKernel = (typeof VDB_BRICK_KERNELS)[number];
+
+/**
+ * K3.2f-e: which kernels use the cache. `'all'` (default, K3.2f): every kernel reads through it and marks its pages.
+ * `'gather-marks'`: every kernel reads through it (hits read the brick, misses the tree), only the gather marks, so
+ * only the gather's pages take bricks. `'gather-only'`: only the gather reads and marks; the others read the tree.
+ */
+export type VDBBrickKernels = "all" | "gather-marks" | "gather-only";
+
+/** How one kernel's WGSL uses the cache (see {@link vdbBrickKernelUse}). */
+export interface VDBBrickKernelUse {
+  /** Read resident bricks (else every sample reads the tree). */
+  readonly read: boolean;
+  /** Set the page's mark bit. */
+  readonly mark: boolean;
+  /** The marks section it sets (with `sections` > 1, one per kernel). */
+  readonly section: number;
+  /** Sections of the marks buffer: 1, or one per kernel with the internal `brickMarkStats`. */
+  readonly sections: number;
+}
+
+/**
+ * K3.2f-e: a kernel's use of the cache under `kernels`. With `stats` (the internal `brickMarkStats`) every kernel marks
+ * its own section of the marks buffer, so the source can count which kernel read which page; the residency still
+ * follows `kernels` (the gather's section only, unless `'all'`), so the images are the ones without `stats`.
+ */
+export function vdbBrickKernelUse(kernels: VDBBrickKernels, kernel: VDBBrickKernel, stats = false): VDBBrickKernelUse {
+  const k = VDB_BRICK_KERNELS.indexOf(kernel);
+  if (k < 0) throw new RangeError(`vdbBrickKernelUse: unknown kernel ${JSON.stringify(kernel)}`);
+  if (kernels !== "all" && kernels !== "gather-marks" && kernels !== "gather-only") throw new RangeError(`vdbBrickKernelUse: unknown kernels ${JSON.stringify(kernels)}`);
+  return {
+    read: kernels !== "gather-only" || kernel === "gather",
+    mark: stats || kernels === "all" || kernel === "gather",
+    section: stats ? k : 0,
+    sections: stats ? VDB_BRICK_KERNELS.length : 1,
+  };
+}
+
+/** Twin of the sampler's mark address: the word of `page` in `section` of a marks buffer of `sectionWords` per section. */
+export function vdbBrickMarkWordCpu(page: number, section: number, sectionWords: number): number {
+  return section * sectionWords + (page >> 5);
+}
+
+/**
+ * K3.2f-e: the pages each section of a marks readback holds (ascending), pages ≥ `pages` dropped. `bits` holds
+ * `sections` equal sections (the buffer the WGSL splits by `arrayLength / sections`).
+ */
+export function vdbBrickMarkSections(bits: Uint32Array, sections: number, pages: number): number[][] {
+  if (!Number.isInteger(sections) || sections < 1 || bits.length % sections !== 0) throw new RangeError(`vdbBrickMarkSections: ${bits.length} words do not split into ${sections} sections`);
+  const words = bits.length / sections;
+  const out: number[][] = [];
+  for (let s = 0; s < sections; s++) {
+    const list: number[] = [];
+    for (let w = 0; w < words; w++) {
+      let word = bits[s * words + w]!;
+      while (word !== 0) {
+        const bit = 31 - Math.clz32(word & -word);
+        word &= word - 1;
+        const page = w * 32 + bit;
+        if (page < pages) list.push(page);
+      }
+    }
+    out.push(list);
+  }
+  return out;
+}
+
+/**
+ * K3.2f-e: the pages that take bricks from one observation: the union of the sections (ascending) under `'all'`, else
+ * the gather's section (section 0; with one section it holds whatever marked).
+ */
+export function vdbBrickPolicyPages(kernels: VDBBrickKernels, sections: readonly (readonly number[])[]): number[] {
+  if (kernels !== "all" || sections.length === 1) return [...(sections[0] ?? [])];
+  const all = new Set<number>();
+  for (const s of sections) for (const p of s) all.add(p);
+  return [...all].sort((a, b) => a - b);
+}
+
 /** The first voxel of a page's brick (`8 · block`). */
 export function vdbBrickOrigin(layout: VDBBrickPageLayout, page: number): Vec3 {
   const [dx, dy] = layout.dims;
