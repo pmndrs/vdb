@@ -85,7 +85,7 @@ export interface VDBLevelSetPassDraw {
   readonly sdfToIndex?: number;
   /** Trilinear samples per trace, clamped to `[1, maxSamplesCap]`. Default 512. */
   readonly maxSamples?: number;
-  /** Central-difference step of the normal in index voxels. Default 1. */
+  /** Central-difference step of the normal in index voxels. Default 1; 0: the trilinear cell's exact gradient (G13c-a). */
   readonly normalStep?: number;
 }
 

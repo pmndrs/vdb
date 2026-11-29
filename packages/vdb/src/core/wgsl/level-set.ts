@@ -31,7 +31,11 @@
  *   the step is `max(0.95 * v * sdfToIndex, 0.25)` voxels. `maxSamples` caps
  *   the samples (a ray that runs out misses).
  * - `vdbLevelSetGradient(acc, xyz, h) -> vec3f`: central differences of
- *   `vdbSample` at +/- `h` voxels, in SDF units per index voxel.
+ *   `vdbSample` at +/- `h` voxels, in SDF units per index voxel. `h <= 0`
+ *   (G13c-a): the exact gradient of the trilinear cell holding `xyz` (the
+ *   surface the trace hits): per axis the difference of `vdbSample` on the
+ *   cell's two faces through `xyz` (trilinear is linear along each axis), the
+ *   `h -> 0` limit inside the cell; discontinuous across cell faces.
  * - `vdbLevelSetNormal(g, xyz, h) -> vec3f`: the outward unit normal in world
  *   space, `normalize(W^T * gradient)` with `W` the record's world-to-index
  *   linear part (correct under rotation and non-uniform scale).
@@ -170,15 +174,17 @@ export function levelSetWgsl(): string[] {
     return true;
 }`,
     `fn vdbLevelSetGradient(acc: ptr<function, VdbAccessor>, xyz: vec3f, h: f32) -> vec3f {
+    let cell = !(h > 0.0);
+    let lo = floor(xyz);
     var gr = vec3f(0.0);
     for (var i = 0u; i < 6u; i++) {
         let axis = i >> 1u;
         let sgn = select(-1.0, 1.0, (i & 1u) == 0u);
-        var e = vec3f(0.0);
-        e[axis] = sgn * h;
-        gr[axis] += sgn * vdbSample(acc, xyz + e);
+        var p = xyz;
+        p[axis] = select(xyz[axis] + sgn * h, lo[axis] + select(0.0, 1.0, sgn > 0.0), cell);
+        gr[axis] += sgn * vdbSample(acc, p);
     }
-    return gr / (2.0 * h);
+    return gr / select(2.0 * h, 1.0, cell);
 }`,
     `fn vdbLevelSetNormal(g: u32, xyz: vec3f, h: f32) -> vec3f {
     var acc = vdbAccessorInit(g);

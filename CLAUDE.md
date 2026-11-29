@@ -942,3 +942,13 @@ From v1; details in docs/archive/handoffs/.
 - K7.4c `msExit` (internal) is applied in the GATHERS (the slot totals' scattered part), not in the transmittance kernels:
   a new multiple-scattering mode that writes slot totals is covered without changes; one that phases its own light
   (octaves) must stay excluded. The uniform is `vdbFrame.spectral.z` (0 isotropic, 1 dipole, 2 hg).
+- G13c-a: the G13c sparkle scene (`k3-levelset ?sparkle=4`) has no environment, so grazing clearcoat pixels reflect black
+  and its Reinhard "bright dots" are not what demo 13 shows. Judge level-set shading with `&sparkleArms=…&sparkleEnv=studio|shore`
+  (demo 13's sun, environment, exposure; ACES numbers) and look at the PNGs: the lid's residue is dark specks.
+- G13c-a: the teapot lid specks are geometric aliasing of its 2–3-voxel groove at 2.3–3.4 voxels per pixel (the twin's hit =
+  the brute-force reference at every speck): no normal step, trace normal or roughness term removes them; a 2x2 resolve does
+  (`x2` arm). `specularAntialiasing` made the ACES image worse under an environment.
+- An edit script's `str.replace(old, new, 1)` hits the FIRST match: G13c-a's scene edit landed in `sparkleCheck` instead
+  of the new function (same block in both) and only typecheck caught it. Assert `s.count(old) == 1`.
+- Port 5413 was held by another agent's frozen copy (K7.16a `mut/examples`) mid-task: a run then 404s every fixture
+  (`fetch /fixtures/...: 404`), which looks like a missing fixture. Check `lsof` before each run, not once.

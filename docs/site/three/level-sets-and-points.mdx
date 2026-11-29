@@ -14,7 +14,8 @@ identity transform and `vdbProxyGeometry(pool.info(id), { pad: 1 })`. The grid i
 not with the mesh.
 
 The trace is the core's `vdbLevelSetHit` (an HDDA skip over empty space, then a trilinear sample of the distance
-field), and the normal is a central difference of that field. It works with perspective and orthographic cameras, so
+field), and the normal is a central difference of that field (`normalStep: 0`: the exact gradient of the trilinear
+cell the trace hits). It works with perspective and orthographic cameras, so
 directional-light shadow maps trace too. `maxSamples` (samples per fragment) and `normalStep` are live uniforms, and the trace is exposed as TSL nodes
 (`hitWorldNode`, `normalViewNode`, ...) for custom shading.
 
@@ -70,8 +71,13 @@ apply.
   antialiasing). three's own term reads the proxy box's flat normal and adds nothing on a traced surface, so a
   low-roughness highlight on a crease lands on a few pixel centres with extreme values. With it, a clearcoat at
   roughness 0.04 on the teapot's lid comes 3.4 times closer to a supersampled frame in linear colour and its brightest
-  pixels drop from ~140 to ~2; the tone-mapped image barely moves. The materials set `roughnessNode` for it: a
+  pixels drop from ~140 to ~2. In a tone-mapped image lit by an environment it can look worse (the widened clearcoat
+  roughness blurs the reflection across a crease: ACES error on the teapot lid 1.7 times higher in demo 13's studio
+  lighting), so use it where linear peaks matter (bloom, HDR output). The materials set `roughnessNode` for it: a
   `roughnessNode` of your own replaces it.
+- **Thin grooves alias.** One ray per pixel samples a groove narrower than a pixel at a few pixel centres, so it
+  shows as specks; no normal or roughness setting fixes that. Render more rays per pixel (a higher pixel ratio, or
+  temporal antialiasing).
 
 ### Quantized level sets
 

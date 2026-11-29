@@ -117,7 +117,11 @@ export interface VDBLevelSetTraceParameters {
   maxSamples?: number;
   /** Compiled cap on {@link maxSamples}. Default {@link VDB_LEVEL_SET_SAMPLES_CAP}. */
   maxSamplesCap?: number;
-  /** Central-difference step of the normal, in index voxels (live). Default 1. */
+  /**
+   * Central-difference step of the normal, in index voxels (live). Default 1. `0` (G13c-a): the exact gradient of the
+   * trilinear cell the trace hits (the trace's own surface: it never faces away from the ray; discontinuous across cell
+   * faces).
+   */
   normalStep?: number;
   /**
    * G13c: geometric specular antialiasing on the traced normal (Tokuyoshi and Kaplanyan 2019): the roughness grows
@@ -125,8 +129,8 @@ export interface VDBLevelSetTraceParameters {
    * instead of hitting a few pixel centres with extreme values (on the teapot lid at clearcoat roughness 0.04: linear
    * RMS error against a 4x4 supersampled frame 0.157 vs 0.541, largest per-pixel flicker 1.7 vs 143). three's own term
    * (`getGeometryRoughness`) reads the proxy box's flat normal and adds nothing here. Sets `roughnessNode` (and
-   * `clearcoatRoughnessNode` on the physical material); compile time. Default false (no change to the tone-mapped
-   * image measured yet; an owner question in G13c).
+   * `clearcoatRoughnessNode` on the physical material); compile time. Default false: in a tone-mapped image lit by
+   * an environment it measured worse (G13c-a: ACES RMS on the lid 0.0143 vs 0.0085 in demo 13's studio lighting).
    */
   specularAntialiasing?: boolean;
 }
@@ -294,7 +298,7 @@ export class VDBLevelSetMaterial<TGridId extends number | VDBTslNode = number> e
   declare readonly sdfToIndex: ScalarUniform;
   /** Trilinear samples per trace (live, clamped to the compiled cap). */
   declare readonly maxSamples: ScalarUniform;
-  /** Central-difference step of the normal in index voxels (live). */
+  /** Central-difference step of the normal in index voxels (live); 0: the trilinear cell's exact gradient. */
   declare readonly normalStep: ScalarUniform;
   /** The entry's WGSL (for inspection and tests): calls the core's `vdbLevelSetViewRay` and `vdbLevelSetSurface`. */
   declare readonly traceSource: string;
