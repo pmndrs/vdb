@@ -1027,3 +1027,22 @@ From v1; details in docs/archive/handoffs/.
   of the new function (same block in both) and only typecheck caught it. Assert `s.count(old) == 1`.
 - Port 5413 was held by another agent's frozen copy (K7.16a `mut/examples`) mid-task: a run then 404s every fixture
   (`fetch /fixtures/...: 404`), which looks like a missing fixture. Check `lsof` before each run, not once.
+- vitest 4 run from an agent shell hides `console.log` of passing tests (its agent reporter): add `--reporter=default`
+  to read the numbers a measurement test prints (K3.7c-b).
+- K3.7c-b: between its vertices a `vdbLevelSetMesh` mesh is farther from the trilinear zero set than at them (sphere
+  0.026 voxel on edges vs 0.006 at vertices, torus 0.066, a box's rounded edges 0.21, teapot clip 0.031): a "within ε"
+  test of a mesh-processing step compares with max(ε, the input's own lattice error), measured with `meshError`
+  (`packages/vdb/test/tools/mesh-measure.ts`), never with ε alone. The first-order distance `|f| / |∇f|` reads up to
+  ~5 % low next to creases of the trilinear field; `surfaceDistance` there takes Newton steps.
+- meshoptimizer is a devDependency of `packages/vdb` for one comparison run (`test/tools/mesh-decimate-compare.test.ts`,
+  `VDB_MESH_COMPARE=1`): never import it from `src` (tools stays dependency-free). Its `target_error` is not a
+  distance to the surface: at `ErrorAbsolute` 0.1 voxel the measured distance was 0.19–0.23 voxel. Without
+  `LockBorder` it moves chunk seams (190 open edges on the chunked sphere).
+- K3.7c-b mutations that pass for a reason: a boundary vertex also fails the decimator's closed-fan check, so freeing
+  boundaries needs both sites mutated; un-classifying non-manifold edges changes nothing (the fan check and the
+  two-triangle rule still hold their vertices). Thin shapes (`mesh-decimate.test.ts` "thin shapes": a wire torus with
+  24 saddle edges, a dumbbell neck) are what catch a dropped link condition without the teapot fixture.
+- A fail-before mutation script that patches an UNTRACKED source file has no `git checkout` to fall back on: keep a
+  copy in the scratchpad before the first run (a killed run leaves the file mutated).
+- DIVERGES ids: parallel agents each take "the next" id and collide at merge. Take one well past the last row (K3.7c-b
+  took V290 with V276 the last).

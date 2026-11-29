@@ -61,6 +61,9 @@ export {
   sampleTrilinearF32,
 } from "./cpu/level-set.js";
 export type { LevelSetHit, LevelSetHitOptions, LevelSetRay, LevelSetSurface, LevelSetSurfaceOptions } from "./cpu/level-set.js";
+// K3.7c-b: decimation of a level-set mesh, bounded by the grid (internal until the owner's call, issue #47).
+export { vdbLevelSetMeshDecimate } from "./cpu/mesh-decimate.js";
+export type { VDBLevelSetMeshDecimateOptions } from "./cpu/mesh-decimate.js";
 // K6.6: twins of the point-sprite WGSL.
 export { pointSpriteClip, pointSpriteSize, pointSpriteVertex } from "./cpu/points.js";
 export {

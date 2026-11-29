@@ -114,7 +114,8 @@ goldens per lighting mode (SwiftShader, macOS, `e2e/k3-9-wdas.spec.ts`) and the 
 (`docs/dev/research/k3-9-ab.json`); the ≥ 60 fps 1080p gate waits for a quiet machine (D25). K3.9-a (misc-1129): the
 'frame' gap to the reference is the 64³ shadow grid (30.84 dB alone) far more than froxels and steps (38.24 dB). K3.7c: surface-nets mesh
 (`vdbLevelSetMesh`); K3.7c-a: `project` / `relax` / `tiles` options and the chunked mesher (`vdbLevelSetMeshChunks`),
-decimation left as K3.7c-b.
+K3.7c-b: decimation bounded by the grid (`vdbLevelSetMeshDecimate`, tools internal until the owner's call K3.7c-b1;
+the teapot 3.37 M → 108 k triangles at 0.1 voxel).
 
 Compete on rendering (D18). Bring mjurczyk's renderer (three-openvdb, MIT) in as the basis of our three.js
 renderer, re-based on the sparse core, and lift its engine-independent parts into shared foundations that every
