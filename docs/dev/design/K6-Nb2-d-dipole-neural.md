@@ -5,6 +5,10 @@ Status 2026-11-29: **design written, oracle run, prototype not built.** The orac
 (§5); §6 records the one variant that could pass, for the owner. Evidence and commands: the
 [K6-Nb2-d handoff](../../archive/handoffs/K6-Nb2-d.md).
 
+> **Correction (K6.Nb2-b-a, 2026-11-29).** The WDAS rows of §5 traced a scrambled medium (a transposed dense lattice in
+> the oracle's loader, fixed). The corrected rows and means are in the K6-Nb2-d handoff's correction note; no conclusion
+> here changes (WDAS dual-lobe: iso −2.9 %, a perfect mean cosine −10.7 %, two moments −7.3 %).
+
 ## 1. The problem
 
 Every multiple-scattering (MS) mode of the frame renderer writes a slot total per grid voxel, and the gathers add the

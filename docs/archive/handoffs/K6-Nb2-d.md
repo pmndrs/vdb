@@ -10,6 +10,15 @@ brief (prototype, training, report A/B) was conditional on a clear gain and was 
 the light) beats the isotropic exit on both phase classes in the oracle; it is an owner question with a CPU settling test
 (K6.Nb2-d-a).
 
+> **Correction (K6.Nb2-b-a, 2026-11-29, [handoff](./K6-Nb2-b-a.md) §3).** The two WDAS rows below traced a scrambled medium:
+> the oracle transposed `vdbResampleDense`'s lattice (x fastest) as if it were x-major. Fixed in
+> `scripts/k6/neural/oracle-assets.mjs`; on the real cloud the oracle's single-scattering share equals the report
+> reference's (12.7 %). Corrected rows (iso | model | dipole | hg-L | P2-L | P4-L | iso+hg-L): WDAS HG +24.7 | −17.0 | −14.0 |
+> −14.9 | +4.9 | −8.4 | −4.0; WDAS dual-lobe −2.9 | −14.3 | −4.3 | −10.7 | +2.9 | −1.5 | −7.3. Means of the 8 + 8 scenes: HG
+> 105.7 | 21.3 | 32.8 | 11.9 | 22.4 | 16.4 | 7.9; dual-lobe 8.4 | 10.6 | 11.2 | 10.4 | 4.3 | 3.8 | 5.3. No conclusion below
+> changes (the dipole is still worse than the model, a mean cosine alone still darkens WDAS dual-lobe by 8 points, two
+> moments still win on HG); every "WDAS" number in this file and in the design note is superseded by these.
+
 ## 1. The design note
 
 [docs/dev/design/K6-Nb2-d-dipole-neural.md](../../dev/design/K6-Nb2-d-dipole-neural.md): the estimators (§2: the issue's P1

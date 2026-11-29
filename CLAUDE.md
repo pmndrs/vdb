@@ -1027,3 +1027,17 @@ From v1; details in docs/archive/handoffs/.
   of the new function (same block in both) and only typecheck caught it. Assert `s.count(old) == 1`.
 - Port 5413 was held by another agent's frozen copy (K7.16a `mut/examples`) mid-task: a run then 404s every fixture
   (`fetch /fixtures/...: 404`), which looks like a missing fixture. Check `lsof` before each run, not once.
+- K6.Nb2-b-a: a 'neural' report row near zero is not evidence that the network is right. Smoke −2.0 % is the exit's +2.9
+  and the network's −5.6; WDAS HG −3.4 % is +24.7 and −31.1 (+14.7 % at side 80); thin bunny +9.1 % is +16.1 and −9.4.
+  Decompose (`scripts/k6/neural/bunny-decompose.mjs`, any sun-only scene of `oracle-assets.mjs`) before using a group as a
+  "keep" target of a retrain. On dual-lobe scenes the shipped network's HG 0.8 training phase alone is 5–15 points.
+- `vdbResampleDense` returns its lattice x fastest (`x + y·X + z·X·Y`); only `vdbBuildFromDense`'s INPUT is x-major.
+  `dipole-oracle.mjs` transposed it and traced a shuffled WDAS until K6.Nb2-b-a (K6.Nb2-d's WDAS rows). Check a CPU tracer on
+  every new asset before reading its columns: its single-scattering share against the report's "reference single
+  scattering" row (WDAS 12.7 / 12.7 %, smoke 16.8 / 17.0 %) and its collisions against the reference's covered pixels.
+- The GPU lock is a directory: `mkdir <lead session's scratchpad>/gpu-lock` (an `owner` file inside, `rm -rf` in an EXIT
+  trap; `scratchpad/K6.Nb2-b-a/gpu.sh` is a template). Agents of an earlier lead session used that session's scratchpad:
+  wait for both to be absent.
+- An agent's foreground Bash is moved to the background after about 3 minutes: a wait loop then keeps running unseen. Bound
+  every wait loop with a counter, and wait on a marker line the job appends (`chain.log`), not on a file that an earlier
+  run may have left.
