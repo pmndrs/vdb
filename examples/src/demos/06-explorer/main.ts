@@ -465,7 +465,7 @@ function buildLeafWireframe(
   info: VDBGridInfo,
   cap: number,
 ): { lines: THREE.LineSegments; material: THREE.LineBasicMaterial; shown: number; total: number } {
-  const { origins, total } = walkLeafOrigins(grid.image, info.gridTypeId, cap);
+  const { origins, total } = walkLeafOrigins(grid.image, cap);
   const LEAF_DIM = 8;
   const positions = new Float32Array(origins.length * WIREFRAME_EDGES.length * 2 * 3);
   const a = info.indexToWorld; // 3x4 row-major index -> world

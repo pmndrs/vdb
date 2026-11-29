@@ -158,10 +158,10 @@ after the list describe them.
   `VDBPointPassData`), the sequence's (`VDBSequenceOptions`, `VDBSequenceFrameLoader`, `VDBSequenceTarget`,
   `VDBSequencePoolLike`, `VDBSequenceRange`, `VDBSequenceLoopMode`, `VDBSequenceStats`), `VDBBoxPyramid`,
   `VDBBoxPyramidOptions` and `VDBBrickMajorantOptions`.
-- `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbLevelSetMeshDecimate`, `vdbBrickMajorant`, `vdbBrickAtlas`,
+- `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbLevelSetMeshDecimate`, `vdbTreeNodes`, `vdbBrickMajorant`, `vdbBrickAtlas`,
   `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
   `wvdbDensePartialVolume`, `wvdbDenseResolve` and the five renamed `…Cpu` readers. Types `VDBLevelSetMesh`,
-  `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBLevelSetMeshDecimateOptions`, `VDBBrickMajorant`,
+  `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBLevelSetMeshDecimateOptions`, `VDBTreeNode`, `VDBTreeNodesOptions`, `VDBBrickMajorant`,
   `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBPointRenderAttribute`,
   `VDBPointRenderDataProgress`, `ParseVdbOptions`, `VdbGridDescriptor`, `WvdbDenseFill`, `WvdbDensePartialFill`,
   `WvdbDensePartialOptions`.
@@ -229,6 +229,11 @@ after the list describe them.
   still join. The bound is checked at sample points on each changed triangle; between them up to about 5 % more was
   measured (5.3 % on an Fp8 torus). Sphere 17,424 → 1,874 triangles, whole teapot 3.37 M → 108 k at 0.1 voxel. No new
   dependency (meshoptimizer is a devDependency of the comparison test only).
+- `@pmndrs/vdb/tools` (EX1b, #58): `vdbTreeNodes(image, { leaves, tiles, internalNodes })` is a generator over a scalar
+  grid image's tree: leaves (`origin`, `activeVoxelCount`), tiles (`level`, `origin`, `size`, `value`, `active`;
+  `tiles: 'active' | 'all' | 'none'`) and, with `internalNodes`, the upper and lower nodes (types `VDBTreeNode`,
+  `VDBTreeNodesOptions`). Float, Half, Fp4, Fp8, Fp16 and FpN grids. Examples: demo 06's leaf boxes and demo 04's
+  leaf-or-tile check use it, so both demos import the public API only.
 
 - `@pmndrs/vdb` (P1.3, P1.4): the `majorant` WGSL profile for delta and ratio tracking. `vdbMajorantInit(g, o, d, tMin,
   tMax)` / `vdbMajorantNext(&it)` walk a piecewise-constant bound of the sampled field along an index-space ray;

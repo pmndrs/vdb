@@ -127,6 +127,13 @@ export { vdbSampleNearestCpu, vdbSampleTrilinearCpu, vdbSampleTrilinearVec3Cpu }
 export type { VDBSampleCpuOptions } from "./cpu/sample-trilinear.js";
 
 /**
+ * Walks a scalar grid image's tree (EX1b): leaves (origin, active voxel count), tiles (level, origin, size, value,
+ * active state) and, on request, the upper and lower nodes.
+ */
+export { vdbTreeNodes } from "./cpu/march.js";
+export type { VDBTreeNode, VDBTreeNodesOptions } from "./cpu/march.js";
+
+/**
  * A triangle mesh of a level set's zero surface (K3.7c), for collision and export: table-free surface nets
  * (Gibson 1998) over the sparse leaves, positions in world or index space, optional unit normals.
  */

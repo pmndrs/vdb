@@ -1112,3 +1112,10 @@ From v1; details in docs/archive/handoffs/.
 - `kill <pid>` of a node script that owns a Playwright browser leaves the headless shell running (ppid 1, cwd = the
   script's cwd): give ad-hoc Playwright scripts a SIGTERM handler that closes the browser. `pkill -f <path>` does not
   match a script started with a relative path (`node shoot.mjs`): find the pid with `ps` and its cwd with `lsof`.
+- `vdbTreeNodes(image, { tiles: 'all' })` (EX1b) yields every table slot without a child, like the internal
+  `forEachTreeRegion`: 32,768 less the children per upper node and 4,096 less the leaves per lower node, nearly all
+  inactive tiles holding the background. Filter on `active || value !== background` for "stored" tiles, and never
+  `toEqual` such lists in a test: a failing diff of 70,000 entries took minutes per test (`tree-nodes.test.ts` reports
+  the first difference instead).
+- A mutation script that patches a source file and restores it in `finally` leaves the mutation in place when it is
+  killed (`pkill`): check the patched file's diff after stopping one.

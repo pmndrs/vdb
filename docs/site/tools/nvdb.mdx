@@ -105,6 +105,41 @@ console.log(vdbReadValueCpu(image, [10, 20, 30])); // { value, active }
 console.log(vdbSampleTrilinearCpu(image, [10.5, 20.25, 30])); // continuous index-space sample
 ```
 
+### Walking the tree
+
+`vdbTreeNodes(image, options)` is a generator over what a scalar grid image stores (Float, Half, Fp4, Fp8, Fp16, FpN):
+each leaf with its origin and active voxel count, and each tile (a constant block stored in a node's table in place of
+a child) with the level of the node that holds it, its origin, size, value and active state. `internalNodes: true` adds
+the upper and lower nodes themselves, each before what it holds. Use it to draw node boxes, to count what a grid
+stores, or to tell whether a voxel's value is its own (a leaf) or shared by a block (a tile). Space that no entry covers
+reads the background. It does not decode voxel values: read those with `vdbReadValueCpu`.
+
+{/* snippet: tree-nodes */}
+```ts
+import { vdbTreeNodes } from '@pmndrs/vdb/tools';
+
+// Leaves and active tiles, in the image's own order. Each entry covers origin .. origin + size - 1 (index space).
+let activeVoxels = 0;
+for (const node of vdbTreeNodes(image)) {
+    if (node.kind === 'leaf') activeVoxels += node.activeVoxelCount; // an 8-voxel block with one value per voxel
+    else if (node.kind === 'tile') activeVoxels += node.size ** 3; // one value for a block of 8, 128 or 4096 voxels
+}
+
+// Boxes to draw: the lower nodes (128 voxels) of a large grid, without visiting its leaves' entries.
+const boxes = [];
+for (const node of vdbTreeNodes(image, { leaves: false, tiles: 'none', internalNodes: true })) {
+    if (node.kind === 'lower') boxes.push({ min: node.origin, size: node.size });
+}
+// A generator: stop whenever you have enough.
+// tiles: 'all' also yields inactive tiles (node.active is false): a level set's interior, and every empty slot.
+```
+
+The default yields leaves and active tiles; `tiles: 'none'` drops the tiles and `leaves: false` the leaves.
+`tiles: 'all'` yields every table slot without a child. That adds the inactive tiles that mean something (a level set's
+interior) and also the empty slots, inactive tiles that hold the background: up to 32,768 per upper node and 4,096 per
+lower node, so filter on `value`. Entries come in the image's order (root entries by signed origin, then each node's
+table by slot). The image is checked when the first entry is asked for.
+
 `vdbGridStatsCpu` and `vdbDecodeToAtlasCpu` are the CPU versions of the core's compute tools. Every WGSL entry point
 also has a CPU twin used as its test oracle (`hddaWalk`, `rayClip`, `nodeMax`, the frame renderer's passes); those live
 in the repository's tools internals (`src/tools/internal.ts`), not in the published API (D32).
