@@ -35,6 +35,8 @@ type VDBGridTransformInput
 type VDBInspectReport
 type VDBLeafCodec
 type VDBLevelSetMesh
+type VDBLevelSetMeshChunk
+type VDBLevelSetMeshChunkOptions
 type VDBLevelSetMeshOptions
 type VDBPointRenderAttribute
 type VDBPointRenderData
@@ -163,6 +165,7 @@ value vdbGridStatsCpu
 value vdbHalfToFloat
 value vdbInspect
 value vdbLevelSetMesh
+value vdbLevelSetMeshChunks
 value vdbPointRenderData
 value vdbPointRenderDataTransfer
 value vdbQuantize

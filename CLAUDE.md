@@ -871,10 +871,17 @@ From v1; details in docs/archive/handoffs/.
   pixels barely moved (0.0055 / 0.0053, 18 / 20; the 4x4 supersampled frame has 12 itself).
 - `e2e/k3-levelset.spec.ts` passes `K3_LS_MUTATE` through as `&mutate=<value>`: `K3_LS_MUTATE="none&sparkleView=flicker"`
   adds any harness query to a test (the PNG name gets the suffix).
-- `vdbLevelSetMesh` (K3.7c) visits only leaves: a level set's tiles and background are ±background and never straddle
-  zero, so an `isoValue` outside the band throws `VDB_BAD_OPTION`; a grid whose inactive tiles are not ±background could
-  lose cells. Surface nets leave non-manifold edges at saddle faces (11 on the 1.68 M-vertex teapot; sphere and torus
-  are exact 2-manifolds); a negative-determinant map flips the world winding (the mesher compensates).
+- `vdbLevelSetMesh` (K3.7c) visits only leaves by default: a level set's tiles and background are ±background and never
+  straddle zero, so an `isoValue` outside the band throws `VDB_BAD_OPTION`; a grid whose tiles hold other values (fog)
+  loses the cells where tiles meet the background unless `tiles: true` (K3.7c-a). Surface nets leave non-manifold edges
+  at saddle faces (11 on the 1.68 M-vertex teapot, all inside the clipped test box; sphere and torus are exact
+  2-manifolds); a negative-determinant map flips the world winding (the mesher compensates). On fog the normals point
+  toward higher density (into the medium) and the signed volume is negative.
+- K3.7c-a mesher options: `relax` on a distance field pulls vertices off the surface (0.06 voxel at 3 iterations): pair it
+  with `project`. A chunk of `vdbLevelSetMeshChunks` keeps only the vertices its triangles use; seam vertices repeat in
+  both chunks (bit-identical), so join on equal positions. The relaxation is Jacobi in a fixed neighbour order and a chunk
+  meshes `relax + 1` cells around its box: an in-place (Gauss-Seidel) update or a smaller halo breaks the seams. The whole
+  teapot unit test runs only with `VDB_MESH_FULL_TEAPOT=1`.
 - `pnpm test --testTimeout=…` duplicates the script's own `--testTimeout 30000`: use `npx vitest run --testTimeout 120000`.
 - K3.9 goldens (`e2e/k3-9-wdas.spec.ts-snapshots/`) are macOS arm64 SwiftShader renders under the `-chromium-linux` names;
   the spec skips without the WDAS fixture (CI). Frame `subSteps` is only a cap (two steps per voxel, at most `subSteps`:
