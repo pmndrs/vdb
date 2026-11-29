@@ -942,3 +942,10 @@ From v1; details in docs/archive/handoffs/.
 - K7.4c `msExit` (internal) is applied in the GATHERS (the slot totals' scattered part), not in the transmittance kernels:
   a new multiple-scattering mode that writes slot totals is covered without changes; one that phases its own light
   (octaves) must stay excluded. The uniform is `vdbFrame.spectral.z` (0 isotropic, 1 dipole, 2 hg).
+- K6.Nb2-d: an exit model that divides noisy moments (μ = m₁ / F, κ = m₂ / m₁) and feeds them to an HG lobe reads too bright at
+  few paths per point (Jensen): `dipole-oracle.mjs` on the thin HG bunny moved +24 → +17 → +12 % (two-moment fit) from 128 to
+  2048 paths. Rerun an oracle at two path counts before trusting a nonlinear column; train such moments as fractions of F on
+  (m̂ F_t − m_t), not on ratios of noisy targets.
+- K6.Nb2-d: one angular moment cannot carry a thick lit cloud's scattered radiance (a forward beam plus diffuse light coming
+  back from depth): even the TRUE mean cosine along the light, in K7.4c's HG exit, makes WDAS dual-lobe −1.9 → −17 % against
+  the exact in-scattering. Test a new exit with `scripts/k6/neural/dipole-oracle.mjs` (perfect moments, CPU) before building it.
