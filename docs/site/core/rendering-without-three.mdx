@@ -243,6 +243,9 @@ into that light's depth map. `vdbCreatePointPass` draws point grids as sprites t
   'frame' lighting's transmittance and environment grids in 'volume' lighting (the shadow grid too without
   `castShadows`), and the 'neural' or 'multi-scale' mips in other modes. Turning it on again makes them again and
   redraws them. Textures the scene stops needing (the extra spectral slot groups, the partial sums of a second source)
-  go after 120 updates in a row without them, so a camera that alternates does not reallocate every frame.
+  go after 120 updates in a row without them, so a camera that alternates does not reallocate every frame. The froxel
+  textures themselves go after 120 updates with no visible volume in view: `outputs.froxels` is null then (and
+  `outputs.version` moves), so a host composite that binds them must bind a placeholder, as demo 17 does. They come back,
+  empty, at the next update that draws a volume.
 - Every kernel has a CPU twin in `@pmndrs/vdb/tools` and matches it within 2 f16 ulp. Through the same kernels, demo
   17's frame loop and the three adapter give byte-identical frames for mjurczyk's reference scenes (K6.1c).

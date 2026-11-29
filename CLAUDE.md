@@ -959,3 +959,9 @@ From v1; details in docs/archive/handoffs/.
 - K6.Nb2-d: one angular moment cannot carry a thick lit cloud's scattered radiance (a forward beam plus diffuse light coming
   back from depth): even the TRUE mean cosine along the light, in K7.4c's HG exit, makes WDAS dual-lobe −1.9 → −17 % against
   the exact in-scattering. Test a new exit with `scripts/k6/neural/dipole-oracle.mjs` (perfect moments, CPU) before building it.
+- K7.16a: the core frame renderer frees its froxel textures after 120 updates in a row with no visible volume in view:
+  `outputs.froxels` goes null (and `vdbFrameRendererTextures(r)` too), `outputs.version` moves. A host composite that
+  binds `outputs.froxels` must take a placeholder for null (demo 17 does); a harness that parks the camera away for longer
+  must not read the froxel textures after. A fail-before of "a host binds a retired texture" needs updates AFTER the
+  destroy (two updates past the release, in a later task): the update that destroys submits before the timer fires
+  (`k6-core ?scene=smoke&release=1` looks away for 124 updates for that).

@@ -280,6 +280,10 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   shadow grid too without `castShadows`), the 'neural' / 'multi-scale' mips in other modes. The extra spectral slot
   groups and the partial sums of a second source group go after 120 updates in a row without them. Turning a feature on
   makes its textures again and redraws them. Frames are byte-identical.
+- Core frame renderer (K7.16a): the froxel textures (scatter, integrated prefix, temporal history, partial sums,
+  spectral alpha pair) are freed after 120 updates in a row with no visible volume in view; `outputs.froxels` becomes
+  null then (`outputs.version` moves). The next update that draws a volume makes them again, empty, and renders as a
+  renderer that kept them (k6-frames byte-identical).
 
 ### Fixed
 
