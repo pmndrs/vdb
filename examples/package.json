@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@pmndrs/upscaler": "0.6.0",
     "@pmndrs/vdb": "workspace:*",
     "three": "0.187.0"
   },

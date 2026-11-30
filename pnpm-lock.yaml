@@ -26,6 +26,9 @@ importers:
 
   examples:
     dependencies:
+      '@pmndrs/upscaler':
+        specifier: 0.6.0
+        version: 0.6.0(three@0.187.0)
       '@pmndrs/vdb':
         specifier: workspace:*
         version: link:../packages/vdb
@@ -236,6 +239,28 @@ packages:
     resolution: {integrity: sha512-8nKv6+0RJSL9FE4jYOEGXnPeM/Hg12qZpmqzZjRh3qM0Y7c3z1mrOTfFLids72RDQYVh9WpLEfR5WdpNX4fkig==}
     engines: {node: '>=18'}
     hasBin: true
+
+  '@pmndrs/downsampler@0.1.1':
+    resolution: {integrity: sha512-WIeAeJn4CAfDpZaXo0yXyrrqF8tehcpnzVJUPX//S+V1r5+7FcqxZp+4PQsU3Rphoxg0/3z4x2aBY2T44us1sg==}
+    peerDependencies:
+      three: '>=0.170.0'
+    peerDependenciesMeta:
+      three:
+        optional: true
+
+  '@pmndrs/upscaler@0.6.0':
+    resolution: {integrity: sha512-L8yyjU1vc3vB283OThPb1NO2DS4o1Ul7k7YcI6uPFtuPtXmlad/S+NUgUBFc3oRaAnIId0y9Go7BD/iz305H6g==}
+    peerDependencies:
+      '@babylonjs/core': '>=9.31.0 <10'
+      pixi.js: '>=8.22.0 <9'
+      three: '>=0.184.0'
+    peerDependenciesMeta:
+      '@babylonjs/core':
+        optional: true
+      pixi.js:
+        optional: true
+      three:
+        optional: true
 
   '@rollup/rollup-android-arm-eabi@4.68.7':
     resolution: {integrity: sha512-ZL7MgOeMUiBum1bjzzyBotE3DuHVz+UUxcDVlLL7gpdhDM4RpjG4bZOIly7ensIcXw9jhWl7HTIIQ9KsgjykGQ==}
@@ -740,6 +765,16 @@ snapshots:
   '@playwright/test@1.61.1':
     dependencies:
       playwright: 1.61.1
+
+  '@pmndrs/downsampler@0.1.1(three@0.187.0)':
+    optionalDependencies:
+      three: 0.187.0
+
+  '@pmndrs/upscaler@0.6.0(three@0.187.0)':
+    dependencies:
+      '@pmndrs/downsampler': 0.1.1(three@0.187.0)
+    optionalDependencies:
+      three: 0.187.0
 
   '@rollup/rollup-android-arm-eabi@4.68.7':
     optional: true

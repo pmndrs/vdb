@@ -352,6 +352,31 @@ test("G13c-a1 jitter accumulation: 16 jittered frames are the 4x4 supersampled f
   expect(j4.darkDotsAces, detail).toBe(x2.darkDotsAces);
 });
 
+// G13c-a1a (#54): demo 13's antialiasing in motion: `@pmndrs/upscaler` at ratio 1 with the traced hit's velocity
+// (examples/src/demos/hit-velocity-upscaler.ts). The camera orbits the lid by 0.1 degrees per frame (2.5x the demo's
+// sway) and the 16th frame, at the still pose, is compared with the 4x4 supersampled frame of that pose: with the hit's
+// velocity it is closer than the plain frame; with three's velocity (the proxy box's: what stock TRAA sees) the history
+// lands on the wrong surface point and it is far worse. `K3_LS_MUTATE=velocity-proxy` (the `u` arm takes three's
+// velocity) fails it. Metal (2026-11-30): base 0.0206, hit 0.0142, proxy 0.0494; dark specks 95 / 30 / 17 (ref 37).
+test("G13c-a1a upscaler in motion: the hit's velocity keeps a moving frame closer to the supersampled one than the plain frame, the proxy's does not", async ({ page }) => {
+  test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
+  test.setTimeout(1_800_000);
+  const r = await run(page, `?scene=teapot&sparkle=4&sparkleArms=base,u16_m10,u16_p_m10&sparkleOffsets=1${MUTATE_QUERY}`, 1_700_000);
+  const detail = detailOf({ ...r, sparkleImages: undefined });
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  type Arm = { name: string; rmsLinear: number; rmsAces: number; dotsAces: number; darkDotsAces: number };
+  const k = r.sparkleArms as { pixels: number; ref: { dotsAces: number; darkDotsAces: number }; arms: Arm[] };
+  const arm = (name: string) => k.arms.find((a) => a.name === name)!;
+  const [base, hit, proxy] = ["base", "u16_m10", "u16_p_m10"].map(arm) as [Arm, Arm, Arm];
+  const line = (a: Arm) => `${a.name} rmsLin ${a.rmsLinear.toFixed(4)} rmsA ${a.rmsAces.toFixed(5)} dots/dark ${a.dotsAces}/${a.darkDotsAces}`;
+  console.log(`[k3-levelset] G13c-a1a upscaler in motion (${r.adapter}), ${k.pixels} px; ref dots/dark ${k.ref.dotsAces}/${k.ref.darkDotsAces}\n${[base, hit, proxy].map(line).join("\n")}`);
+  expect(k.pixels, detail).toBeGreaterThan(2_000);
+  expect(hit.rmsAces, detail).toBeLessThan(0.8 * base.rmsAces);
+  expect(hit.darkDotsAces, detail).toBeLessThan(0.6 * base.darkDotsAces);
+  expect(proxy.rmsAces, detail).toBeGreaterThan(2 * hit.rmsAces);
+});
+
 test("K3.7b points: a .wvdb points grid streamed LOD by LOD into VDBPoints draws as the whole list at each count", async ({ page }) => {
   test.skip(!has("vdb-samples/sphere_points.vdb"), "fixtures/vdb-samples/sphere_points.vdb missing (pnpm fixtures:vdb-samples)");
   test.setTimeout(300_000);
