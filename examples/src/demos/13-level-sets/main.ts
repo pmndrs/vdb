@@ -6,12 +6,20 @@
  *
  * Query (with the shell's `presentation`, `still`, `panel`, `gallery`): `?model=all|icosahedron|teapot|venus|bunny`
  * (the piece in focus), `?load=a,b` (load only these; e2e), `?material=clay|porcelain|bronze|chrome|glass`,
- * `?env=studio|shore|townsquare`, `?normals=1`, `?aa=0` (no antialiasing at rest).
+ * `?env=studio|shore|townsquare`, `?normals=1`, `?aa=0|rest|upscaler` (antialiasing, below), `?specaa=1` (the materials'
+ * `specularAntialiasing`, off since G13c-a2: under these environments it reads worse after ACES; it is a build-time
+ * option of the material, so it is a query flag, not a panel control; `state.info.specaa` reports it).
  *
  * Antialiasing (G13c-a1): a traced surface has no triangle edges for MSAA, and a groove a few voxels wide (the teapot's
  * lid) aliases into a dotted line of specks at one ray per pixel. While the camera rests the page averages 16 frames
- * jittered over a 4×4 sub-pixel grid (`JitterAccumulator`): the converged frame is the 4×4 supersampled one. A moving
- * camera (the auto sway too) shows the plain frame, so nothing ghosts.
+ * jittered over a 4×4 sub-pixel grid (`JitterAccumulator`): the converged frame is the 4×4 supersampled one.
+ *
+ * In motion (G13c-a1a, #54): `@pmndrs/upscaler` at ratio 1 (FSR 2/3-style temporal antialiasing) with the traced HIT's
+ * motion vectors (`HitVelocityUpscaler`; three's own velocity is the proxy box's, which is what made stock TRAA blur the
+ * groove). By default it runs while the camera sways by itself (slow motion: the lid's specks go, the groove stays) and
+ * the plain frame shows while the visitor drags the view (fast motion, where a temporal resolve only softens the frame).
+ * `?aa=upscaler`: on every moving frame. `?aa=rest`: never (the plain frame in motion, as before G13c-a1a). `?aa=0`: no
+ * antialiasing at all. The upscaler is made at the first frame that needs it.
  */
 import "../webgpu-gate.js";
 import { fixtureUrl } from "../assets.js";
@@ -24,6 +32,7 @@ import type { VDBTslNode } from "@pmndrs/vdb/three";
 import { GALLERY_ASSETS, MiB, PRESENTATION, createViewer, errorText, mountShowcase, params, probe } from "../showcase-shell.js";
 import { SCULPTURES, Sculpture, resolveSculpture, type SculptureDef } from "./sculptures.js";
 import { JitterAccumulator } from "../jitter-accumulator.js";
+import { HitVelocityUpscaler } from "../hit-velocity-upscaler.js";
 
 const ui = mountShowcase({
   number: "13",
@@ -127,11 +136,38 @@ async function run(): Promise<void> {
   // G13c-a1: jittered accumulation while the camera rests (16 frames, the 4×4 grid). Every change the camera matrices
   // don't show goes through refreshShadows(), whose frames reset the mean (tick below).
   const accumulator = new JitterAccumulator(renderer, { samples: 16 });
-  const antialias = { on: params.get("aa") !== "0" };
+  // G13c-a1a: while the camera moves, the upscaler's temporal antialiasing with the hit's velocity. `motion`: 'sway'
+  // (default: only while the camera moves by itself), 'always' (`?aa=upscaler`), 'off' (`?aa=rest`, `?aa=0`).
+  type MotionAa = "off" | "sway" | "always";
+  const aaParam = params.get("aa");
+  const antialias = { on: aaParam !== "0", motion: (aaParam === "0" || aaParam === "rest" ? "off" : aaParam === "upscaler" ? "always" : "sway") as MotionAa };
+  let upscaler: HitVelocityUpscaler | null = null;
+  const aaState = { drew: "plain" as "plain" | "rest" | "upscaler", upscaled: 0 };
+  const lastView = new THREE.Matrix4();
+  let autoMoved = false;
+  const drawFrame = (target: THREE.RenderTarget | null): void => {
+    camera.updateMatrixWorld();
+    const moved = !lastView.equals(camera.matrixWorldInverse);
+    lastView.copy(camera.matrixWorldInverse);
+    const wanted = moved && shadowFrames === 0 && (antialias.motion === "always" || (antialias.motion === "sway" && autoMoved));
+    if (wanted) {
+      upscaler ??= new HitVelocityUpscaler(renderer);
+      // A frame after the plain or the accumulated one starts a new history.
+      if (aaState.drew !== "upscaler") upscaler.reset();
+      if (upscaler.render(scene, camera, target)) {
+        aaState.drew = "upscaler";
+        aaState.upscaled++;
+        return;
+      }
+    }
+    accumulator.render(scene, camera, target);
+    aaState.drew = accumulator.count > 0 ? "rest" : "plain";
+  };
   const applyAntialias = (): void => {
-    viewer.setDraw(antialias.on ? (target) => accumulator.render(scene, camera, target) : null);
+    viewer.setDraw(antialias.on ? drawFrame : null);
     accumulator.reset();
-    state.info.aa = { on: antialias.on, samples: accumulator.pattern.length, count: 0 };
+    aaState.drew = "plain";
+    state.info.aa = { on: antialias.on, samples: accumulator.pattern.length, count: 0, motion: antialias.on ? antialias.motion : "off", drew: "plain", upscaled: aaState.upscaled };
   };
   applyAntialias();
   orbit.maxPolarAngle = Math.PI * 0.49;
@@ -363,6 +399,20 @@ async function run(): Promise<void> {
     antialias.on = v;
     applyAntialias();
   });
+  panel.select<MotionAa>(
+    "aamotion",
+    "in motion",
+    [
+      { value: "sway", label: "upscaler while swaying" },
+      { value: "always", label: "upscaler always" },
+      { value: "off", label: "plain frame" },
+    ],
+    antialias.motion,
+    (v) => {
+      antialias.motion = v;
+      applyAntialias();
+    },
+  );
 
   await setEnvironment(controls.env);
   focus(present.some(([d]) => d.id === controls.model) ? controls.model : "all", true);
@@ -376,7 +426,7 @@ async function run(): Promise<void> {
     const voxels = sum((s) => s.stats.activeVoxels);
     const one = shown.length === 1 ? shown[0]! : null;
     const coarsest = Math.max(...shown.map((s) => s.stats.bake200Coarser));
-    const aa = antialias.on ? ` · AA ${Math.max(0, accumulator.count)}/${accumulator.pattern.length}` : "";
+    const aa = !antialias.on ? "" : aaState.drew === "upscaler" ? " · AA upscaler" : ` · AA ${Math.max(0, accumulator.count)}/${accumulator.pattern.length}`;
     return (
       `${one ? `${one.def.label} · ${one.stats.dims.join("×")}` : `${shown.length} pieces`} · ${(voxels / 1e6).toFixed(2)} M active voxels${aa}\n` +
       `${MiB(sum((s) => s.stats.sparseBytes))} sparse · dense f32 ${MiB(sum((s) => s.stats.denseF32Bytes))} · 200³ bake ${coarsest >= 1 ? `${coarsest.toFixed(1)}× coarser` : `${(1 / coarsest).toFixed(1)}× finer (small grid)`}`
@@ -384,8 +434,17 @@ async function run(): Promise<void> {
   }
 
   viewer.start((now) => {
+    // The camera moves by itself: the auto sway, or a focus tween.
+    autoMoved = viewer.motion.enabled || tween.from !== null;
     tickTween(now);
-    state.info.aa = { on: antialias.on, samples: accumulator.pattern.length, count: antialias.on ? Math.max(0, accumulator.count) : 0 };
+    state.info.aa = {
+      on: antialias.on,
+      samples: accumulator.pattern.length,
+      count: antialias.on ? Math.max(0, accumulator.count) : 0,
+      motion: antialias.on ? antialias.motion : "off",
+      drew: antialias.on ? aaState.drew : "plain",
+      upscaled: aaState.upscaled,
+    };
     if (shadowFrames > 0) {
       shadowFrames--;
       sun.shadow.needsUpdate = true;
@@ -393,10 +452,12 @@ async function run(): Promise<void> {
     }
   }, statsLine);
 
+  const specularAntialiasing = params.get("specaa") === "1";
+  state.info.specaa = specularAntialiasing;
   // --- load the pieces: smallest first, so the gallery fills in -------------------------------------------------
   const order = present.map(([d, url], i) => ({ d, url, i })).sort((a, b) => a.d.mb - b.d.mb);
   for (const { d, url, i } of order) {
-    const s = await Sculpture.load(renderer, d, url, plinthBase(i, n), (text, f) => ui.status(text, f));
+    const s = await Sculpture.load(renderer, d, url, plinthBase(i, n), (text, f) => ui.status(text, f), { specularAntialiasing });
     sculptures.push(s);
     content.add(s.mesh);
     applyMaterial();

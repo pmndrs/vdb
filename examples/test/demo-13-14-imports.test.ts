@@ -45,9 +45,16 @@ function demoGraph(start: string): { files: string[]; bare: string[] } {
   return { files: [...files].map((f) => path.relative(repo, f)).sort(), bare: [...bare].sort() };
 }
 
-const DEMOS = [
-  { name: "13", entry: "examples/src/demos/13-level-sets/main.ts", expect: ["examples/src/demos/13-level-sets/sculptures.ts", "examples/src/demos/showcase-shell.ts"] },
-  { name: "14", entry: "examples/src/demos/14-points/main.ts", expect: ["examples/src/demos/14-points/decode-worker.ts", "examples/src/demos/showcase-shell.ts"] },
+// G13c-a1a (#54): demo 13 antialiases its moving frames through `@pmndrs/upscaler` (a published sibling library, a
+// dependency of the examples package only). It reaches it through its public entry, as a user would.
+const DEMOS: { name: string; entry: string; expect: string[]; libraries: string[] }[] = [
+  {
+    name: "13",
+    entry: "examples/src/demos/13-level-sets/main.ts",
+    expect: ["examples/src/demos/13-level-sets/sculptures.ts", "examples/src/demos/showcase-shell.ts", "examples/src/demos/hit-velocity-upscaler.ts"],
+    libraries: ["@pmndrs/upscaler"],
+  },
+  { name: "14", entry: "examples/src/demos/14-points/main.ts", expect: ["examples/src/demos/14-points/decode-worker.ts", "examples/src/demos/showcase-shell.ts"], libraries: [] },
 ];
 
 for (const demo of DEMOS) {
@@ -61,7 +68,7 @@ for (const demo of DEMOS) {
 
     it("imports only the public entry points and three", () => {
       const other = bare.filter((s) => !PUBLIC.has(s) && s !== "three" && !s.startsWith("three/"));
-      expect(other).toEqual([]);
+      expect(other).toEqual(demo.libraries);
       expect(bare.filter((s) => s.includes("internal"))).toEqual([]);
     });
   });

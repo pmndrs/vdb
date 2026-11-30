@@ -126,6 +126,38 @@ test.describe("demo 13 — level-set gallery", () => {
     expect(errors, detail()).toEqual([]);
   });
 
+  // G13c-a1a (#54): antialiasing in motion (`@pmndrs/upscaler` at ratio 1 with the traced hit's velocity,
+  // examples/src/demos/hit-velocity-upscaler.ts; its quality is gated in k3-levelset.spec.ts "G13c-a1a upscaler in
+  // motion"). Without `still=1` the camera sways: those frames go through the upscaler; "plain frame" turns it off.
+  test("antialias in motion: the swaying frames go through the upscaler, the control turns it off, no validation errors", async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.goto(`${DEMO}?presentation=readback&load=icosahedron&model=icosahedron&gallery=0`);
+    await page.waitForFunction(() => window.__DEMO13__?.error !== undefined || window.__DEMO13__?.ready === true, undefined, { timeout: 300_000 });
+    const state = (await page.evaluate(() => window.__DEMO13__))!;
+    const detail = () => JSON.stringify({ state, errors }, null, 2);
+    test.skip(state.error?.includes("No level-set fixtures") === true, "fixtures/vdb-samples/icosahedron.vdb missing (pnpm fixtures:vdb-samples)");
+    expect(state.error, detail()).toBeUndefined();
+    type Aa = { on: boolean; motion: string; drew: string; upscaled: number };
+    const aa = async () => (await page.evaluate(() => window.__DEMO13__!.info.aa)) as Aa;
+    expect(await aa(), detail()).toMatchObject({ on: true, motion: "sway" });
+    await page.waitForFunction(() => window.__DEMO13__!.error !== undefined || (window.__DEMO13__!.info.aa as Aa).upscaled >= 6, undefined, { timeout: 300_000 });
+    const upscaled = await settle(page, 2);
+    expect(await aa(), detail()).toMatchObject({ drew: "upscaler" });
+    await page.selectOption("#ctl-aamotion", "off");
+    const plain = await settle(page, 3);
+    const after = await aa();
+    expect(after, detail()).toMatchObject({ motion: "off", drew: "plain" });
+    const count = after.upscaled;
+    await settle(page, 2);
+    expect((await aa()).upscaled, detail()).toBe(count);
+    // The same scene a moment later in the sway: a lit, tone-mapped frame (not black, not flat), close to the plain one.
+    console.log(`demo 13 AA in motion: upscaler vs plain thumb ${thumbDiff(upscaled, plain).toFixed(3)}, means ${upscaled.mean.map((v) => v.toFixed(1))} / ${plain.mean.map((v) => v.toFixed(1))}, spread ${thumbSpread(upscaled)}`);
+    expect(thumbSpread(upscaled), detail()).toBeGreaterThan(40);
+    for (let c = 0; c < 3; c++) expect(Math.abs(upscaled.mean[c]! - plain.mean[c]!), detail()).toBeLessThan(6);
+    expect((await page.evaluate(() => window.__DEMO13__))!.uncaptured, detail()).toEqual([]);
+    expect(errors, detail()).toEqual([]);
+  });
+
   test("gallery assets on: the HDR sky loads and the piece draws", async ({ page }) => {
     const errors = collectErrors(page);
     const hdr = await page.request.head("/fixtures/gallery/shore-HDR.jpg");

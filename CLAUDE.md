@@ -1286,3 +1286,30 @@ From v1; details in docs/archive/handoffs/.
   data almost every leaf is found whatever index it reads. The fill pass (pass 2) is what the byte comparison gates.
 - The agent sandbox refuses a Bash command that contains the word `git` inside another token next to other steps (a
   `gh api … application/vnd.github.raw` loop): put it in a script file and run that.
+- G13c-a1a: `material.mrtNode` REPLACES a material's output when the renderer has no MRT but a render target is bound
+  (three r187 `NodeMaterial.setup`: `else if (materialMRT !== null) resultNode = materialMRT`), so a per-material
+  velocity there breaks every plain render-target pass (`JitterAccumulator`, the read-back presentation). Put a node
+  in the RENDERER's MRT that picks per material at build time instead (`HitVelocityNode.setup(builder)` reads
+  `builder.material.hitWorldNode`; `examples/src/demos/hit-velocity-upscaler.ts`): shadow passes run with MRT null.
+- G13c-a1a: a traced level set's motion vector is the hit's, not the proxy box's (three's `velocity`): with the
+  proxy's, `@pmndrs/upscaler` at ratio 1 is WORSE than the plain frame in motion (studio ACES RMS 0.0110 vs 0.0084 at
+  the sway's speed) and with the hit's it is better (0.0048). Judge any temporal resolve on a moving arm
+  (`k3-levelset &sparkleArms=u32_m4,u32_p_m4`): at rest both velocities are zero and the arms are equal.
+- G13c-a1a: `@pmndrs/upscaler` (0.6.0, npm) at rest does not converge to the supersampled frame (studio ACES RMS 0.0038,
+  rising with frames: u8 0.0029, u64 0.0042; `j16` is 0.0000) and its RCAS sharpening brings the lid's specks back
+  (`_r80`: 20 dark specks vs 4). Demo 13 keeps `JitterAccumulator` at rest and runs the upscaler with sharpness 0.
+  View-dependent reflections do not move with the surface: under the shore HDR a fast orbit (0.2 degrees a frame and
+  up at 384 px) reads softer than the plain frame (ACES RMS 0.017–0.020 vs 0.0155), so demo 13 uses the upscaler
+  only while the camera moves by itself.
+- The upscaler's `velocity.setProjectionMatrix(...)` is global (three's `velocity` is a singleton): one
+  `HitVelocityUpscaler` per renderer; `dispose()` clears it. Its jitter composes with an app view offset, so a harness
+  offset (`camera.setViewOffset`) set before `render()` survives.
+- Thumbnails (EX1d): `node scripts/examples-thumbnails.mjs` encodes WebP in the browser (no image dependency) and
+  answers 404 for the assets the site does not ship, or demo 12's card shows the local `car.glb` the hosted page
+  never loads. Demo 18 with `still=1` takes only `?spp=` samples (8: grainy; the script passes 1024). A demo's canvas
+  screenshot includes the HUD drawn over it: hide `#panel` (demos 02–09) or pass `panel=0` (the shell's).
+- A second Vite server of the same worktree on another port is fine for read-only captures while an e2e run holds
+  the first, but neither may see a source edit: `examples/index.html` and `examples/src` are served live by both.
+- Home-page thumbnails are referenced from `examples/index.html` as `./thumbs/<dir>.webp`: Vite hashes them into
+  `assets/` and INLINES the ones under 4 KiB as data URLs (demos 02, 04, 07), so a check of "the file loads" must
+  accept a `data:image/webp` source. A new demo needs its thumbnail too (`--only=NN`), or the site spec fails.

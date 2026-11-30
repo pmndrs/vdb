@@ -36,10 +36,13 @@
  * G13c-a: `&sparkle=4&sparkleArms=base,aa,h0,x2` (candidate arms, `sparkleArmsCheck`), `&sparkleEnv=studio|shore` (demo 13's
  * lighting), `&sparkleDiag=1` (each speck against the brute-force trace), `&sparkleImages=1`, `&sparkleShow=<arm>|ref`.
  * G13c-a1 arms: `j4` / `j16` (demo 13's jittered rest accumulation), `t<n>` (three's TRAA after n frames).
+ * G13c-a1a arms: `u<n>` (`@pmndrs/upscaler` at ratio 1 with the hit's velocity; `_p` the proxy's, `_r<pct>` RCAS), and
+ * `_m<c>` on `t` / `u` arms (the camera orbits c/100 degrees per frame into the still pose: a frame in motion).
  * Results: `window.__VDB_K3_LEVELSET__` (e2e/k3-levelset.spec.ts writes PNGs to artifacts/k3/ours-step7/).
  */
 import * as THREE from "three";
 import { installWgslPatch, type VDBWgslPatches } from "./wgsl-patch.js";
+import { HitVelocityUpscaler } from "../demos/hit-velocity-upscaler.js";
 import { Mesh, PhysicalLightingModel, PMREMGenerator, RenderPipeline, WebGPURenderer } from "three/webgpu";
 import * as TSL from "three/tsl";
 import { VDBGridPool } from "@pmndrs/vdb";
@@ -1264,14 +1267,28 @@ interface SparkleArmSpec {
   accumulate: number;
   /** G13c-a1 `t<n>`: three r187's TRAA (`TRAANode`, its Halton jitter, static camera) after n frames. 0: off. */
   traa: number;
+  /**
+   * G13c-a1a `u<n>`: `@pmndrs/upscaler` at ratio 1 (its temporal path as antialiasing) after n frames, with the HIT's
+   * velocity (`HitVelocityUpscaler`, examples/src/demos/hit-velocity-upscaler.ts). 0: off.
+   */
+  upscale: number;
+  /** `p` (with `u<n>`): three's velocity (the proxy box's) instead of the hit's. */
+  proxyVelocity: boolean;
+  /** `r<pct>` (with `u<n>`): RCAS sharpness in percent (default 0). */
+  sharpness: number;
+  /**
+   * `m<c>` (with `t<n>` or `u<n>`): the camera orbits the lid by c hundredths of a degree per frame and reaches the
+   * still pose at the last frame (demo 13's sway peaks at 0.04 degrees per 60 Hz frame). 0: a static camera.
+   */
+  motion: number;
 }
 
 /**
  * Arm names are tokens joined by `_` (not `+`: URLSearchParams decodes it as a space): `base`, `aa`, `h<x>`, `s<n>`, `x<k>`,
- * `j<n>`, `t<n>`.
+ * `j<n>`, `t<n>`, `u<n>`, `p`, `r<pct>`, `m<c>`.
  */
 function parseSparkleArm(name: string): SparkleArmSpec {
-  const spec: SparkleArmSpec = { name, aa: false, normalStep: 1, maxSamples: 512, scale: 1, accumulate: 0, traa: 0 };
+  const spec: SparkleArmSpec = { name, aa: false, normalStep: 1, maxSamples: 512, scale: 1, accumulate: 0, traa: 0, upscale: 0, proxyVelocity: false, sharpness: 0, motion: 0 };
   for (const token of name.split("_")) {
     if (token === "base") continue;
     else if (token === "aa") spec.aa = true;
@@ -1280,9 +1297,14 @@ function parseSparkleArm(name: string): SparkleArmSpec {
     else if (/^x[0-9]+$/.test(token)) spec.scale = Number(token.slice(1));
     else if (/^j[0-9]+$/.test(token)) spec.accumulate = Number(token.slice(1));
     else if (/^t[0-9]+$/.test(token)) spec.traa = Number(token.slice(1));
-    else throw new Error(`?sparkleArms: unknown token '${token}' in '${name}' (base, aa, h<x>, s<n>, x<k>, j<n>, t<n>)`);
+    else if (/^u[0-9]+$/.test(token)) spec.upscale = Number(token.slice(1));
+    else if (token === "p") spec.proxyVelocity = true;
+    else if (/^r[0-9]+$/.test(token)) spec.sharpness = Number(token.slice(1)) / 100;
+    else if (/^m[0-9]+$/.test(token)) spec.motion = Number(token.slice(1)) / 100;
+    else throw new Error(`?sparkleArms: unknown token '${token}' in '${name}' (base, aa, h<x>, s<n>, x<k>, j<n>, t<n>, u<n>, p, r<pct>, m<c>)`);
   }
-  if ([spec.scale > 1, spec.accumulate > 0, spec.traa > 0].filter(Boolean).length > 1) throw new Error(`?sparkleArms: '${name}' combines x, j and t`);
+  if ([spec.scale > 1, spec.accumulate > 0, spec.traa > 0, spec.upscale > 0].filter(Boolean).length > 1) throw new Error(`?sparkleArms: '${name}' combines x, j, t and u`);
+  if (spec.motion > 0 && spec.traa === 0 && spec.upscale === 0) throw new Error(`?sparkleArms: '${name}': m<c> needs t<n> or u<n>`);
   return spec;
 }
 
@@ -1502,10 +1524,37 @@ async function sparkleArmsCheck(
    * frames through a `RenderPipeline` with three's TRAA (its own Halton jitter, plus the offset), linear output.
    */
   const renderArm = async (scene: THREE.Scene, spec: SparkleArmSpec, ox = 0, oy = 0): Promise<Float32Array> => {
-    if (spec.accumulate === 0 && spec.traa === 0) return boxDown(await render(scene, spec.scale, ox, oy), spec.scale);
+    if (spec.accumulate === 0 && spec.traa === 0 && spec.upscale === 0) return boxDown(await render(scene, spec.scale, ox, oy), spec.scale);
     const rt = new THREE.RenderTarget(W, H, { type: THREE.HalfFloatType, depthBuffer: false, samples: 0 });
     renderer.setClearColor(0x000000, 0);
     camera.clearViewOffset();
+    // G13c-a1a `m<c>`: frame f of n sits (n - 1 - f) steps of azimuth before the still pose (an orbit about the lid).
+    const stillPosition = camera.position.clone();
+    const pose = (f: number, n: number): void => {
+      if (spec.motion === 0) return;
+      const angle = THREE.MathUtils.degToRad(spec.motion * (n - 1 - f));
+      camera.position.copy(stillPosition).sub(lid).applyAxisAngle(new THREE.Vector3(0, 1, 0), -angle).add(lid);
+      camera.lookAt(lid);
+      camera.updateMatrixWorld(true);
+    };
+    const nodeFrameOf = () => (renderer as unknown as { _nodes: { nodeFrame: { update(): void } } })._nodes.nodeFrame;
+    if (spec.upscale > 0) {
+      const up = new HitVelocityUpscaler(renderer, { sharpness: spec.sharpness, velocity: spec.proxyVelocity || MUTATE === "velocity-proxy" ? "proxy" : "hit" });
+      await up.configure(W, H);
+      if (ox !== 0 || oy !== 0) camera.setViewOffset(W, H, ox, oy, W, H);
+      for (let f = 0; f < spec.upscale; f++) {
+        pose(f, spec.upscale);
+        nodeFrameOf().update();
+        if (!up.render(scene, camera, rt)) throw new Error("upscaler arm: not ready");
+      }
+      camera.clearViewOffset();
+      // Let the queue drain before the upscaler's textures go (three destroys at once).
+      await (renderer.backend as unknown as { device: GPUDevice }).device.queue.onSubmittedWorkDone();
+      const out = await readHalf(renderer, rt);
+      up.dispose();
+      rt.dispose();
+      return out;
+    }
     if (spec.accumulate > 0) {
       const acc = new JitterAccumulator(renderer, { samples: spec.accumulate, offset: [ox, oy] });
       // Fail-before mutations of the G13c-a1 gate: the pattern off the supersampled frame's sub-pixel centres by a quarter
@@ -1534,8 +1583,9 @@ async function sparkleArmsCheck(
       };
       const pipeline = new RenderPipeline(renderer, node as never);
       pipeline.outputColorTransform = false;
-      const nodeFrame = (renderer as unknown as { _nodes: { nodeFrame: { update(): void } } })._nodes.nodeFrame;
+      const nodeFrame = nodeFrameOf();
       for (let f = 0; f < spec.traa; f++) {
+        pose(f, spec.traa);
         // three advances its node frame once per animation frame; these renders run back to back, so advance it here
         // (TRAA's resolve is a once-per-frame update).
         nodeFrame.update();

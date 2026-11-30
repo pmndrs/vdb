@@ -17,6 +17,10 @@
       code { background: rgba(128, 128, 128, 0.15); padding: 0.1em 0.3em; border-radius: 4px; font-size: 0.86em; }
       .demos { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: 0.8rem; margin: 0; padding: 0; list-style: none; }
       .demos li { border: 1px solid var(--line); border-radius: 10px; padding: 0.8rem 0.95rem 0.7rem; display: flex; flex-direction: column; gap: 0.35rem; background: var(--soft); }
+      /* The card's picture (a hardware capture, scripts/examples-thumbnails.mjs). The box keeps its 16:9 place while the
+         image loads; a card whose image fails loses the box (src/main.ts) and reads as before. */
+      .demos .thumb { display: block; margin: -0.8rem -0.95rem 0.3rem; border-radius: 9px 9px 0 0; overflow: hidden; background: rgba(128, 128, 128, 0.18); }
+      .demos .thumb img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; }
       .demos h3 { margin: 0; font-size: 1rem; }
       .demos h3 .num { opacity: 0.55; font-weight: 500; font-variant-numeric: tabular-nums; }
       .demos p { margin: 0; font-size: 0.9rem; }
@@ -45,54 +49,63 @@
     <p>Full scenes. They need a WebGPU browser and download 3 to 70 MB of volumes each.</p>
     <ul class="demos" id="gallery-list">
       <li>
+        <a class="thumb" href="./src/demos/11-sky-clouds/index.html" tabindex="-1"><img src="./thumbs/11-sky-clouds.webp" width="640" height="360" loading="lazy" decoding="async" alt="Four cumulus clouds in a midday sky" /></a>
         <h3><span class="num">11 ·</span> <a class="demo" href="./src/demos/11-sky-clouds/index.html">Sky clouds</a></h3>
         <p>The Disney cloud at full resolution, read straight from the sparse NanoVDB tree, leads three smaller clouds under a sky you can move from midday to dusk.</p>
         <p class="api"><code>VDBFrameRenderer</code> <code>VDBFrameVolume</code> <code>vdbSparseSource</code> <code>vdbDenseTextures</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/11-sky-clouds">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/12-explosion/index.html" tabindex="-1"><img src="./thumbs/12-explosion.webp" width="640" height="360" loading="lazy" decoding="async" alt="A fireball glowing through dark smoke at dusk, lighting barrels and crates" /></a>
         <h3><span class="num">12 ·</span> <a class="demo" href="./src/demos/12-explosion/index.html">Explosion</a></h3>
         <p>An EmberGen explosion plays frame by frame through one volume. Its flames glow by temperature and light the ground and the props around them.</p>
         <p class="api"><code>VDBSequence</code> <code>VDBFrameEmissionLight</code> <code>emissionColor</code> <code>readWvdb</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/12-explosion">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/13-level-sets/index.html" tabindex="-1"><img src="./thumbs/13-level-sets.webp" width="640" height="360" loading="lazy" decoding="async" alt="An icosahedron, the Utah teapot, a Venus statue and the Stanford bunny in white porcelain on plinths by the sea" /></a>
         <h3><span class="num">13 ·</span> <a class="demo" href="./src/demos/13-level-sets/index.html">Level sets</a></h3>
         <p>OpenVDB level sets ray traced at full resolution with no meshing: clay, porcelain, bronze, chrome and real glass, with three.js lights and shadows.</p>
         <p class="api"><code>VDBLevelSetPhysicalMaterial</code> <code>parseVdb</code> <code>buildFromVdb</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/13-level-sets">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/14-points/index.html" tabindex="-1"><img src="./thumbs/14-points.webp" width="640" height="360" loading="lazy" decoding="async" alt="A sphere of point sprites coloured from yellow to violet" /></a>
         <h3><span class="num">14 ·</span> <a class="demo" href="./src/demos/14-points/index.html">Points</a></h3>
         <p>OpenVDB point grids decoded in a worker and drawn as one instanced sprite, coloured by attribute. Add <code>?source=wvdb</code> to stream them level of detail by level of detail.</p>
         <p class="api"><code>VDBPoints</code> <code>vdbPointRenderData</code> <code>WvdbStreamReader</code> <code>vdbToWvdb</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/14-points">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/15-full-res-vs-dense/index.html" tabindex="-1"><img src="./thumbs/15-full-res-vs-dense.webp" width="640" height="360" loading="lazy" decoding="async" alt="A cloud split by a divider: the sparse grid on one side, a dense bake on the other" /></a>
         <h3><span class="num">15 ·</span> <a class="demo" href="./src/demos/15-full-res-vs-dense/index.html">Full-res vs 128³</a></h3>
         <p>One volume behind a divider: the sparse grid with every source voxel on the left, a dense 128³ bake on the right, with GPU memory, file size and error for each.</p>
         <p class="api"><code>vdbSparseSource</code> <code>vdbToWvdb</code> <code>vdbResampleError</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/15-full-res-vs-dense">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/16-streaming/index.html" tabindex="-1"><img src="./thumbs/16-streaming.webp" width="640" height="360" loading="lazy" decoding="async" alt="The Disney cloud in a hazy sky, fully streamed" /></a>
         <h3><span class="num">16 ·</span> <a class="demo" href="./src/demos/16-streaming/index.html">Streaming</a></h3>
         <p>A coarse-first <code>.nvdb</code> over a throttled link: a 14 KiB preview draws almost at once, and the full grid swaps in place when its last byte lands, with no shader rebuild.</p>
         <p class="api"><code>vdbStreamCoarseFirst</code> <code>vdbBakeCoarseFirst</code> <code>followImage</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/16-streaming">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/17-raw-webgpu/index.html" tabindex="-1"><img src="./thumbs/17-raw-webgpu.webp" width="640" height="360" loading="lazy" decoding="async" alt="A cloud, a small fire and a level-set solid on a checkered floor, casting shadows" /></a>
         <h3><span class="num">17 ·</span> <a class="demo" href="./src/demos/17-raw-webgpu/index.html">Rendering without three</a></h3>
         <p>The same renderer on raw WebGPU with no engine: a cloud, an emissive explosion and a level set, with shadows both ways between our own meshes and the volumes.</p>
         <p class="api"><code>vdbCreateFrameRenderer</code> <code>vdbCreateLevelSetPass</code> <code>vdbVolumeShadowWgsl</code> <code>vdbEmissionProbeWgsl</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/17-raw-webgpu">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/18-path-traced-cloud/index.html" tabindex="-1"><img src="./thumbs/18-path-traced-cloud.webp" width="640" height="360" loading="lazy" decoding="async" alt="A path-traced white cloud above a grey ground" /></a>
         <h3><span class="num">18 ·</span> <a class="demo" href="./src/demos/18-path-traced-cloud/index.html">Path-traced cloud</a></h3>
         <p>A small path tracer on raw WebGPU follows light through the Disney cloud bounce by bounce. Per-brick density limits let it skip empty space; switch them off and count the wasted lookups.</p>
         <p class="api"><code>pool.buildMajorant</code> <code>vdbDeltaTrack</code> <code>vdbRatioTrack</code> <code>profile: 'majorant'</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/18-path-traced-cloud">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/10-frame-renderer/index.html" tabindex="-1"><img src="./thumbs/10-frame-renderer.webp" width="640" height="360" loading="lazy" decoding="async" alt="A cloud between a pillar and a sphere on a stage under a bright sky, with shadows" /></a>
         <h3><span class="num">10 ·</span> <a class="demo" href="./src/demos/10-frame-renderer/index.html">Renderer playground</a></h3>
         <p>Every control of the volume renderer on one page: scenes, lighting and scattering modes, phase functions, spectral media, mesh shadows, level of detail and quality.</p>
         <p class="api"><code>VDBFrameRenderer.settings</code> <code>vdbFrameMedium</code> <code>VDBFrameVolume</code></p>
@@ -104,18 +117,21 @@
     <p>The file readers, builders and writers are plain TypeScript. These pages run them on your own files.</p>
     <ul class="demos" id="tool-list">
       <li>
+        <a class="thumb" href="./src/demos/06-explorer/index.html" tabindex="-1"><img src="./thumbs/06-explorer.webp" width="640" height="360" loading="lazy" decoding="async" alt="The explorer's panel of grid metadata beside a smoke plume" /></a>
         <h3><span class="num">06 ·</span> <a class="demo" href="./src/demos/06-explorer/index.html">Explorer</a></h3>
         <p>Drop a <code>.vdb</code> or <code>.nvdb</code> file: pick a grid, see it as fog or as a traced level set, inspect its tree, histogram and slices, then save it as a quantized, compressed <code>.nvdb</code> or as a mesh.</p>
         <p class="api"><code>parseVdb</code> <code>NvdbFile</code> <code>vdbInspect</code> <code>vdbQuantize</code> <code>writeNvdb</code> <code>vdbLevelSetMesh</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/06-explorer">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/07-builder/index.html" tabindex="-1"><img src="./thumbs/07-builder.webp" width="640" height="360" loading="lazy" decoding="async" alt="A soft grey fog sphere built from a dense array in the page" /></a>
         <h3><span class="num">07 ·</span> <a class="demo" href="./src/demos/07-builder/index.html">Builder</a></h3>
         <p>Make a NanoVDB grid from a dense array in the page, quantize it to 8 bits, write a real <code>.nvdb</code> file, read it back and render it.</p>
         <p class="api"><code>vdbBuildFromDense</code> <code>vdbQuantize</code> <code>writeNvdb</code> <code>NvdbFile</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/07-builder">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/09-coarse-first/index.html" tabindex="-1"><img src="./thumbs/09-coarse-first.webp" width="640" height="360" loading="lazy" decoding="async" alt="A smoke plume after the full grid replaced its preview" /></a>
         <h3><span class="num">09 ·</span> <a class="demo" href="./src/demos/09-coarse-first/index.html">Coarse-first file</a></h3>
         <p>Bake a preview grid and the full grid into one <code>.nvdb</code>, then stream it over a throttled link with a live byte counter: the smallest complete streaming example.</p>
         <p class="api"><code>vdbBakeCoarseFirst</code> <code>vdbStreamCoarseFirst</code> <code>VDBVolumeMaterial</code></p>
@@ -127,36 +143,42 @@
     <p>Small programs to read first: one idea each, checked against ground truth in the page.</p>
     <ul class="demos" id="demo-list">
       <li>
+        <a class="thumb" href="./src/demos/01-hello-nvdb/index.html" tabindex="-1"><img src="./thumbs/01-hello-nvdb.webp" width="640" height="360" loading="lazy" decoding="async" alt="A table of voxel values read on the GPU, each one matching native NanoVDB" /></a>
         <h3><span class="num">01 ·</span> <a class="demo" href="./src/demos/01-hello-nvdb/index.html">Hello, NanoVDB</a></h3>
         <p>Load a <code>.nvdb</code>, put it in a grid pool and read 73 voxels in a three.js compute pass. Each value is compared with native NanoVDB's.</p>
         <p class="api"><code>NvdbFile</code> <code>VDBGridPool</code> <code>VDBGridNode</code> <code>vdbReadValue</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/01-hello-nvdb">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/02-cloud/index.html" tabindex="-1"><img src="./thumbs/02-cloud.webp" width="640" height="360" loading="lazy" decoding="async" alt="A white cumulus cloud ray-marched against a dark blue background" /></a>
         <h3><span class="num">02 ·</span> <a class="demo" href="./src/demos/02-cloud/index.html">Cloud</a></h3>
         <p>The shortest way to a picture: one material ray-marches a sparse fog volume with a sun, self-shadowing and live sliders.</p>
         <p class="api"><code>VDBVolumeMaterial</code> <code>VDBGridNode</code> <code>vdbProxyGeometry</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/02-cloud">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/03-gpu-read/index.html" tabindex="-1"><img src="./thumbs/03-gpu-read.webp" width="640" height="360" loading="lazy" decoding="async" alt="A table of eight voxel values read by hand-written WGSL, all matching the ground truth" /></a>
         <h3><span class="num">03 ·</span> <a class="demo" href="./src/demos/03-gpu-read/index.html">GPU read, annotated</a></h3>
         <p>The whole path in one commented file with no helper classes: the grid image goes into a storage buffer as it is, and a WGSL function walks the tree.</p>
         <p class="api"><code>NvdbFile</code> and hand-written WGSL</p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/03-gpu-read">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/04-atlas-fallback/index.html" tabindex="-1"><img src="./thumbs/04-atlas-fallback.webp" width="640" height="360" loading="lazy" decoding="async" alt="A fog sphere drawn from a decoded 3D texture inside its box" /></a>
         <h3><span class="num">04 ·</span> <a class="demo" href="./src/demos/04-atlas-fallback/index.html">Decode to a 3D texture</a></h3>
         <p>A compute pass turns a sparse grid into a dense 3D texture for three's stock volume material, and GPU grid statistics are checked against the CPU's.</p>
         <p class="api"><code>vdbDecodeToAtlas</code> <code>vdbGridStats</code> <code>vdbApplyValueTransform</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/04-atlas-fallback">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/05-embergen-sequence/index.html" tabindex="-1"><img src="./thumbs/05-embergen-sequence.webp" width="640" height="360" loading="lazy" decoding="async" alt="An orange fireball, one frame of the EmberGen sequence" /></a>
         <h3><span class="num">05 ·</span> <a class="demo" href="./src/demos/05-embergen-sequence/index.html">Sequence playback</a></h3>
         <p>A 100-frame EmberGen fire plays through one grid of the pool: each frame replaces the last in place, with a prefetch ring and no rebinding.</p>
         <p class="api"><code>VDBSequence</code> <code>pool.replace</code> <code>VDBVolumeMaterial</code></p>
         <a class="src" href="https://github.com/pmndrs/vdb/tree/main/examples/src/demos/05-embergen-sequence">source</a>
       </li>
       <li>
+        <a class="thumb" href="./src/demos/08-webgpu-smoke/index.html" tabindex="-1"><img src="./thumbs/08-webgpu-smoke.webp" width="640" height="360" loading="lazy" decoding="async" alt="A smoke plume drawn by a raw WebGPU pass" /></a>
         <h3><span class="num">08 ·</span> <a class="demo" href="./src/demos/08-webgpu-smoke/index.html">Raw WebGPU</a></h3>
         <p>No engine at all: the core's generated WGSL module in your own shader and bind group, two grids in one buffer, about 400 lines.</p>
         <p class="api"><code>VDBGridPool</code> <code>vdbModuleWgsl</code> <code>vdbModuleEntries</code></p>

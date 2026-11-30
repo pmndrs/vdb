@@ -102,6 +102,52 @@ test.describe("examples site", () => {
       expect(card.api, dir).toBeGreaterThanOrEqual(1);
       expect(card.text, dir).toBeGreaterThan(40);
     }
+    // EX1d (#60): every card has its thumbnail (a hardware capture, scripts/examples-thumbnails.mjs): a lazy image with
+    // its size and alt text, inside a link to the demo, and the file loads from the built site as a 640 x 360 picture.
+    const thumbs = await page.$$eval("ul.demos > li", async (lis) => {
+      const out = [];
+      for (const li of lis) {
+        const link = li.querySelector<HTMLAnchorElement>("a.thumb");
+        const img = link?.querySelector<HTMLImageElement>("img") ?? null;
+        const lazy = img?.getAttribute("loading") ?? "";
+        let loaded = false;
+        if (img) {
+          img.loading = "eager";
+          loaded = await img.decode().then(
+            () => true,
+            () => false,
+          );
+        }
+        out.push({
+          demo: li.querySelector<HTMLAnchorElement>("a.demo")?.getAttribute("href") ?? "",
+          link: link?.getAttribute("href") ?? "",
+          src: img?.currentSrc ?? "",
+          lazy,
+          width: img?.getAttribute("width") ?? "",
+          height: img?.getAttribute("height") ?? "",
+          alt: img?.alt ?? "",
+          loaded,
+          natural: [img?.naturalWidth ?? 0, img?.naturalHeight ?? 0],
+        });
+      }
+      return out;
+    });
+    expect(thumbs.length).toBe(DEMOS.length);
+    for (const t of thumbs) {
+      expect(t.link, t.demo).toBe(t.demo);
+      expect(t.loaded, `${t.demo}: ${t.src}`).toBe(true);
+      expect(t.natural, t.demo).toEqual([640, 360]);
+      expect([t.lazy, t.width, t.height], t.demo).toEqual(["lazy", "640", "360"]);
+      expect(t.alt.length, t.demo).toBeGreaterThan(20);
+      // Vite inlines the few images under 4 KiB as data URLs; the others are files of the site.
+      if (t.src.startsWith("data:image/webp;base64,")) continue;
+      expect(new URL(t.src).pathname.startsWith("/vdb/examples/"), t.src).toBe(true);
+      const file = await page.request.get(t.src);
+      expect(file.status(), t.src).toBe(200);
+      expect(file.headers()["content-type"], t.src).toContain("image/webp");
+      expect((await file.body()).length, t.src).toBeLessThan(64 * 1024);
+    }
+    expect(new Set(thumbs.map((t) => t.src)).size).toBe(DEMOS.length);
     expect(seen.errors.filter((e) => !/WebGPU/.test(e))).toEqual([]);
     expect(seen.outside).toEqual([]);
   });
