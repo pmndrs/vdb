@@ -27,6 +27,32 @@ for (const meta of file.grids) console.log(meta.name, meta.gridType, meta.gridCl
 const image = file.gridImage(0); // decompressed when the file is zipped
 ```
 
+### Names in the metadata
+
+`file.grids` is the file's own metadata (`NvdbGridMetadata`), and two of its fields are spelled differently from the
+rest of the library:
+
+| Metadata field | Elsewhere | |
+|---|---|---|
+| `gridType`: `'Float'`, `'Fp4'`, `'Fp8'`, `'Fp16'`, `'FpN'`, `'Half'` (NanoVDB's `GridType` names) | `'float'`, `'fp4'`, `'fp8'`, `'fp16'`, `'fpn'`, `'half'`: `pool.types`, `vdbModuleWgsl({ types })`, `VDBGridNode`'s `types`, `vdbQuantize`'s mode | `nvdbPoolType(meta)` converts; it returns `null` for a type the pool does not hold |
+| `name` | `gridName`: the build option (`vdbBuildFromDense({ gridName })`) and `VDBBuiltGrid.gridName` | the same string |
+
+`vdbInspect(image).gridType` uses the metadata spelling too. Nothing is renamed in 0.2.
+
+{/* snippet: nvdb-names */}
+```ts
+import { vdbModuleWgsl, type VDBGridTypeName } from '@pmndrs/vdb';
+import { nvdbPoolType } from '@pmndrs/vdb/tools';
+
+// The file says 'Float', 'Fp8', 'FpN'; pools and modules say 'float', 'fp8', 'fpn'.
+const types: VDBGridTypeName[] = [];
+for (const meta of file.grids) {
+    const type = nvdbPoolType(meta); // null for a grid the pool does not hold (Vec3f, ...)
+    if (type && !types.includes(type)) types.push(type);
+}
+const wgsl = vdbModuleWgsl({ slot: { group: 0, firstBinding: 0 }, types, profile: 'sample' });
+```
+
 `NvdbFile` loads Float, Fp4, Fp8, Fp16, FpN and Half grids. It is the one reader: there is no separate `readNvdb`, so use
 `NvdbFile` for bytes you already hold (`fromArrayBuffer`, or `fromURL` for a fetch) and `readNvdbStream` for a stream.
 Native `nanovdb_convert` writes Float, Fp8 and FpN; `vdbQuantize(image, 'fp4' | 'fp16' | 'half')` makes the others (native

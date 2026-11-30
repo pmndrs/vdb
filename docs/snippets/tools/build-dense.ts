@@ -2,6 +2,14 @@
 import { vdbBuildFromDense, vdbInspect, writeNvdb } from '@pmndrs/vdb/tools';
 // #endregion
 
+export function buildDenseXFastest(density: Float32Array, nx: number, ny: number, nz: number): Uint32Array {
+    // #region build-dense-x-fastest
+    // density[x + nx * (y + ny * z)]: a 3D texture's order, a simulation's array. Read in place, no transposed copy.
+    const image = vdbBuildFromDense(density, [nx, ny, nz], { layout: 'x-fastest', gridName: 'density' });
+    // #endregion
+    return image;
+}
+
 export function buildDense(): ArrayBuffer {
     // #region build-dense
     const dims: [number, number, number] = [64, 64, 64];

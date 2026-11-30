@@ -69,7 +69,7 @@ export {
   VDB_HALF_LEAF_CODEC,
   VDB_VEC3F_LEAF_CODEC,
 } from "./nanovdb/index.js";
-export type { VDBBuildFromDenseOptions, VDBBuildFromLeavesOptions, VDBBuiltGrid, VDBLeafCodec } from "./nanovdb/index.js";
+export type { VDBBuildFromDenseOptions, VDBBuildFromLeavesOptions, VDBBuiltGrid, VDBDenseLayout, VDBLeafCodec } from "./nanovdb/index.js";
 
 /**
  * Quantize a FLOAT grid image to Fp4/Fp8/Fp16/FpN (per-leaf min/quantum + packed codes) or Half (raw IEEE
@@ -105,7 +105,7 @@ export { vdbInspect } from "./nanovdb/index.js";
 export type { VDBInspectReport } from "./nanovdb/index.js";
 
 /** `.nvdb` files: read (whole or streamed), write, and the coarse-first bake (K4.16). */
-export { NvdbFile, NvdbCodec, NVDB_SUPPORTED_GRID_TYPES } from "./nvdb-file.js";
+export { NvdbFile, NvdbCodec, NVDB_SUPPORTED_GRID_TYPES, nvdbPoolType } from "./nvdb-file.js";
 export type { NvdbGridMetadata } from "./nvdb-file.js";
 export { writeNvdb } from "./nanovdb/index.js";
 export type { WriteNvdbOptions } from "./nanovdb/index.js";

@@ -115,6 +115,7 @@ import {
   type TileInput,
   type TileValue,
   type UpperNode,
+  type VDBDenseLayout,
 } from "./tree.js";
 
 /** Options of {@link vdbBuildFromDense}. */
@@ -148,6 +149,13 @@ export interface VDBBuildFromDenseOptions {
    * Default true: a dense build has no native topology to keep.
    */
   collapse?: boolean;
+  /**
+   * How `values` is laid out (P1.17). `'x-major'` (default): `idx = (x * ny + y) * nz + z`, z fastest.
+   * `'x-fastest'`: `idx = x + nx * (y + ny * z)`, the order of a 3D texture and of most simulation arrays; the
+   * array is read in place (no transposed copy) and the image equals the one built from the transposed array, byte
+   * for byte.
+   */
+  layout?: VDBDenseLayout;
 }
 
 /** Grid classes the serializer writes (NanoVDB `GridClass`). */
@@ -184,11 +192,12 @@ const GRID_CLASS_ID: Record<GridClassName, number> = {
 
 /**
  * Builds a complete FLOAT NanoVDB grid image from a dense array of shape
- * `[nx,ny,nz]` (x-major: idx = (x*ny + y)*nz + z).
+ * `[nx,ny,nz]` (x-major: idx = (x*ny + y)*nz + z; `layout: 'x-fastest'` reads
+ * idx = x + nx*(y + ny*z) instead).
  *
  * @param values The dense values, `nx * ny * nz` of them.
  * @param dims Voxels per axis `[nx, ny, nz]`.
- * @param opts Origin, voxel size, background, activity rule, name, class and collapsing.
+ * @param opts Origin, voxel size, background, activity rule, name, class, collapsing and the array layout.
  */
 export function vdbBuildFromDense(
   values: Float32Array,
@@ -220,6 +229,10 @@ export function vdbBuildFromDenseDetailed(
     );
   }
 
+  const layout = opts.layout ?? "x-major";
+  if (layout !== "x-major" && layout !== "x-fastest") {
+    throw new VDBToolsError("VDB_BAD_OPTION", `vdbBuildFromDense: unknown layout "${String(layout)}" (expected "x-major" or "x-fastest")`);
+  }
   const origin = opts.origin ?? [0, 0, 0];
   const voxelSizeXYZ = voxelSizeVec3(opts.voxelSize, "vdbBuildFromDense");
   const background = opts.background ?? 0;
@@ -242,6 +255,7 @@ export function vdbBuildFromDenseDetailed(
     background,
     activeThreshold: opts.activeThreshold,
     collapse: opts.collapse ?? true,
+    layout,
   });
 
   const image = layoutGrid(tree, codec, {

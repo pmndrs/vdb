@@ -3,6 +3,12 @@
 Appendix of [P1-15-12](./P1-15-12.md) (2026-11-29). Drafted by a read-only pass over pmndrs/pathtracer main `06488fa`;
 nothing here was run in that repo. The handoff has the short version.
 
+**Corrected 2026-11-30 (P1.17, issue #70)** against what the integration built
+([pmndrs/pathtracer PR #73](https://github.com/pmndrs/pathtracer/pull/73), branch `nanovdb-grid-source`). Four errors of
+the first version are fixed in place and marked "P1.17": the slab check (1.8), the browser / Node split of the
+`vdb-nanovdb` module (1.7, 2), the `PtNanovdbSync` sketch (1.5) and the reference PFMs of the gate (3). The rest is the
+draft as written; where it and PR #73 disagree, the PR is right.
+
 Audience: a coding session working IN pmndrs/pathtracer, on top of main `06488fa`. Nothing here edits `@pmndrs/vdb`.
 Line numbers are `main:<file>` at `06488fa` (read with `git show main:<file>`); they will drift, so grep the quoted text.
 The pathtracer's `CLAUDE.md` rules apply (kernel text byte-identical when the setting is off: `node bench/size-snapshot.ts <dir>` before and after, then `diff -rq`; `--args` takes one `k=v` token each; no timings from a loaded machine).
@@ -181,17 +187,21 @@ export const PT_NANOVDB_SLOT = { group: 2, firstBinding: 16 /* PT_VOLUME_BINDING
 
 /** Keeps a kernel's io bind group in step with the pool: update first, rebuild when the buffer changed. */
 export class PtNanovdbSync {
-  private seen = -1;
+  private seen: number | null = null;
   constructor(readonly pool: PtNanovdbPool) {}
   /** Call at the top of `encode`, before any bind group is built or reused this frame. True = rebuild the io group. */
   update(encoder: GPUCommandEncoder): boolean {
     this.pool.update(encoder); // CLAUDE trap (vdb): update BEFORE building bind groups; a growth replaces pool.buffer
-    const moved = this.pool.version !== this.seen;
+    const moved = this.seen !== null && this.pool.version !== this.seen;
     this.seen = this.pool.version;
     return moved;
   }
 }
 ```
+
+P1.17: the first version of this sketch started with `seen = -1` and so reported "moved" on the first frame: the io
+group, which the kernel builds lazily on that frame anyway, was thrown away and built twice. `null` means "no group
+built against this pool yet"; only a later change of `version` (a growth replaced the buffer) asks for a rebuild.
 
 ### 1.6 Megakernel and wavefront
 
@@ -261,13 +271,21 @@ Your loops (`render()` in the adapter, adapters/pt-megakernel/index.ts:518+, and
 
 Pool lifetime lives in the adapter (it owns `device`: `load()` line 359, `gpu.device` at 518):
 
+P1.17: this module is loaded by the browser pages, so it must import nothing from Node (`node:fs`, `node:path`): the
+script that writes `.nvdb` files is a separate Node-only file, `vdb-nanovdb-bake.ts` (section 2), which imports from
+this one. The first version of this guide put both halves in `vdb-nanovdb.ts`.
+
 ```ts
-// bench/scenes/volumes/vdb-nanovdb.ts (new; browser-safe)
+// bench/scenes/volumes/vdb-nanovdb.ts (new; browser-safe: no node: imports)
 import { VDBGridPool, vdbCheckModule, vdbModuleWgsl, type VDBSlotModuleOptions } from '@pmndrs/vdb';
 import { NvdbFile, vdbBrickMajorant, vdbBuildFromDense } from '@pmndrs/vdb/tools';
 import type { SceneVolumes } from '../volumes.ts';
 
-/** x fastest (`i + nx (j + ny k)`, the pathtracer's arrays) -> x-major (`(i ny + j) nz + k`, vdbBuildFromDense). */
+/**
+ * x fastest (`i + nx (j + ny k)`, the pathtracer's arrays) -> x-major (`(i ny + j) nz + k`, vdbBuildFromDense).
+ * With a @pmndrs/vdb that has P1.17 this copy is not needed: `vdbBuildFromDense(density, res, { layout: 'x-fastest' })`
+ * reads the array in place and gives the same image byte for byte.
+ */
 export function toXMajor(density: Float32Array, [nx, ny, nz]: readonly [number, number, number]): Float32Array {
   const out = new Float32Array(density.length);
   for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out[(i * ny + j) * nz + k] = density[i + nx * (j + ny * k)]!;
@@ -349,7 +367,7 @@ Adapter changes (index.ts):
 
 - Text level (`volume-wgsl.test.ts`, pattern of lines 41-60): nanovdb text contains `@group(2) @binding(16) var<storage, read> vdbPool`, `vdbSample(`, (brick) `vdbMajorantInit(`, no `texture_3d`, no `ptVolMaj`, `balanced()`, `declaredIdentifiers` not in `RESERVED`; `build(gridded)` and `build(bricked)` text equals the pre-change text (no new `ptVolGridId` in dense mode). The test needs a module text: add `@pmndrs/vdb` as a devDependency of `packages/pathtracer` and call `vdbModuleWgsl`, or paste a fixed small module in a test constant.
 - Default kernels byte-identical: `node bench/size-snapshot.ts /tmp/before` on main, apply, `node bench/size-snapshot.ts /tmp/after`, `diff -rq` (empty except new variant files from 1.9).
-- `vol-grid-slab` closed form (`expected` mean 0.49703 in the scene, tolerance in scenes/volumes/index.ts; `docs/internal/design/volumes.md:60-70`): `node bench/adapters/matrix.ts --renderers pt-megakernel --scenes vol-grid-slab --spp 1024 --name nvdb-slab --extra pt_grid_source=nanovdb`, then `node bench/adapters/pt-agreement.ts --report nvdb-slab` (it applies the scene's analytic expectation). Repeat with `pt_volume_majorant=brick`.
+- `vol-grid-slab` closed form (`expected` mean 0.49703 in the scene, tolerance in scenes/volumes/index.ts; `docs/internal/design/volumes.md:60-70`): `node bench/adapters/matrix.ts --renderers pt-megakernel --scenes vol-grid-slab --spp 1024 --name nvdb-slab --extra pt_grid_source=nanovdb`, then `node bench/adapters/nanovdb-check.ts --expect nvdb-slab` (the scene's analytic expectation, `expectationOf` of `pt-agreement.ts`). Repeat with `pt_volume_majorant=brick`. P1.17: the first version said `pt-agreement.ts --report nvdb-slab`; that throws on `vol-grid-slab`, because `--report` loads the 4096 spp pbrt and Mitsuba PFMs of every cell and this scene's Mitsuba reference is not usable (its `gridvolume` clamps outside the cell centres: 0.49222 against the closed form 0.49703). PR #73 added `nanovdb-check.ts` for scenes without references; its `--pair <a>,<b>` is the relMSE of two grid sources.
 - `vol-cl-cloud256` same seed, dense vs nanovdb, relMSE <= 1e-5: `node bench/scenes/volumes/cloud-grid.ts`, then `matrix.ts --scenes vol-cl-cloud256 --spp 64 --name nvdb-cl-a --extra pt_volume_majorant=brick` and `--name nvdb-cl-b --extra pt_volume_majorant=brick,pt_grid_source=nanovdb`, then `node bench/metrics/compare.ts <a>.pfm <b>.pfm` (prints relMSE). Do not expect bit-identity (corner segments, summation order); the wavefront-vs-megakernel gate is separate (`wf-p5-check`, 1.9).
 - Storage buffers: 1.3 table; `pt-outputs-check check=budget`.
 
@@ -367,16 +385,16 @@ Adapter changes (index.ts):
 
 The references (`bench/references/vol-vdb-smoke/{pbrt-v4-cpu,mitsuba3-llvm_ad_rgb}-*spp.pfm`) were rendered from the dense `vdb-smoke.f32` (60 x 115 x 60, peak 5.38671875 before normalisation; `vdb-smoke.json`). The `.nvdb` must reproduce those 414,000 f32 voxels exactly, in the same index space: `vdbBuildFromDense` with the default `origin [0,0,0]` and `background 0` puts voxel `(i, j, k)` of the array at index `(i, j, k)`, so `gridWorldToIndex(resolution, bounds, transform)` (volume.ts:442) is unchanged and the pool's own map is never used.
 
-Script `bench/scenes/volumes/vdb-nanovdb.ts` (CLI half of the module in 1.7; follows `vdb-grid.ts` conventions: Node-only main guarded by `import.meta.url === process.argv[1]`, output into `GENERATED_DIR`, git-ignored derivative of the CC BY-SA sample):
+Script `bench/scenes/volumes/vdb-nanovdb-bake.ts` (P1.17: its own Node-only file, not the CLI half of the browser module in 1.7, which cannot import `node:fs`; it follows `vdb-grid.ts` conventions: main guarded by `import.meta.url === process.argv[1]`, output into `GENERATED_DIR`, git-ignored derivative of the CC BY-SA sample):
 
 ```ts
-// node bench/scenes/volumes/vdb-nanovdb.ts [<name> ...]     default: vdb-smoke   (reads generated/volumes/<name>.{f32,json}, writes <name>.nvdb)
+// node bench/scenes/volumes/vdb-nanovdb-bake.ts [<name> ...]     default: vdb-smoke   (reads generated/volumes/<name>.{f32,json}, writes <name>.nvdb)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NvdbFile, vdbBuildFromDense, vdbReadValueF32Cpu, writeNvdb } from '@pmndrs/vdb/tools';
 import { GENERATED_DIR } from './vdb-grid.ts';
-import { toXMajor } from './vdb-nanovdb.ts'; // (same file in practice: keep toXMajor exported above main)
+import { toXMajor } from './vdb-nanovdb.ts'; // the browser-safe module of 1.7 (this file is the only one with node: imports)
 
 export function bakeNvdb(name: string): { file: string; voxels: number; bytes: number } {
   const meta = JSON.parse(readFileSync(join(GENERATED_DIR, `${name}.json`), 'utf8')) as { resolution: [number, number, number] };
@@ -402,7 +420,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 }
 ```
 
-Notes: `Object.is` so a `-0` or NaN cannot slip through (the f32 values are non-negative, zeros are +0). Run order: `node bench/scenes/volumes/vdb-grid.ts` then `node bench/scenes/volumes/vdb-nanovdb.ts vdb-smoke`. Put the same check in a vitest (`vdb-nanovdb.test.ts`, `describe.skipIf(!existsSync(<f32>))`, in-process: no child process is needed once P1.11 lands) and add `P1.8` to your TASKS. Our own test of the same property is `packages/vdb/test/p1/contract.test.ts` ("P1.8 (our side)"), which also compares our rebuild of the `.f32` with your generated one (bit for bit). `vdbReadValueF32Cpu` is public in `@pmndrs/vdb/tools` since 0.2.0 (renamed from `vdbReadValueF32`; CHANGELOG "Breaking (0.2.0, D36)").
+Notes: `Object.is` so a `-0` or NaN cannot slip through (the f32 values are non-negative, zeros are +0). Run order: `node bench/scenes/volumes/vdb-grid.ts` then `node bench/scenes/volumes/vdb-nanovdb-bake.ts vdb-smoke`. Put the same check in a vitest (`vdb-nanovdb-bake.test.ts`, `describe.skipIf(!existsSync(<f32>))`, in-process: no child process is needed once P1.11 lands) and add `P1.8` to your TASKS. Our own test of the same property is `packages/vdb/test/p1/contract.test.ts` ("P1.8 (our side)"), which also compares our rebuild of the `.f32` with your generated one (bit for bit). `vdbReadValueF32Cpu` is public in `@pmndrs/vdb/tools` since 0.2.0 (renamed from `vdbReadValueF32`; CHANGELOG "Breaking (0.2.0, D36)").
 
 ---
 
@@ -412,11 +430,12 @@ Acceptance (TASKS P1.9): at 4096 spp relMSE vs pbrt <= 4.84e-5, image mean withi
 
 How such gates run here:
 
-1. Assets: `node bench/scenes/volumes/vdb-grid.ts` (the `.f32`), `node bench/scenes/volumes/vdb-nanovdb.ts` (the `.nvdb`).
+0. References (P1.17: the first version did not say this). The 4096 spp PFMs `bench/references/vol-vdb-smoke/{pbrt-v4-cpu,mitsuba3-llvm_ad_rgb}-4096spp.pfm` are git-ignored and may be absent in a fresh checkout or worktree: steps 3 and 4 then fail on a missing file, not on the gate. Render them first with `node bench/references/render.ts --scenes vol-vdb-smoke --renderers pbrt,mitsuba --spp 4096` (needs pbrt-v4 and Mitsuba 3 installed), or copy them from a checkout that has them. Re-rendered references have their own noise: quote the pbrt-vs-Mitsuba floor of the set you used (PR #73 re-rendered on 2026-11-30 and kept 4.84e-5).
+1. Assets: `node bench/scenes/volumes/vdb-grid.ts` (the `.f32`), `node bench/scenes/volumes/vdb-nanovdb-bake.ts` (the `.nvdb`).
 2. Own render at 4096 spp with snapshots (the competitor page; settings by `--extra pt_*`):
    `node bench/adapters/matrix.ts --renderers pt-megakernel --scenes vol-vdb-smoke --spp 4096 --snapshots 16,64,256,1024 --name vdb-smoke-nvdb --extra pt_grid_source=nanovdb,pt_volume_outputs=1`
    (`pt_volume_outputs=1` adds the per-pixel `stdError` plane, `ptDecodeVolumeOutputs`, used for the SE below; it keeps the beauty image bit-identical.)
-3. Agreement table (relMSE with eps 1e-2 against pbrt and Mitsuba 4096 spp, the floor, relBias): `node bench/adapters/pt-agreement.ts --report vdb-smoke-nvdb`. Gate: `relMSE(pbrt) <= 4.84e-5`.
+3. Agreement table (relMSE with eps 1e-2 against pbrt and Mitsuba 4096 spp, the floor, relBias): `node bench/adapters/pt-agreement.ts --report vdb-smoke-nvdb` (needs both PFMs of step 0). Gate: `relMSE(pbrt) <= 4.84e-5`. As built, `node bench/adapters/vdb-gate.ts --report vdb-smoke-nvdb` runs this gate and step 4 together; it needs the pbrt PFM (it says how to render it when missing) and prints the Mitsuba rows only when that PFM exists.
 4. Mean within 2 SE: not computed by `pt-agreement.ts`. Add a small script `bench/adapters/vdb-gate.ts` next to `vdb-eqspp.ts` (same `compareImages` / `readPFM` imports, same `bench/references/vol-vdb-smoke/pbrt-v4-cpu-4096spp.pfm`). Sketch: `se = sqrt(sum_p stdError_p^2) / P` per channel from the decoded outputs (ours), `|mean_ours - mean_pbrt| <= 2 * se` per channel. Ambiguity: pbrt's own noise at 4096 spp is ignored by that SE; the suggestion is to add the pbrt-vs-Mitsuba floor in quadrature or to also gate against the mean of the two references (as `vdb-eqspp.ts` does). Pros/cons: ignoring it is stricter on us; adding it hides a small bias. Pick one and write it in the gate's header.
 5. One storage binding: the text test of 1.8 (exactly one `var<storage` in group 2 for grid data, no `texture_3d`) plus the layout test: `createBindGroupLayout` entries of the io group contain a single `buffer.type === 'read-only-storage'` at binding 16 for volume data.
 6. Wavefront vs megakernel per pixel: `node bench/runner/run.ts --page wf-p5-check --args cases=vol-vdb-smoke-nanovdb,vol-vdb-smoke-nanovdb-brick variants=plain,inline spp=16 tol=7e-5` (the page's metric is the pixel's largest |difference| over its largest component; `tol` default is 1e-5; CLAUDE.md:449 quotes 7e-5 as the allowed worst case, 1e-6 typical). Same page: `timing=1 rounds=5` for the ABBA ratio (best effort; the quiet pass owns numbers).
@@ -600,7 +619,7 @@ Run on the Windows machine (quiet: plugged in, card under ~55 C, no other GPU ap
 1. `node bench/runner/run.ts --page kernel-compile --gpu nvidia --timeout 3600000 --args prefix=plain,vol-grid repeat=5` (adds `vol-grid-nanovdb*` next to `vol-grid`, `vol-grid-brick`, `vol-grid-brick-decomp` and the `plain` anchor, same device and run).
 2. `node bench/runner/run.ts --page kernel-compile --gpu nvidia --timeout 3600000 --args set=wavefront prefix=wf-plain,wf-vol-grid repeat=5`.
 3. Cache check per W18 step 3 (`notes.table.cold_ms_per_repeat` flat, warm far below cold).
-4. Runtime: `node bench/assets/fetch.ts --only vdb-smoke-sample && node bench/scenes/volumes/vdb-grid.ts && node bench/scenes/volumes/vdb-nanovdb.ts && node bench/scenes/volumes/cloud-grid.ts`, then `node bench/runner/run.ts --page wf-p5-check --gpu nvidia --timeout 1800000 --args cases=vol-vdb-smoke-nanovdb,vol-vdb-smoke-nanovdb-brick,vol-grid-cloud-nanovdb-residual variants=plain,inline spp=64 timing=1 rounds=5 tol=7e-5`. W18 step 4 used to skip `vol-vdb-*` (they needed Mac-derived files); with P1.11 the machine builds them itself. If a case's megakernel/wavefront ratio is more than ~1.5x the Mac's, W18's dawn.node `--dawn vulkan` vs `--dawn d3d12` method applies, and `dump_shaders` for `vec2u` loop counters: the new loops are literal-bounded (`for (i < 4u)` in `vdbMajorantNext`, the existing 4096 caps around it), but the check is what proves it on DXC.
+4. Runtime: `node bench/assets/fetch.ts --only vdb-smoke-sample && node bench/scenes/volumes/vdb-grid.ts && node bench/scenes/volumes/vdb-nanovdb-bake.ts && node bench/scenes/volumes/cloud-grid.ts`, then `node bench/runner/run.ts --page wf-p5-check --gpu nvidia --timeout 1800000 --args cases=vol-vdb-smoke-nanovdb,vol-vdb-smoke-nanovdb-brick,vol-grid-cloud-nanovdb-residual variants=plain,inline spp=64 timing=1 rounds=5 tol=7e-5`. W18 step 4 used to skip `vol-vdb-*` (they needed Mac-derived files); with P1.11 the machine builds them itself. If a case's megakernel/wavefront ratio is more than ~1.5x the Mac's, W18's dawn.node `--dawn vulkan` vs `--dawn d3d12` method applies, and `dump_shaders` for `vec2u` loop counters: the new loops are literal-bounded (`for (i < 4u)` in `vdbMajorantNext`, the existing 4096 caps around it), but the check is what proves it on DXC.
 5. Optional: `--gpu intel`, `repeat=3`.
 
 Judge "within its W18 class": per kernel, cold median and bytes next to the corresponding dense variant on the same run (ratio, not absolute: W18's own rule), and the three-way verdict above for the heaviest nanovdb megakernel. Record in TASKS (P1.13 and V1.8 rows): device, driver, Chrome version, load/temperature, the table (variant, bytes, cold min/median/max, warm), the step 4 ratios, one-line verdict; any new Windows trap goes into CLAUDE.md with the `Windows:` prefix.

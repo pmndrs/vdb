@@ -19,6 +19,7 @@ export {
   vdbBuildFromLeavesDetailed,
 } from "./serialize.js";
 export type { VDBBuildFromDenseOptions, VDBBuildFromLeavesOptions, VDBBuiltGrid } from "./serialize.js";
+export type { VDBDenseLayout } from "./tree.js";
 export { writeNvdb } from "./write-nvdb.js";
 export type { WriteNvdbOptions } from "./write-nvdb.js";
 export type { VDBLeafCodec } from "./leaf-codec.js";
