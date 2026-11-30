@@ -224,6 +224,15 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    */
   mlpReach: "grid" | "world";
   /**
+   * K7.4d-a (issue #66): the boxes of the `'neural'` / `'mlp'` feature levels (EXPERIMENTAL). `'voxel'` (default, K6.3,
+   * his): level k is a box of 2^k VOXELS per axis, while its input is log(1 + σ h 2^k) with h the largest voxel side, so
+   * on a last cascade with non-cubic voxels (each axis snaps to its own power of two) the box is narrower than its input
+   * says. `'cubic'`: the chain starts with an anisotropic step (2^e voxels per axis, `tools/frame/mlp.ts`
+   * `vdbFrameMlpCubicReduce`), so every level is a cube of side h 2^k; level 0 is read from the chain too. With cubic
+   * voxels the two are the same chain. An A/B setting (K7-4d-a handoff); DECISIONS changes only after the A/B.
+   */
+  mlpFeatures: "voxel" | "cubic";
+  /**
    * Issue #2 step 2: how the slice march (both lightings) reads the density. `'trilinear'` (default): the source's
    * filter. `'stochastic'` (Pharr et al. 2024): at lod 0 one voxel of the trilinear cell, picked with its weight from
    * three uniforms per sub-step (`vdbFrameRand3`: the froxel, the volume and step, the frame id), so a sparse source
@@ -298,6 +307,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     ambientPhaseFrame: "isotropic",
     mlpRuntime: "generic",
     mlpReach: "world",
+    mlpFeatures: "voxel",
     densityFilter: "trilinear",
     msExit: "isotropic",
     occlusion: true,

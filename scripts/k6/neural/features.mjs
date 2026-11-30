@@ -109,27 +109,110 @@ export const buildMips = (grid, data, count = Math.ceil(Math.log2(Math.max(grid.
   return levels;
 };
 
+// K7.4d-a: the core's cubic feature chain (`mlpFeatures: 'cubic'`, tools/frame/mlp.ts `vdbFrameMlpCubicReduce` /
+// `vdbFrameMlpCubicSizes` / `vdbFrameMlpCubicTexel`) of a grid with non-cubic voxels: level 0 is the box mean of
+// 2^e voxels per axis (e = log2(unit / voxel): a cube of the largest voxel side), every level after it the 2 x 2 x 2 box
+// of the one before. Returns levels { resolution, size, data } for getFeatures (the march still reads the grid itself).
+// Cubic voxels: the levels of buildMips.
+export const cubicReduce = (grid) => grid.voxel.map((v) => Math.max(0, Math.round(Math.log2(grid.unit / v))));
+
+export const buildCubicMips = (grid, data) => {
+  const r = grid.resolution;
+  const e = cubicReduce(grid);
+
+  if (e.every((v) => v === 0)) {
+    return buildMips(grid, data);
+  }
+
+  const n = e.map((v) => 1 << v);
+  let size = e.map((v) => Math.max(1, r >> v));
+  const first = new Float32Array(size[0] * size[1] * size[2] * 2);
+
+  for (let z = 0; z < size[2]; z++) {
+    for (let y = 0; y < size[1]; y++) {
+      for (let x = 0; x < size[0]; x++) {
+        for (let channel = 0; channel < 2; channel++) {
+          let sum = 0;
+
+          for (let k = 0; k < n[2]; k++) {
+            for (let j = 0; j < n[1]; j++) {
+              for (let i = 0; i < n[0]; i++) {
+                const sx = Math.min(x * n[0] + i, r - 1);
+                const sy = Math.min(y * n[1] + j, r - 1);
+                const sz = Math.min(z * n[2] + k, r - 1);
+
+                sum += data[(sx + (sy + sz * r) * r) * 2 + channel];
+              }
+            }
+          }
+
+          first[(x + (y + z * size[1]) * size[0]) * 2 + channel] = sum / (n[0] * n[1] * n[2]);
+        }
+      }
+    }
+  }
+
+  const levels = [{ resolution: Math.max(...size), size, data: first }];
+
+  while (levels.length < 9 && size.some((v) => v > 1)) {
+    const source = levels[levels.length - 1];
+    const from = source.size;
+    const to = from.map((v) => Math.max(1, v >> 1));
+    const target = new Float32Array(to[0] * to[1] * to[2] * 2);
+
+    for (let z = 0; z < to[2]; z++) {
+      for (let y = 0; y < to[1]; y++) {
+        for (let x = 0; x < to[0]; x++) {
+          for (let channel = 0; channel < 2; channel++) {
+            let sum = 0;
+
+            for (let i = 0; i < 8; i++) {
+              const sx = Math.min(x * 2 + (i & 1), from[0] - 1);
+              const sy = Math.min(y * 2 + ((i >> 1) & 1), from[1] - 1);
+              const sz = Math.min(z * 2 + ((i >> 2) & 1), from[2] - 1);
+
+              sum += source.data[(sx + (sy + sz * from[1]) * from[0]) * 2 + channel];
+            }
+
+            target[(x + (y + z * to[1]) * to[0]) * 2 + channel] = sum / 8;
+          }
+        }
+      }
+    }
+
+    size = to;
+    levels.push({ resolution: Math.max(...to), size: to, data: target });
+  }
+
+  return levels;
+};
+
 // NOTE Linear filter with the edge texels clamped, the same as sampleTiles of the shader
 // (hardware bilinear in a slice, manual linear between slices). out gets (extinction, absorption).
+// K7.4d-a: a level may have its own texel count per axis (`size`: a mip of the core's cubic feature chain on a non-cubic
+// cascade); without it the level is a cube of `resolution` texels.
 export const sampleLevel = (level, u, v, w, out) => {
   featureWork.lookups++;
 
   const { resolution, data } = level;
-  const fx = Math.min(Math.max(u * resolution, 0.5), resolution - 0.5) - 0.5;
-  const fy = Math.min(Math.max(v * resolution, 0.5), resolution - 0.5) - 0.5;
-  const fz = w * resolution - 0.5;
+  const rx = level.size ? level.size[0] : resolution;
+  const ry = level.size ? level.size[1] : resolution;
+  const rz = level.size ? level.size[2] : resolution;
+  const fx = Math.min(Math.max(u * rx, 0.5), rx - 0.5) - 0.5;
+  const fy = Math.min(Math.max(v * ry, 0.5), ry - 0.5) - 0.5;
+  const fz = w * rz - 0.5;
   const x0 = Math.floor(fx);
   const y0 = Math.floor(fy);
-  const z0 = Math.min(Math.max(Math.floor(fz), 0), resolution - 1);
-  const x1 = Math.min(x0 + 1, resolution - 1);
-  const y1 = Math.min(y0 + 1, resolution - 1);
-  const z1 = Math.min(z0 + 1, resolution - 1);
+  const z0 = Math.min(Math.max(Math.floor(fz), 0), rz - 1);
+  const x1 = Math.min(x0 + 1, rx - 1);
+  const y1 = Math.min(y0 + 1, ry - 1);
+  const z1 = Math.min(z0 + 1, rz - 1);
   const bx = fx - x0;
   const by = fy - y0;
   const bz = Math.min(Math.max(fz - z0, 0), 1);
 
   for (let channel = 0; channel < 2; channel++) {
-    const at = (x, y, z) => data[(x + (y + z * resolution) * resolution) * 2 + channel];
+    const at = (x, y, z) => data[(x + (y + z * ry) * rx) * 2 + channel];
     const slice = (z) => {
       const a = at(x0, y0, z) + (at(x1, y0, z) - at(x0, y0, z)) * bx;
       const b = at(x0, y1, z) + (at(x1, y1, z) - at(x0, y1, z)) * bx;

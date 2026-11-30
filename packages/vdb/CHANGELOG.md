@@ -545,6 +545,13 @@ the behaviour described above and may change or go in any release. Listed for pe
   `brickMarkStats` gives every kernel its own section of the marks buffer and counts the marks per kernel
   (`vdbSparseBrickCacheInfo(source).kernelMarks`) without changing the residency or the images. The frame kernels name
   themselves to the source (`source.wgsl({ brickKernel })`, internal). Off, nothing changes.
+- Core (K7.4d-a, internal A/B setting, default off): `mlpFeatures: 'voxel' | 'cubic'` (`VDBFrameInternalSettings`,
+  `core/internal`). The inputs of `multipleScattering: 'neural'` / `'mlp'` are box means at one length per level (h 2^k,
+  h the largest voxel side of the last shadow-grid cascade), but the boxes were 2^k voxels per axis, and the cascade's
+  voxels are not cubes when the casters' box is not (each axis snaps to its own power of two). `'cubic'` starts the
+  feature chain with an anisotropic step, so every level is a cube of side h 2^k, and reads level 0 from the chain too
+  (grey and spectral, both evaluators). Default `'voxel'` is the former chain: frames do not move. With cubic voxels the
+  two are the same chain (K7-4d-a handoff).
 - Internal, no API change (K6.R2): the K6.R reference renderer (`core/internal`) samples an equirect environment map by
   next-event estimation combined with the phase-sampled escape (multiple importance sampling; setting
   `environmentSampling`, default `'mis'`): his sky-midday reference converges ~600–2000× faster per sample. The

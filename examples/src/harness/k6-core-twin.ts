@@ -115,6 +115,8 @@ export type TwinMutation =
   | "mlp-depth"
   // K6.Nb: the twin reads 'grid' reaches while the kernel runs `?mlpReach=world` (and the other way round)
   | "mlp-reach"
+  // K7.4d-a: the twin reads the K6.3 chain while the kernel runs the cubic one (?mlpFeatures=cubic on non-cubic voxels)
+  | "mlp-cubic"
   // K6.Nb `?mlpExtra=g`: the twin's anisotropy input off by 0.3; K6.Nb2 `?mlpExtra=phase`: its g2 input off by 0.3
   | "mlp-g"
   | "mlp-phase"

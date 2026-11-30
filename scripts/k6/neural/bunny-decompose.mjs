@@ -26,7 +26,10 @@
 //              K7.4d (issue #16): --net=<train.mjs --json network> runs that network on the dumped inputs (the CPU twin,
 //              last cascade) in place of the kernel's read-back stack: a candidate's network term and, from the shipped
 //              network's CPU column, the frame it would render, with no new dump or targets (--brief: one line;
-//              --classes: the candidate per direct-depth class; --cubic: with the inputs of a cubic feature chain)
+//              --classes: the candidate per direct-depth class; --cubic: with the inputs of a cubic feature chain,
+//              emulated by regridding the dumped medium; K7.4d-a --chain: with the core's cubic chain itself built on
+//              the CPU from the dumped grid (`mlpFeatures: 'cubic'`: features.mjs buildCubicMips). A dump made with
+//              `--query=mlpFeatures=cubic` holds that chain already (its `reduce`), and the table reads it as is.)
 //
 // The oracle's frame bias columns (all against the exact Σ (ss + α E) of dipole-oracle.mjs):
 //   exit      ss exact + α F(x) / 4π                 the isotropic exit with a perfect fluence at x (dipole-oracle 'iso')
@@ -40,7 +43,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { buildMips, createNetwork, createRandom, getFeatures, marchShadow, neuralHidden, neuralInputs, readNetworkModule, runNetwork } from './features.mjs';
+import { buildCubicMips, buildMips, createNetwork, createRandom, getFeatures, marchShadow, neuralHidden, neuralInputs, readNetworkModule, runNetwork } from './features.mjs';
 import { canonicalPhase, inputSpec } from './inputs.mjs';
 import { loadAsset, sceneDef } from './oracle-assets.mjs';
 import { createTraceScene, estimateScatteredFluence } from './trace.mjs';
@@ -449,7 +452,7 @@ async function targets() {
   const net = readNetworkModule(readFileSync(path.join(ROOT, 'packages/vdb/src/tools/frame/neural-weights.ts'), 'utf8'));
   const last = cascades.length - 1;
   const grid = { resolution: r, voxel: dump.voxel, min: dump.min, size: dump.size, unit: Math.max(...dump.voxel) };
-  const levels = [{ resolution: r, data: pairs(dump.grid) }, ...dump.mips.map((m) => ({ resolution: m.size[0], data: pairs(m.data) }))];
+  const { march: levels, feature } = dumpLevels(dump, r);
   const reach = dump.reach && dump.reach.shift !== 0 ? dump.reach : null;
   const ms = 1 - meanCosine(scene.phase);
   const features = new Float32Array(neuralInputs);
@@ -464,7 +467,7 @@ async function targets() {
     if (v.c === last) {
       const world = v.ijk.map((x, a) => g.min[a] + (x + 0.5) * g.voxel[a]);
       marchShadow(grid, levels, world, toLight, ms, depths);
-      getFeatures(grid, levels, world, toLight, depths, features, reach);
+      getFeatures(grid, feature, world, toLight, depths, features, reach);
       v.cpuDirect = Math.exp(-depths[0]);
       v.cpuNetwork = Math.exp(Math.min(runNetwork(net, features, cache), 4));
     }
@@ -713,7 +716,10 @@ function candidateNetwork(file, label, data, scene) {
   const { dump, r, cascades } = readDump(label);
   const last = cascades.length - 1;
   let grid = { resolution: r, voxel: dump.voxel, min: dump.min, size: dump.size, unit: Math.max(...dump.voxel) };
-  let levels = [{ resolution: r, data: pairs(dump.grid) }, ...dump.mips.map((m) => ({ resolution: m.size[0], data: pairs(m.data) }))];
+  let { march: levels, feature } = dumpLevels(dump, r);
+  // --chain: the core's cubic feature chain (`mlpFeatures: 'cubic'`) built on the CPU from a dump of the voxel chain
+  // (features.mjs buildCubicMips: the twin of the kernel's chain); the march keeps the dumped grid
+  if (process.argv.includes('--chain')) feature = buildCubicMips(grid, levels[0].data);
   if (process.argv.includes('--cubic')) {
     // --cubic: the inputs a cubic feature chain would give (voxel-aspect-check.mjs): the dumped medium regridded to cubic
     // voxels of the largest side (box means from the same corner), CPU mips
@@ -735,6 +741,7 @@ function candidateNetwork(file, label, data, scene) {
           }
     grid = { resolution: r, voxel: [grid.unit, grid.unit, grid.unit], min: dump.min, size: [grid.unit * r, grid.unit * r, grid.unit * r], unit: grid.unit };
     levels = buildMips(grid, data);
+    feature = levels;
   }
   // 'world' features are what the kernel reads when the dump has a reach; a 'grid' network on a shifted reach (or the
   // reverse) is not what the renderer would run
@@ -751,10 +758,22 @@ function candidateNetwork(file, label, data, scene) {
     const g = cascades[v.c];
     const world = v.ijk.map((x, a) => g.min[a] + (x + 0.5) * g.voxel[a]);
     marchShadow(grid, levels, world, toLight, ms, depths);
-    getFeatures(grid, levels, world, toLight, depths, features, reach);
+    getFeatures(grid, feature, world, toLight, depths, features, reach);
     extra.forEach((x, i) => (features[neuralInputs + i] = x));
     v.candidate = Math.exp(Math.min(runNetwork(net, features, cache), 4));
   }
+}
+
+// K7.4d-a: the levels of a dump. `march`: the dumped last cascade (and, for a dump of the K6.3 chain, its mips: mip j is
+// level j + 1). `feature`: what the kernel's features read: the same levels, or for a dump of the cubic chain
+// (`reduce` not 0, 0, 0: `?mlpFeatures=cubic` on non-cubic voxels) the mips alone (mip j is level j, its own texel
+// count per axis).
+function dumpLevels(dump, r) {
+  const gridLevel = { resolution: r, data: pairs(dump.grid) };
+  const mips = dump.mips.map((m) => ({ resolution: Math.max(...m.size), size: m.size, data: pairs(m.data) }));
+  const cubic = (dump.reduce ?? [0, 0, 0]).some((e) => e > 0);
+
+  return { march: [gridLevel, ...mips], feature: cubic ? mips : [gridLevel, ...mips] };
 }
 
 // --- dump ---------------------------------------------------------------------------------------------------------------

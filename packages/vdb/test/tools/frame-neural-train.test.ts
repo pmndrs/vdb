@@ -5,6 +5,11 @@ import {
   vdbFrameMlpForward,
   vdbFrameMlpFromNeural,
   vdbFrameMlpInputs,
+  vdbFrameMlpMipTexel,
+  vdbFrameMlpCubicReduce,
+  vdbFrameMlpCubicSizes,
+  vdbFrameMlpCubicTexel,
+  vdbFrameMlpSampleLevel,
   vdbFrameMlpReach,
   vdbFrameNeuralWeights,
 } from "../../src/tools/internal.js";
@@ -82,6 +87,69 @@ describe("K6.N neural trainer (scripts/k6/neural)", () => {
       }
       expect(moved).toBeGreaterThan(20);
     }
+  });
+
+  it("K7.4d-a: its cubic chain (buildCubicMips) is the core's (`mlpFeatures: 'cubic'`), and its features on it the core's inputs", async () => {
+    const features = await load("features.mjs");
+    const media = await load("media.mjs");
+    // cumulus: a box of 2 x 1.4 x 2, so the 64 grid has voxels (h, h/2, h)
+    const medium = media.createMedium("cumulus", 5);
+    const { grid, data } = media.buildMediumGrid(medium, { voxelDepth: 3, albedo: 0.8, offset: [0.01, 0.02, 0.03] });
+    const R = grid.resolution;
+    expect(grid.voxel[1]).toBe(grid.unit / 2);
+    expect(features.cubicReduce(grid)).toEqual([0, 1, 0]);
+    expect(vdbFrameMlpCubicReduce(grid.voxel)).toEqual([0, 1, 0]);
+    const levels = features.buildCubicMips(grid, data);
+    const sizes = vdbFrameMlpCubicSizes(R, [0, 1, 0]);
+    expect(levels.map((l: { size: number[] }) => l.size)).toEqual(sizes);
+    // the chain texel for texel against the core twins (level 0 from the grid, each level after from the one before)
+    const stack = { data: new Float32Array(R * R * R * 4), size: [R, R, R] as [number, number, number], channels: 4 };
+    for (let i = 0; i < R * R * R; i++) {
+      stack.data[i * 4] = data[i * 2];
+      stack.data[i * 4 + 1] = data[i * 2 + 1];
+    }
+    const chain = sizes.map((size) => ({ data: new Float32Array(size[0] * size[1] * size[2] * 4), size, channels: 4 }));
+    let worst = 0;
+    sizes.forEach((size, j) => {
+      for (let z = 0; z < size[2]; z++)
+        for (let y = 0; y < size[1]; y++)
+          for (let x = 0; x < size[0]; x++) {
+            const core = j === 0 ? vdbFrameMlpCubicTexel(stack, [0, 0, 0], R, [0, 1, 0], [x, y, z]) : vdbFrameMlpMipTexel(chain[j - 1]!, [0, 0, 0], chain[j - 1]!.size, [x, y, z]);
+            const at = x + (y + z * size[1]) * size[0];
+            chain[j]!.data.set(core, at * 4);
+            worst = Math.max(worst, Math.abs(levels[j].data[at * 2] - core[0]!), Math.abs(levels[j].data[at * 2 + 1] - core[1]!));
+          }
+    });
+    // f32 chain (the trainer) against the f64 twin, values up to ~50
+    expect(worst).toBeLessThan(2e-5);
+    // the features on the cubic chain against vdbFrameMlpInputs over the core's lookup (base 1); the K6.3 chain differs
+    const layout = { count: 1, resolution: R, columns: 1, atlasSize: [1, 1] as [number, number], gridMin: [grid.min], gridSize: [grid.size], gridVoxel: [grid.voxel] };
+    const cubic = (level: number, w: [number, number, number]) => vdbFrameMlpSampleLevel(layout, stack, [0, 0, 0], chain, level, w, 1);
+    const k63 = features.buildMips(grid, data);
+    let seed = 17;
+    const r = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+    let moved = 0;
+    for (let i = 0; i < 40; i++) {
+      const position = [0, 1, 2].map((k) => grid.min[k] + (0.15 + 0.7 * r()) * grid.size[k]);
+      const z = 1 - 2 * r();
+      const phi = 2 * Math.PI * r();
+      const direction = [Math.sqrt(1 - z * z) * Math.cos(phi), Math.sqrt(1 - z * z) * Math.sin(phi), z];
+      // the march reads the grid itself in both chains
+      const depths = features.marchShadow(grid, k63, position, direction, 0.2);
+      const mine = features.getFeatures(grid, levels, position, direction, depths, new Float32Array(features.neuralInputs));
+      const core = vdbFrameMlpInputs(cubic as never, 6, grid.unit, position as never, direction as never, depths[0]);
+      for (let k = 0; k < core.length; k++) expect(mine[k]).toBeCloseTo(core[k]!, 4);
+      const old = features.getFeatures(grid, k63, position, direction, depths, new Float32Array(features.neuralInputs));
+      if (core.some((v, k) => Math.abs(v - old[k]) > 1e-3)) moved++;
+    }
+    expect(moved).toBeGreaterThan(30);
+    // cubic voxels: the chain is buildMips (the K6.3 levels)
+    const cube = media.buildMediumGrid(media.createMedium("plume", 9), { voxelDepth: 2, albedo: 0.9 });
+    expect(features.cubicReduce(cube.grid)).toEqual([0, 0, 0]);
+    const a = features.buildCubicMips(cube.grid, cube.data);
+    const b = features.buildMips(cube.grid, cube.data);
+    expect(a.length).toBe(b.length);
+    expect(Array.from(a[2].data.slice(0, 64))).toEqual(Array.from(b[2].data.slice(0, 64)));
   });
 
   it("its path tracer matches a quadrature of single scattering in a uniform medium; ratio tracking agrees with the grid", async () => {

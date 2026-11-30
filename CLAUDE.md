@@ -1247,3 +1247,25 @@ From v1; details in docs/archive/handoffs/.
   (demo 18 `runTrackerChecks`: optical depth 1.5 on the mean ray that meets the volume).
 - `scripts/check-wgsl-variants.mjs --only <text>` on the vendored-reader variants takes minutes per dozen on SwiftShader
   at load 30: run it in the background, and do not wait on it before other work.
+- K7.4d-a: `mlpFeatures: 'cubic'` (internal, off) changes the feature chain only on a last cascade with non-cubic
+  voxels: the mips texture then holds level 0 too (mip j = level j, R >> e texels per axis, not a cube of texels) and
+  `vdbFrameRendererScattering(r).reduce` is not 0, 0, 0. A probe or dump that reads the mips must take each mip's own
+  width / height / depth and read level k at mip k (k6-core, k6-scene `?dumpFeatures=1` and `bunny-decompose.mjs` do).
+  k6-core needs `&squash=0.3` for non-cubic voxels: its default volumes give cubic ones, where 'cubic' tests nothing.
+- K7.4d-a: a 'neural' candidate's smoke number is a seed lottery at 3000 scenes: network term +7.2 ± 4.3 points over 8
+  seeds on the cubic chain (−1.9 to +12.6), with identical procedural validation (loss, error, bias). Never judge a
+  recipe by one seed, and do not pick a seed by its report score (that fits the gate): screen 3+ seeds with
+  `bunny-decompose.mjs table --net --chain` first. 6000 scenes bring the spread to +4.0 … +5.8.
+- K7.4d-a: K7.4d's "cubic inputs take smoke +7.3 → +1.6" was its seed 12345 (its three seeds: +0.7, +2.5, +6.3 on the
+  real chain), and training on cubic grids gives most of the gain back (+7.2). The cubic chain with the SHIPPED weights
+  moves smoke away from the gate (−2.0 → −4.1 %): never flip the setting without new weights.
+- K7.4d-a: `dataset.mjs --cubic` changes only cumulus and layer (the kinds whose box is not a cube): make those with
+  `--kinds=cumulus,layer` and `splice.mjs` them into the set made without it (4 minutes instead of 45). A cubic grid has
+  fewer voxels to pick points from, so a spliced scene can hold fewer than 1000 samples.
+- K7.4d-a: before blaming the training set for a network's error on an asset, run `feature-range-check.mjs` (nearest
+  training samples by the network's inputs). WDAS and his bunny are inside the training range, but procedural media
+  with the same inputs hold 15 to 20 % less scattered light: the inputs lack something (the medium kind is 5 to 9
+  points of it), so more scenes, sizes or seeds cannot fix it. The trainer's stopping rule (15 % relative error or 128
+  paths) biases its targets by only −1.5 to −2.5 %.
+- K7.4d-a: a python edit script that fails an assert on its 3rd replacement has written nothing: the runs after it used
+  the unedited file and printed identical rows per option. Check the script's "ok" before reading results.

@@ -748,6 +748,8 @@ async function main(): Promise<void> {
   if (params.has("mlpRuntime")) Object.assign(s, { mlpRuntime: params.get("mlpRuntime") === "packed" ? "packed" : "generic" });
   // K6.Nb `?mlpReach=world` (the side-64 feature reaches, internal) and `?mlpUrl=/fixtures/<path>.tza` (research weights)
   if (params.has("mlpReach")) Object.assign(s, { mlpReach: params.get("mlpReach") === "world" ? "world" : "grid" });
+  // K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain of 'neural' / 'mlp' (internal)
+  if (params.has("mlpFeatures")) Object.assign(s, { mlpFeatures: params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel" });
   if (params.has("mlpUrl")) frameRenderer.mlp = vdbFrameMlpFromTza(await (await fetch(params.get("mlpUrl")!)).arrayBuffer(), { name: params.get("mlpUrl")!, ...(params.get("mlpExtra") === "g" ? { extra: "g" as const } : params.get("mlpExtra") === "phase" ? { extra: "phase" as const } : {}) });
   if (params.has("ao")) s.ambientOcclusion = params.get("ao") === "1";
   if (params.has("aoPairs")) s.ambientOcclusionPairs = Number(params.get("aoPairs"));

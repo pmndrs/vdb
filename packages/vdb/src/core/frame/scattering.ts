@@ -12,7 +12,9 @@
  * - `'mlp'` (EXPERIMENTAL, Q5; his `'neural'` maps to it): the network as data (`VDBFrameMlp`: a shape uniform and a
  *   weight storage buffer, the source-free kernel's one storage buffer, D10) and the box mips of its feature levels
  *   (`gridMips`: one rgba16float 3D texture of side R/2 with mips to one voxel (≤ 8; K6.N: ≤ 5), redrawn with the shadow
- *   grid) and (K6.Nb) the feature reach in the shape uniform (`mlpReach`).
+ *   grid) and (K6.Nb) the feature reach in the shape uniform (`mlpReach`). K7.4d-a `mlpFeatures: 'cubic'` on a last
+ *   cascade with non-cubic voxels: the texture holds the cubic chain instead (mip 0 = level 0, boxes of the largest
+ *   voxel side: R >> e texels per axis; `vdbFrameMlpCubicReduce`), and the kernel reads level k at mip k.
  * - `'multi-scale'` (K7.3): `vdbCreateMultiScaleMips` on the last shadow grid cascade (rg16float, edge `'zero'` or his
  *   `'clamp'`, `multiScaleLevels`; K6.3a `multiScaleSigma: 'paper'` adds one level and the lookup's `levelOffset`),
  *   recorded in its own compute pass after the grid, and the `VdbFrameMultiScale` uniform.
@@ -26,6 +28,8 @@
 import { vdbCreateMultiScaleMips, vdbFrameMultiScaleParams, VDB_FRAME_MULTI_SCALE_PARAMS_BYTES, type VDBMultiScaleMips } from "../compute/multi-scale.js";
 import {
   vdbFrameMlpCheck,
+  vdbFrameMlpCubicReduce,
+  vdbFrameMlpCubicSizes,
   vdbFrameMlpExtraValues,
   vdbFrameMlpMipSizes,
   vdbFrameMlpPack,
@@ -92,6 +96,10 @@ export class VDBFrameScattering {
   /** K7.4a spectral: the absorption rgb box mips (null when grey). */
   #absorptionMips: GPUTexture | null = null;
   #mipsResolution = 0;
+  /** K7.4d-a: the cubic chain's per-axis reduction the mips were made for ("0,0,0": the K6.3 chain). */
+  #mipsReduce = "0,0,0";
+  #reduce: readonly number[] = [0, 0, 0];
+  #reachBase: 0 | 1 = 0;
   /** The grid version the feature mips hold (−1: none). */
   #mipsDrawn = -1;
   /** K6.Nb: the reach and extra input in the shape uniform (null: not written since the buffer was made). */
@@ -159,19 +167,25 @@ export class VDBFrameScattering {
       const reach = vdbFrameMlpReach((settings as VDBFrameInternalSettings).mlpReach === "world" ? "world" : "grid", grid.extent, grid.voxel);
       // K6.Nb / K6.Nb2: an `extra` network's anisotropy inputs ('g': the mean cosine; 'phase': the lobes; f32 as the kernel reads them)
       const extra = vdbFrameMlpExtraValues(mlp, phase.phase, phase.spectrum).map(Math.fround);
-      if (!this.#reach || this.#reach.unit !== reach.unit || this.#reach.shift !== reach.shift || this.#reachExtra.length !== extra.length || extra.some((v, i) => this.#reachExtra[i] !== v)) {
-        this.#device.queue.writeBuffer(this.#shape!, VDB_FRAME_MLP_REACH_OFFSET, vdbFrameMlpReachUniform(reach, extra).buffer as ArrayBuffer);
+      // K7.4d-a `mlpFeatures: 'cubic'`: on non-cubic voxels the chain starts with an anisotropic step and holds level 0
+      const reduce = (settings as VDBFrameInternalSettings).mlpFeatures === "cubic" ? vdbFrameMlpCubicReduce(grid.voxel) : [0, 0, 0];
+      const base: 0 | 1 = reduce.some((e) => e > 0) ? 1 : 0;
+      const reduceKey = reduce.join(",");
+      if (!this.#reach || this.#reach.unit !== reach.unit || this.#reach.shift !== reach.shift || this.#reachBase !== base || this.#reachExtra.length !== extra.length || extra.some((v, i) => this.#reachExtra[i] !== v)) {
+        this.#device.queue.writeBuffer(this.#shape!, VDB_FRAME_MLP_REACH_OFFSET, vdbFrameMlpReachUniform(reach, extra, base).buffer as ArrayBuffer);
         this.#reach = reach;
         this.#reachExtra = extra;
+        this.#reachBase = base;
       }
-      if (!this.#mips || this.#mipsResolution !== grid.resolution || spectral !== !!this.#absorptionMips) {
+      if (!this.#mips || this.#mipsResolution !== grid.resolution || this.#mipsReduce !== reduceKey || spectral !== !!this.#absorptionMips) {
         this.#retire.retire(this.#mips);
         this.#retire.retire(this.#absorptionMips);
-        const sizes = vdbFrameMlpMipSizes(grid.resolution);
+        const cubes = base ? vdbFrameMlpCubicSizes(grid.resolution, reduce) : null;
+        const sizes = cubes ? cubes.map((s) => s[0]) : vdbFrameMlpMipSizes(grid.resolution);
         const mips = (label: string) =>
           this.#device.createTexture({
             label: `${this.#label} ${label}`,
-            size: [sizes[0]!, sizes[0]!, sizes[0]!],
+            size: cubes ? [...cubes[0]!] : [sizes[0]!, sizes[0]!, sizes[0]!],
             dimension: "3d",
             format: "rgba16float",
             mipLevelCount: sizes.length,
@@ -181,6 +195,8 @@ export class VDBFrameScattering {
         // K7.4a spectral: the absorption rgb chain (the extinction chain holds the extinction rgb)
         this.#absorptionMips = spectral ? mips("mlp absorption feature mips") : null;
         this.#mipsResolution = grid.resolution;
+        this.#mipsReduce = reduceKey;
+        this.#reduce = reduce;
         this.#mipsDrawn = -1;
       }
       return { kind, signature: [kind, this.#mlpVersion, this.#mips, this.#absorptionMips, reach.unit, reach.shift, ...extra] };
@@ -247,7 +263,8 @@ export class VDBFrameScattering {
   #recordChain(pass: GPUComputePassEncoder, group0: GPUBindGroup, stack: GPUTexture, mips: GPUTexture, name: string): void {
     const b = GRID_MIP_BINDINGS;
     for (let level = 0; level < mips.mipLevelCount; level++) {
-      const built = computePipeline(this.#device, vdbFrameGridMipSpec({ first: level === 0 }));
+      // K7.4d-a: the cubic chain's level 0 is the anisotropic box of the last cascade (its own module per reduction)
+      const built = computePipeline(this.#device, vdbFrameGridMipSpec({ first: level === 0, reduce: this.#reduce }));
       const source = level === 0 ? stack.createView({ dimension: "3d" }) : mips.createView({ dimension: "3d", baseMipLevel: level - 1, mipLevelCount: 1 });
       const out = mips.createView({ dimension: "3d", baseMipLevel: level, mipLevelCount: 1 });
       pass.setPipeline(built.pipeline);
@@ -263,8 +280,8 @@ export class VDBFrameScattering {
           ],
         }),
       );
-      const side = Math.max(1, mips.width >> level);
-      pass.dispatchWorkgroups(Math.ceil(side / 4), Math.ceil(side / 4), Math.ceil(side / 4));
+      const groups = (n: number): number => Math.ceil(Math.max(1, n >> level) / 4);
+      pass.dispatchWorkgroups(groups(mips.width), groups(mips.height), groups(mips.depthOrArrayLayers));
     }
   }
 
@@ -324,6 +341,8 @@ export class VDBFrameScattering {
       this.#mips = null;
       this.#absorptionMips = null;
       this.#mipsResolution = 0;
+      this.#mipsReduce = "0,0,0";
+      this.#reduce = [0, 0, 0];
       this.#mipsDrawn = -1;
     }
     if (!keep.multiScale && this.#ms) {
@@ -337,8 +356,8 @@ export class VDBFrameScattering {
   }
 
   /** @internal (harness probes) the feature mips texture and the multi-scale chain (K7.4a-3 spectral: and its absorption chain). */
-  get debug(): { mips: GPUTexture | null; absorptionMips: GPUTexture | null; multiScale: VDBMultiScaleMips | null; multiScaleAbsorption: VDBMultiScaleMips | null; mlp: VDBFrameMlp | null; reach: VDBFrameMlpReach | null } {
-    return { mips: this.#mips, absorptionMips: this.#absorptionMips, multiScale: this.#ms, multiScaleAbsorption: this.#msAbsorption, mlp: this.#mlpValid ? this.#mlp : null, reach: this.#reach };
+  get debug(): { mips: GPUTexture | null; absorptionMips: GPUTexture | null; multiScale: VDBMultiScaleMips | null; multiScaleAbsorption: VDBMultiScaleMips | null; mlp: VDBFrameMlp | null; reach: VDBFrameMlpReach | null; reduce: readonly number[] } {
+    return { mips: this.#mips, absorptionMips: this.#absorptionMips, multiScale: this.#ms, multiScaleAbsorption: this.#msAbsorption, mlp: this.#mlpValid ? this.#mlp : null, reach: this.#reach, reduce: this.#mips ? this.#reduce : [0, 0, 0] };
   }
 
   dispose(): void {
@@ -352,6 +371,9 @@ export class VDBFrameScattering {
     this.#weights = this.#shape = this.#msParams = null;
     this.#reach = null;
     this.#reachExtra = [];
+    this.#reachBase = 0;
+    this.#mipsReduce = "0,0,0";
+    this.#reduce = [0, 0, 0];
     this.#mips = null;
     this.#absorptionMips = null;
     this.#ms = null;

@@ -222,7 +222,8 @@ const MLP_STRUCT_WGSL = `struct VdbFrameMlp {
   // per layer: inputs, outputs, activation (0 linear, 1 ReLU), weight offset (outputs x inputs row-major, then the biases)
   layers: array<vec4u, ${VDB_FRAME_MLP_MAX_LAYERS}>,
   // K6.Nb: the reach unit (world length of feature level 0), the level shift (feature level k reads mip level k + shift),
-  // the extra input count after the 3 L + 2 features (K6.Nb2: at most 4), 0
+  // the extra input count after the 3 L + 2 features (K6.Nb2: at most 4), the chain base (K7.4d-a: 0 = level 0 is the
+  // grid and level k mip k - 1; 1 = the cubic chain on a non-cubic cascade: level k is mip k)
   reach: vec4f,
   // K6.Nb2: the extra inputs' values ('g': the phase's mean cosine; 'phase': its lobes g1, g2, w)
   extra: vec4f,
@@ -265,10 +266,12 @@ fn vdbFrameNeuralSample(level: u32, world: vec3f) -> vec2f {
   if (any(uvw < vec3f(0.0)) || any(uvw > vec3f(1.0))) {
     return vec2f(0.0);
   }
-  if (level == 0u) {
+  // K7.4d-a: the cubic chain holds level 0 too (mip 0: boxes of the largest voxel side)
+  let base = u32(vdbFrameMlp.reach.w);
+  if (level == 0u && base == 0u) {
     return vdbFrameStackSample(vdbFrameShadowGrid, vdbFrame.shadowOrigin[cascade].xyz, uvw).xy;
   }
-  let mip = min(level - 1u, textureNumLevels(vdbFrameNeuralMips) - 1u);
+  let mip = min(level + base - 1u, textureNumLevels(vdbFrameNeuralMips) - 1u);
   let dims = vec3f(textureDimensions(vdbFrameNeuralMips, mip));
   let p = clamp(uvw * dims, vec3f(0.5), dims - vec3f(0.5));
   return textureSampleLevel(vdbFrameNeuralMips, vdbFrameLinear, p / dims, f32(mip)).xy;
@@ -336,14 +339,16 @@ fn vdbFrameNeuralSample3(level: u32, world: vec3f, absorption: bool) -> vec3f {
   if (any(uvw < vec3f(0.0)) || any(uvw > vec3f(1.0))) {
     return vec3f(0.0);
   }
-  if (level == 0u) {
+  // K7.4d-a: the cubic chain holds level 0 too (mip 0: boxes of the largest voxel side)
+  let base = u32(vdbFrameMlp.reach.w);
+  if (level == 0u && base == 0u) {
     let origin = vdbFrame.shadowOrigin[cascade].xyz;
     if (absorption) {
       return vdbFrameStackSample(vdbFrameAbsorptionGrid, origin, uvw).xyz;
     }
     return vdbFrameStackSample(vdbFrameShadowGrid, origin, uvw).xyz;
   }
-  let mip = min(level - 1u, textureNumLevels(vdbFrameNeuralMips) - 1u);
+  let mip = min(level + base - 1u, textureNumLevels(vdbFrameNeuralMips) - 1u);
   let dims = vec3f(textureDimensions(vdbFrameNeuralMips, mip));
   let p = clamp(uvw * dims, vec3f(0.5), dims - vec3f(0.5));
   if (absorption) {
@@ -455,9 +460,38 @@ export const GRID_MIP_BINDINGS = { source: 0, out: 1 } as const;
  * in the stack (level 0), `vdbFrameGridMipCs` a one-mip view of the level before. rgba16float (his RG half float in .xy).
  * K7.4a: every channel is boxed (grey: (extinction, absorption, 0, 0); spectral: extinction rgb or absorption rgb, the
  * same kernel on each stack).
+ * K7.4d-a `reduce` (the cubic chain, `tools/frame/mlp.ts` `vdbFrameMlpCubicReduce`): adds `vdbFrameGridMipReduceCs`,
+ * level 0 of the chain: texel x is the mean of the 2^e.x × 2^e.y × 2^e.z voxels (x << e) + i of the last cascade (a cube of
+ * the largest voxel side), each clamped to the cascade's last voxel. The exponents are compile-time constants.
  */
-export function vdbFrameGridMipWgsl(): string {
+export function vdbFrameGridMipWgsl(reduce?: readonly number[]): string {
   const b = GRID_MIP_BINDINGS;
+  const n = reduce ? reduce.map((e) => 1 << e) : null;
+  const reduceWgsl = n
+    ? `
+const VDB_FRAME_MIP_REDUCE = vec3u(${n[0]}u, ${n[1]}u, ${n[2]}u);
+
+@compute @workgroup_size(4, 4, 4)
+fn vdbFrameGridMipReduceCs(@builtin(global_invocation_id) gid: vec3u) {
+  if (any(gid >= textureDimensions(vdbFrameMipOut))) {
+    return;
+  }
+  let cascade = u32(vdbFrame.gridLayout.x) - 1u;
+  let origin = vec3u(vdbFrame.shadowOrigin[cascade].xyz);
+  let last = vec3u(u32(vdbFrame.gridLayout.y)) - vec3u(1u);
+  var sum = vec4f(0.0);
+  for (var k = 0u; k < VDB_FRAME_MIP_REDUCE.z; k++) {
+    for (var j = 0u; j < VDB_FRAME_MIP_REDUCE.y; j++) {
+      for (var i = 0u; i < VDB_FRAME_MIP_REDUCE.x; i++) {
+        let p = min(gid * VDB_FRAME_MIP_REDUCE + vec3u(i, j, k), last);
+        sum += textureLoad(vdbFrameMipSource, origin + p, 0);
+      }
+    }
+  }
+  textureStore(vdbFrameMipOut, gid, sum / ${n[0]! * n[1]! * n[2]!}.0);
+}
+`
+    : "";
   return `@group(1) @binding(${b.source}) var vdbFrameMipSource: texture_3d<f32>;
 @group(1) @binding(${b.out}) var vdbFrameMipOut: texture_storage_3d<rgba16float, write>;
 
@@ -483,7 +517,7 @@ fn vdbFrameGridMipFirstCs(@builtin(global_invocation_id) gid: vec3u) {
 fn vdbFrameGridMipCs(@builtin(global_invocation_id) gid: vec3u) {
   vdbFrameMipBox(gid, vec3u(0u), textureDimensions(vdbFrameMipSource));
 }
-`;
+${reduceWgsl}`;
 }
 
 /**

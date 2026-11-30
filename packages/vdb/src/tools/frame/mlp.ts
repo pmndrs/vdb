@@ -63,6 +63,49 @@ export function vdbFrameMlpReach(mode: "grid" | "world", extent: readonly number
   return { unit, shift: Math.round(Math.log2(unit / h)) };
 }
 
+/**
+ * K7.4d-a `mlpFeatures: 'cubic'`: the per-axis reduction of the cubic feature chain. The cascade fitter snaps each axis
+ * of the last cascade to its own power-of-two voxel, but a feature level is one length (h 2^k, h the largest voxel
+ * side). Axis a has voxels of h / 2^e[a]: level 0 of the cubic chain is the box mean of 2^e[0] × 2^e[1] × 2^e[2] voxels
+ * (a cube of side h), every level after it a 2 × 2 × 2 box of the one before (a cube of side h 2^k). (0, 0, 0): the
+ * voxels are cubes already, and the chain is the K6.3 one.
+ */
+export function vdbFrameMlpCubicReduce(voxel: readonly number[]): Vec3 {
+  const h = Math.max(voxel[0]!, voxel[1]!, voxel[2]!);
+  const e = (v: number): number => (h > 0 && v > 0 ? Math.max(0, Math.round(Math.log2(h / v))) : 0);
+  return [e(voxel[0]!), e(voxel[1]!), e(voxel[2]!)];
+}
+
+/**
+ * K7.4d-a: texels per axis of the cubic feature chain's mips: mip j IS feature level j (mip 0 the level-0 boxes of
+ * {@link vdbFrameMlpCubicReduce}), max(1, (R >> e[a]) >> j) on axis a, down to one texel and at most
+ * {@link VDB_FRAME_MLP_MAX_MIPS} + 1 mips (levels 0 to 8, as the K6.Nb chain plus the grid).
+ */
+export function vdbFrameMlpCubicSizes(resolution: number, reduce: readonly number[]): Vec3[] {
+  const at = (j: number): Vec3 => [0, 1, 2].map((a) => Math.max(1, (resolution >> reduce[a]!) >> j)) as Vec3;
+  const sizes = [at(0)];
+  while (sizes.length < VDB_FRAME_MLP_MAX_MIPS + 1 && sizes[sizes.length - 1]!.some((n) => n > 1)) sizes.push(at(sizes.length));
+  return sizes;
+}
+
+/**
+ * K7.4d-a: the cubic chain's first kernel (`vdbFrameGridMipReduceCs`) at texel `p` of level 0: the mean of the
+ * 2^e[0] × 2^e[1] × 2^e[2] voxels (p << e) + i of the last cascade (each axis clamped to `resolution` − 1) read at
+ * `origin` in the stack. `channels` values (2: extinction, absorption; 3: a spectral stack's rgb).
+ */
+export function vdbFrameMlpCubicTexel(source: VDBFrameTexture3d, origin: readonly number[], resolution: number, reduce: readonly number[], p: Vec3, channels = 2): number[] {
+  const sum = new Array<number>(channels).fill(0);
+  const n = [1 << reduce[0]!, 1 << reduce[1]!, 1 << reduce[2]!];
+  for (let k = 0; k < n[2]!; k++)
+    for (let j = 0; j < n[1]!; j++)
+      for (let i = 0; i < n[0]!; i++) {
+        const q = [p[0] * n[0]! + i, p[1] * n[1]! + j, p[2] * n[2]! + k].map((v, a) => Math.min(v, resolution - 1) + origin[a]!);
+        const at = (q[0]! + (q[1]! + q[2]! * source.size[1]) * source.size[0]) * source.channels;
+        for (let c = 0; c < channels; c++) sum[c] = sum[c]! + source.data[at + c]!;
+      }
+  return sum.map((v) => v / (n[0]! * n[1]! * n[2]!));
+}
+
 /** K6.Nb: the extra inputs of a network after its 3 L + 2 features (1 for `extra: 'g'`, K6.Nb2: 3 for `'phase'`). */
 export function vdbFrameMlpExtraInputs(mlp: { extra?: VDBFrameMlp["extra"] | undefined }): number {
   return mlp.extra === "g" ? 1 : mlp.extra === "phase" ? 3 : 0;
@@ -107,13 +150,16 @@ export const VDB_FRAME_MLP_REACH_OFFSET = 16 + 16 * VDB_FRAME_MLP_MAX_LAYERS;
 
 /**
  * K6.Nb: the `reach` and (K6.Nb2) `extra` fields of the shape uniform at {@link VDB_FRAME_MLP_REACH_OFFSET}: `reach` =
- * (unit, shift, extra input count, 0), `extra` = the extra inputs' values (at most {@link VDB_FRAME_MLP_MAX_EXTRA}, f32).
+ * (unit, shift, extra input count, chain base), `extra` = the extra inputs' values (at most
+ * {@link VDB_FRAME_MLP_MAX_EXTRA}, f32). K7.4d-a `base`: 0 = level 0 is the grid and level k ≥ 1 mip k − 1 (K6.3); 1 =
+ * the cubic chain on a non-cubic cascade, level k is mip k.
  */
-export function vdbFrameMlpReachUniform(reach: VDBFrameMlpReach, extra: readonly number[] = []): Float32Array {
+export function vdbFrameMlpReachUniform(reach: VDBFrameMlpReach, extra: readonly number[] = [], base: 0 | 1 = 0): Float32Array {
   const u = new Float32Array(8);
   u[0] = reach.unit;
   u[1] = reach.shift;
   u[2] = Math.min(extra.length, VDB_FRAME_MLP_MAX_EXTRA);
+  u[3] = base;
   extra.slice(0, VDB_FRAME_MLP_MAX_EXTRA).forEach((v, i) => (u[4 + i] = v));
   return u;
 }
@@ -262,17 +308,18 @@ export function vdbFrameMlpMipTexel(source: VDBFrameTexture3d, origin: readonly 
 /**
  * sampleLevel on the core's textures: level 0 the last cascade in the shadow stack (`grid`, its origin), level k ≥ 1
  * mip min(k − 1, mips − 1) (`mips[j]`, its own texture), hardware trilinear clamped to the half-texel box; 0 outside.
+ * K7.4d-a `base` 1 (the cubic chain on a non-cubic cascade): level k is mip min(k, mips − 1), the grid is not read.
  */
-export function vdbFrameMlpSampleLevel(layout: VDBFrameGridLayout, grid: VDBFrameTexture3d, gridOrigin: readonly number[], mips: readonly VDBFrameTexture3d[], level: number, world: Vec3): Vec2 {
+export function vdbFrameMlpSampleLevel(layout: VDBFrameGridLayout, grid: VDBFrameTexture3d, gridOrigin: readonly number[], mips: readonly VDBFrameTexture3d[], level: number, world: Vec3, base: 0 | 1 = 0): Vec2 {
   const cascade = layout.count - 1;
   const uvw = vdbFrameGridUvw(layout, cascade, world);
   if (uvw.some((v) => v < 0 || v > 1)) return [0, 0];
-  if (level === 0) {
+  if (level === 0 && base === 0) {
     const r = layout.resolution;
     const s = vdbFrameTrilinear(grid, uvw.map((v, k) => gridOrigin[k]! + Math.min(Math.max(v * r, 0.5), r - 0.5)));
     return [s[0]!, s[1]!];
   }
-  const t = mips[Math.min(level - 1, mips.length - 1)]!;
+  const t = mips[Math.min(level + base - 1, mips.length - 1)]!;
   const s = vdbFrameTrilinear(t, uvw.map((v, k) => Math.min(Math.max(v * t.size[k]!, 0.5), t.size[k]! - 0.5)));
   return [s[0]!, s[1]!];
 }
@@ -314,17 +361,17 @@ export function vdbFrameMlpMipTexelRgb(source: VDBFrameTexture3d, origin: readon
   return [sum[0] / 8, sum[1] / 8, sum[2] / 8];
 }
 
-/** K7.4a: {@link vdbFrameMlpSampleLevel} of channels .xyz (a spectral stack and its mips); 0 outside. */
-export function vdbFrameMlpSampleLevelRgb(layout: VDBFrameGridLayout, grid: VDBFrameTexture3d, gridOrigin: readonly number[], mips: readonly VDBFrameTexture3d[], level: number, world: Vec3): Vec3 {
+/** K7.4a: {@link vdbFrameMlpSampleLevel} of channels .xyz (a spectral stack and its mips; K7.4d-a `base`); 0 outside. */
+export function vdbFrameMlpSampleLevelRgb(layout: VDBFrameGridLayout, grid: VDBFrameTexture3d, gridOrigin: readonly number[], mips: readonly VDBFrameTexture3d[], level: number, world: Vec3, base: 0 | 1 = 0): Vec3 {
   const cascade = layout.count - 1;
   const uvw = vdbFrameGridUvw(layout, cascade, world);
   if (uvw.some((v) => v < 0 || v > 1)) return [0, 0, 0];
-  if (level === 0) {
+  if (level === 0 && base === 0) {
     const r = layout.resolution;
     const s = vdbFrameTrilinear(grid, uvw.map((v, k) => gridOrigin[k]! + Math.min(Math.max(v * r, 0.5), r - 0.5)));
     return [s[0]!, s[1]!, s[2]!];
   }
-  const t = mips[Math.min(level - 1, mips.length - 1)]!;
+  const t = mips[Math.min(level + base - 1, mips.length - 1)]!;
   const s = vdbFrameTrilinear(t, uvw.map((v, k) => Math.min(Math.max(v * t.size[k]!, 0.5), t.size[k]! - 0.5)));
   return [s[0]!, s[1]!, s[2]!];
 }
