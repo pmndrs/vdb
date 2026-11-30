@@ -99,6 +99,29 @@ async function open(page: Page, query: string, until: "done" | "ready"): Promise
   return (await page.evaluate(() => (window as unknown as { __DEMO18__: unknown }).__DEMO18__)) as State;
 }
 
+/**
+ * A slow machine on demand (CI's SwiftShader runners are several times slower than a laptop, and the controls test
+ * once passed only on fast ones): `DEMO18_GPU_DELAY_MS` holds every `queue.onSubmittedWorkDone()` back by that long
+ * (each frame of the demo awaits one), `DEMO18_CPU_THROTTLE` is Chrome's CPU throttling rate for the page.
+ */
+async function slowDown(page: Page): Promise<void> {
+  const delay = Number(process.env.DEMO18_GPU_DELAY_MS ?? 0);
+  if (delay > 0) {
+    await page.addInitScript((ms) => {
+      const proto = (globalThis as unknown as { GPUQueue?: { prototype: { onSubmittedWorkDone(): Promise<undefined> } } }).GPUQueue?.prototype;
+      if (!proto) return;
+      const done = proto.onSubmittedWorkDone;
+      proto.onSubmittedWorkDone = async function (this: unknown) {
+        await done.call(this);
+        await new Promise((r) => setTimeout(r, ms));
+        return undefined;
+      };
+    }, delay);
+  }
+  const rate = Number(process.env.DEMO18_CPU_THROTTLE ?? 0);
+  if (rate > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate });
+}
+
 test.describe("demo 18 — path-traced cloud", () => {
   test.skip(({ browserName }) => browserName !== "chromium", "WebGPU/SwiftShader path is chromium-only");
 
@@ -195,6 +218,7 @@ test.describe("demo 18 — path-traced cloud", () => {
   test("controls: bricks or the global bound without touching the pool, colours, phase and the heat-map views", async ({ page }) => {
     await page.setViewportSize({ width: 1100, height: 620 });
     const errors = collectErrors(page);
+    await slowDown(page);
     const state = await open(page, "presentation=readback&asset=sphere&size=64x36&spp=2", "ready");
     expect(state.error).toBeUndefined();
     expect(state.info.samples).toBe(2);
@@ -202,11 +226,38 @@ test.describe("demo 18 — path-traced cloud", () => {
     const { poolVersion, poolRevision } = state.info;
     const bricks = state.info.counters!;
 
+    // Every `info` the page publishes from here on (`__DEMO18_LOG__`), so the test sees the states between its polls
+    // too: a slow machine once polled an `info` that named the new bounds beside the old image's samples and bricks.
+    await page.evaluate(() => {
+      const w = window as unknown as { __DEMO18__: { info: Record<string, unknown> }; __DEMO18_LOG__: unknown[]; __DEMO18_ON_INFO__?: ((info: Record<string, unknown>) => void) | null };
+      let info = w.__DEMO18__.info;
+      w.__DEMO18_LOG__ = [];
+      Object.defineProperty(w.__DEMO18__, "info", {
+        enumerable: true,
+        get: () => info,
+        set: (next: Record<string, unknown>) => {
+          info = next;
+          w.__DEMO18_LOG__.push(next);
+          w.__DEMO18_ON_INFO__?.(next);
+        },
+      });
+    });
+
+    // The state that met the condition (not a later one).
     const settle = async (expected: (i: State["info"]) => boolean): Promise<State> => {
+      let met: State | undefined;
       await expect
-        .poll(async () => expected(((await page.evaluate(() => (window as unknown as { __DEMO18__: unknown }).__DEMO18__)) as State).info), { timeout: 120_000 })
+        .poll(
+          async () => {
+            const s = (await page.evaluate(() => (window as unknown as { __DEMO18__: unknown }).__DEMO18__)) as State;
+            if (s.error !== undefined) throw new Error(s.error);
+            if (expected(s.info)) met = s;
+            return met !== undefined;
+          },
+          { timeout: 120_000 },
+        )
         .toBe(true);
-      return (await page.evaluate(() => (window as unknown as { __DEMO18__: unknown }).__DEMO18__)) as State;
+      return met!;
     };
 
     // one global limit: one step per ray, more lookups; nothing in the pool changes (a flag in the kernel's uniform)
@@ -219,23 +270,65 @@ test.describe("demo 18 — path-traced cloud", () => {
     expect(global.info.poolRevision).toBe(poolRevision);
     await expect(page.getByTestId("stats")).toContainText("one global limit");
 
-    // back to bricks of another size (a rebuild on the GPU), a coloured medium, one lobe, then a heat-map view
+    // back to bricks of another size (a rebuild on the GPU)
     await page.selectOption("#ctl-bounds", "4");
     const coarse = await settle((i) => i.bounds === "4" && i.samples === 2);
     expect(coarse.info.majorantDims).toEqual([7, 7, 7]);
     expect(coarse.info.poolVersion).toBe(poolVersion);
+    await expect(page.getByTestId("stats")).toContainText("bricks of 16³ voxels, 7 × 7 × 7 of them");
+
+    // a coloured medium, and one lobe chosen while the coloured image is still adding up (after its first sample):
+    // the image starts again and still gets all its samples
+    await page.evaluate(() => {
+      const w = window as unknown as { __DEMO18_ON_INFO__?: ((info: Record<string, unknown>) => void) | null };
+      w.__DEMO18_ON_INFO__ = (info) => {
+        if (info.tint !== "warm" || info.samples !== 1) return;
+        w.__DEMO18_ON_INFO__ = null;
+        const select = document.querySelector<HTMLSelectElement>("#ctl-phase")!;
+        select.value = "hg";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+    });
     await page.selectOption("#ctl-tint", "warm");
-    await settle((i) => i.tint === "warm" && i.samples === 2);
-    await page.selectOption("#ctl-phase", "hg");
-    await settle((i) => i.phase === "hg" && i.samples === 2);
+    await settle((i) => i.tint === "warm" && i.phase === "hg" && i.samples === 2);
+
+    // then a heat-map view (the same samples, drawn again)
     await page.selectOption("#ctl-view", "lookups");
     const heat = await settle((i) => i.view === "lookups");
+    expect(heat.info.samples).toBe(2);
     await expect(page.getByTestId("stats")).toContainText("heat map");
     await expect(page.getByTestId("stats")).toContainText("density lookups");
     mkdirSync(SHOTS, { recursive: true });
     await page.screenshot({ path: path.join(SHOTS, "sphere-lookups-heat.png") });
-    expect(heat.error).toBeUndefined();
-    expect(heat.uncaptured).toEqual([]);
+
+    // another volume (when its file is served): it is traced and shown without another nudge
+    if ((await page.request.get(ALSO.smoke!)).ok()) {
+      await page.selectOption("#ctl-asset", "smoke");
+      const smoke = await settle((i) => i.asset === "smoke" && i.samples === 2);
+      expect(smoke.info.majorantBuilt).toBe(true);
+    }
+
+    // Every published `info` describes the image it comes with: the settings it names are the ones its samples were
+    // traced with (a change shows with the first sample of the new image, never beside the old image's count), and
+    // the bricks it names are the ones the kernel walked.
+    const log = (await page.evaluate(() => (window as unknown as { __DEMO18_LOG__: unknown }).__DEMO18_LOG__)) as State["info"][];
+    const settings = (i: State["info"]): string => [i.asset, i.bounds, i.tint, i.phase].join(" ");
+    const brief = (i: State["info"]): string => `${settings(i)} view=${i.view} samples=${i.samples} dims=${i.majorantDims?.join("x")}`;
+    const trail = log.map(brief).join("\n");
+    expect(log.length, trail).toBeGreaterThan(8);
+    let previous = state.info;
+    for (const [k, info] of log.entries()) {
+      const where = `info ${k}: ${brief(info)}\n${trail}`;
+      if (settings(info) !== settings(previous)) expect(info.samples, `new settings come with a new image\n${where}`).toBe(1);
+      else expect(info.samples, `the image only adds samples\n${where}`).toBeGreaterThanOrEqual(previous.samples);
+      if (info.asset === "sphere" && info.bounds === "4") expect(info.majorantDims, where).toEqual([7, 7, 7]);
+      if (info.asset === "sphere" && info.bounds === "3") expect(info.majorantDims, where).toEqual([13, 13, 13]);
+      previous = info;
+    }
+
+    const last = (await page.evaluate(() => (window as unknown as { __DEMO18__: unknown }).__DEMO18__)) as State;
+    expect(last.error).toBeUndefined();
+    expect(last.uncaptured).toEqual([]);
     expect(errors).toEqual([]);
   });
 });
