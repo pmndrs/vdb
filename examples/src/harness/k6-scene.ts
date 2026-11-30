@@ -10,6 +10,7 @@
  * K6.Q1b: `?shadowResMax=` (the size-adaptive shadow grid), `?shadowRule=both|optical|voxels` (its internal A/B rule).
  * A spectral scene (`def.spectral`) turns the renderer's `spectral` on; K7.4: `?spectral=0|1` overrides it (a grey scene stays grey).
  * K7.4: a scene's `phaseKind` ('henyey-greenstein' for the `-hg` scenes) names the renderer's and the volume's phase.
+ * K7.4d-a: `?mlpFeatures=cubic` (the cubic feature chain of 'neural' / 'mlp', internal; default 'voxel').
  * K6.Nb: `?mlpReach=grid|world` (the MLP feature reaches, internal; default 'world'), `?mlpUrl=/fixtures/<x>.tza` (another
  * network for 'neural': research weights such as scripts/k6/neural/scene-finetune.mjs's, never shipped; `&mlpExtra=g|phase`: an
  * `extra: 'g'` network, the anisotropy input).
@@ -59,6 +60,8 @@ interface Result {
     size: number[];
     voxel: number[];
     reach: unknown;
+    /** K7.4d-a: the cubic chain's per-axis reduction (0, 0, 0: the K6.3 chain, mip j is level j + 1; else mip j is level j). */
+    reduce: number[];
     grid: string;
     mips: { size: number[]; data: string }[];
     /** K6.Nb2-b: each cascade's box and slot 0 as base64 f32 pairs (direct, slot 1's direct) and (total, slot 1's total). */
@@ -193,6 +196,8 @@ async function main(): Promise<void> {
   // K6.Nb `?mlpReach=world`: the MLP features at the side-64 reaches on any grid side (an internal core setting);
   // `?mlpUrl=/fixtures/<path>.tza`: another network (research weights, e.g. a per-scene fine-tune; never shipped)
   if (params.has("mlpReach")) Object.assign(cs, { mlpReach: params.get("mlpReach") === "world" ? "world" : "grid" });
+  // K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain of 'neural' / 'mlp' (an internal core setting)
+  if (params.has("mlpFeatures")) Object.assign(cs, { mlpFeatures: params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel" });
   if (params.has("mlpUrl")) frameRenderer.mlp = vdbFrameMlpFromTza(await (await fetch(params.get("mlpUrl")!)).arrayBuffer(), { name: params.get("mlpUrl")!, ...(params.get("mlpExtra") === "g" ? { extra: "g" as const } : params.get("mlpExtra") === "phase" ? { extra: "phase" as const } : {}) });
   if (params.has("ao")) cs.ambientOcclusion = params.get("ao") === "1";
   if (params.has("aoPairs")) cs.ambientOcclusionPairs = Number(params.get("aoPairs"));
@@ -345,9 +350,10 @@ async function main(): Promise<void> {
     const last = grid.count - 1;
     const r = grid.textures.resolution;
     const mips = [];
+    // K7.4d-a: the cubic chain's mips are not cubes of texels (and its mip 0 is feature level 0: `reduce` is not 0, 0, 0)
     for (let j = 0; j < sc.mips.mipLevelCount; j++) {
-      const side = Math.max(1, sc.mips.width >> j);
-      mips.push({ size: [side, side, side], data: await readPairs(device, sc.mips, [0, 0, 0], [side, side, side], j) });
+      const size = [Math.max(1, sc.mips.width >> j), Math.max(1, sc.mips.height >> j), Math.max(1, sc.mips.depthOrArrayLayers >> j)];
+      mips.push({ size, data: await readPairs(device, sc.mips, [0, 0, 0], size, j) });
     }
     result.features = {
       resolution: r,
@@ -355,6 +361,7 @@ async function main(): Promise<void> {
       size: grid.gridSize[last]!,
       voxel: grid.gridVoxel[last]!,
       reach: sc.reach,
+      reduce: [...sc.reduce],
       grid: await readPairs(device, grid.textures.shadow, grid.textures.shadowLayout.origins[last]!, [r, r, r]),
       mips,
     };

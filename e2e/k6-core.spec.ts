@@ -85,6 +85,7 @@ function minCovered(key: string, query: string): number {
   if (query.includes("probe=integrate")) return 560; // 1120
   if (query.includes("probe=shadow")) return 95; // 191 – 597
   if (query.includes("probe=emission")) return 16; // 32
+  if (query.includes("squash=")) return 48; // K7.4d-a: the squashed volumes cover fewer froxels: 95 (sparse) – 213
   return 130; // gather and 'frame' froxels: 265 – 585
 }
 
@@ -245,6 +246,19 @@ const K63_PROBES: { name: string; query: string; keys: K63Key[]; mutations: Reco
   { name: "frame, 'mlp' with phase inputs, packed, henyey-greenstein (K6.Nb2)", query: "?probe=frame&ms=mlp&mlpExtra=phase&mlpRuntime=packed&phase=henyey-greenstein", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-phase": "transmittanceStats" } },
   { name: "frame, 'neural' world reaches, packed, sparse, two groups (K6.Nb)", query: "?probe=frame&ms=neural&mlpReach=world&mlpRuntime=packed&source=sparse&groups=2", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-reach": "transmittanceStats" } },
   { name: "frame, 'neural' packed evaluator, sparse, two groups (K6.Na)", query: "?probe=frame&ms=neural&mlpRuntime=packed&source=sparse&groups=2", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "wgsl-mlp-packed": "transmittanceStats" } },
+  // K7.4d-a (#66): the cubic feature chain (`mlpFeatures: 'cubic'`, internal). `squash=0.3` gives the last cascade voxels
+  // of 1 x 1/4 x 1 (the chain starts with a 1 x 4 x 1 box and holds level 0). mlp-cubic: the twin reads the K6.3 chain;
+  // wgsl-mlp-cubic: the kernel reads the cubic chain as the K6.3 one (the fail-before); wgsl-mip-reduce: level 0 from
+  // one voxel of each box. On cubic voxels 'cubic' is the K6.3 chain; 'voxel' on squashed volumes is the K6.3 chain too.
+  {
+    name: "frame, 'mlp' cubic chain on non-cubic voxels (K7.4d-a)",
+    query: "?probe=frame&ms=mlp&mlpFeatures=cubic&squash=0.3",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "mlp-cubic": "transmittanceStats", "wgsl-mlp-cubic": "transmittanceStats", "wgsl-mip-reduce": "mipStats", "mlp-mip": "mipStats" },
+  },
+  { name: "frame, 'neural' cubic chain, world reaches, packed, sparse, two groups (K7.4d-a)", query: "?probe=frame&ms=neural&mlpFeatures=cubic&squash=0.3&mlpReach=world&mlpRuntime=packed&source=sparse&groups=2", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-cubic": "transmittanceStats", "wgsl-mlp-cubic": "transmittanceStats" } },
+  { name: "frame, 'mlp' voxel chain on non-cubic voxels (K7.4d-a)", query: "?probe=frame&ms=mlp&squash=0.3", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: {} },
+  { name: "frame, 'mlp' cubic chain on cubic voxels = the K6.3 chain (K7.4d-a)", query: "?probe=frame&ms=mlp&mlpFeatures=cubic", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "mlp-mip": "mipStats" } },
   { name: "frame, 'multi-scale' (edge zero)", query: "?probe=frame&ms=multi-scale", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-edge": "mipStats", "ms-levels": "transmittanceStats" } },
   { name: "frame, 'multi-scale' (edge clamp, 4 levels)", query: "?probe=frame&ms=multi-scale&edge=clamp&levels=4", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-edge": "mipStats" } },
   // K6.3a: the paper's wider levels (`multiScaleSigma: 'paper'`: level k reads mip k + 1, σ ≈ 2^k voxels; one more mip)
@@ -379,6 +393,13 @@ const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Reco
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     // wgsl-mlp-spectral-off: the kernel without the network (the fail-before: spectral 'mlp' ran as diffusion before K7.4a)
     mutations: { "mlp-weights": "transmittanceStats", "mlp-channel": "transmittanceStats", "mlp-mip": "mipStats", "mlp-depth": "transmittanceStats", diffusion: "transmittanceStats", "wgsl-mlp-channel": "transmittanceStats", "wgsl-mlp-spectral-off": "transmittanceStats" },
+  },
+  // K7.4d-a: the cubic feature chain in the spectral kernel (both rgb chains start with the anisotropic box)
+  {
+    name: "frame spectral, 'mlp' cubic chain on non-cubic voxels (K7.4d-a)",
+    query: "?probe=frame&spectral=1&ms=mlp&mlpFeatures=cubic&squash=0.3",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "mlp-cubic": "transmittanceStats", "wgsl-mlp-cubic": "transmittanceStats", "wgsl-mip-reduce": "mipStats" },
   },
   // K7.4a-3: spectral 'multi-scale' runs K7.3's lookup once per channel (two rgba16float chains: the extinction rgb and
   // absorption rgb stacks'). wgsl-ms-spectral-off: the kernel without the lookup (the fail-before: spectral 'multi-scale'

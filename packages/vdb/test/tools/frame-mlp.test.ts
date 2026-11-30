@@ -5,6 +5,11 @@ import {
   vdbFrameMlpFromNeural,
   vdbFrameMlpInputs,
   vdbFrameMlpMipSizes,
+  vdbFrameMlpMipTexel,
+  vdbFrameMlpSampleLevel,
+  vdbFrameMlpCubicReduce,
+  vdbFrameMlpCubicSizes,
+  vdbFrameMlpCubicTexel,
   vdbFrameMlpReach,
   vdbFrameMlpReachUniform,
   vdbFrameMlpPhaseG,
@@ -20,6 +25,8 @@ import {
   vdbFrameNeuralMipResolution,
   vdbFrameNeuralWeights,
   type VDBFrameMlp,
+  type VDBFrameGridLayout,
+  type VDBFrameTexture3d,
 } from "../../src/tools/internal.js";
 
 // K6.3 (design §3.6, Q5): the core's experimental generic MLP evaluator runs his 'neural' network unchanged.
@@ -190,6 +197,102 @@ describe("K6.3 generic MLP (tools/frame/mlp.ts)", () => {
     expect(back.extra).toBe("phase");
     expect(vdbFrameMlpCheck(back)).toBeNull();
     expect(Array.from(back.weights)).toEqual(Array.from(p.weights));
+  });
+
+  it("K7.4d-a: the cubic chain reduces each axis to the largest voxel side, and every level is a cube of side h 2^k", () => {
+    // the reduction: log2(h / voxel) per axis; cubic voxels give none
+    expect(vdbFrameMlpCubicReduce([1, 2, 1])).toEqual([1, 0, 1]); // openvdb.org's smoke at side 64
+    expect(vdbFrameMlpCubicReduce([8, 8, 16])).toEqual([1, 1, 0]); // WDAS at 64
+    expect(vdbFrameMlpCubicReduce([8, 4, 8])).toEqual([0, 1, 0]); // WDAS at 80
+    expect(vdbFrameMlpCubicReduce([0.25, 0.0625, 0.25])).toEqual([0, 2, 0]);
+    expect(vdbFrameMlpCubicReduce([0.5, 0.5, 0.5])).toEqual([0, 0, 0]);
+    expect(vdbFrameMlpCubicReduce([0, 0, 0])).toEqual([0, 0, 0]);
+    // the chain: mip j is level j, R >> e texels per axis at level 0, to one texel (at most 9 mips)
+    expect(vdbFrameMlpCubicSizes(64, [1, 0, 1])).toEqual([[32, 64, 32], [16, 32, 16], [8, 16, 8], [4, 8, 4], [2, 4, 2], [1, 2, 1], [1, 1, 1]]);
+    expect(vdbFrameMlpCubicSizes(80, [0, 1, 0])).toEqual([[80, 40, 80], [40, 20, 40], [20, 10, 20], [10, 5, 10], [5, 2, 5], [2, 1, 2], [1, 1, 1]]);
+    expect(vdbFrameMlpCubicSizes(16, [0, 2, 0])).toEqual([[16, 4, 16], [8, 2, 8], [4, 1, 4], [2, 1, 2], [1, 1, 1]]);
+    expect(vdbFrameMlpCubicSizes(1024, [0, 1, 0])).toHaveLength(9);
+    // every level of the K6.3 chain on cubic voxels has the cubic chain's size one level up (mip j = level j + 1)
+    for (const R of [16, 64, 80, 128]) expect(vdbFrameMlpCubicSizes(R, [0, 0, 0]).slice(1, 9).map((s) => s[0])).toEqual(vdbFrameMlpMipSizes(R));
+    // the shape uniform's chain base
+    expect(Array.from(vdbFrameMlpReachUniform({ unit: 0.25, shift: -2 }, [0.5], 1))).toEqual([0.25, -2, 1, 1, 0.5, 0, 0, 0]);
+    expect(vdbFrameMlpReachUniform({ unit: 1, shift: 0 })[3]).toBe(0);
+
+    // a grid with voxels (h, h/4, h/2) holding a field that depends on the WORLD position only: R = 16, h = 1
+    const R = 16;
+    const voxel: [number, number, number] = [1, 0.25, 0.5];
+    const reduce = vdbFrameMlpCubicReduce(voxel);
+    expect(reduce).toEqual([0, 2, 1]);
+    const origin = [3, 1, 2];
+    const stack: VDBFrameTexture3d = { data: new Float32Array(24 * 20 * 20 * 4), size: [24, 20, 20], channels: 4 };
+    const field = (w: number[]): number => 1 + 0.5 * Math.sin(w[0]! * 0.9) + 0.4 * Math.cos(w[1]! * 2.3) + 0.3 * Math.sin(w[2]! * 1.1 + 0.4);
+    for (let z = 0; z < R; z++)
+      for (let y = 0; y < R; y++)
+        for (let x = 0; x < R; x++) {
+          const at = (origin[0]! + x + (origin[1]! + y + (origin[2]! + z) * 20) * 24) * 4;
+          const e = field([(x + 0.5) * voxel[0], (y + 0.5) * voxel[1], (z + 0.5) * voxel[2]]);
+          stack.data[at] = e;
+          stack.data[at + 1] = e * 0.25;
+          stack.data[at + 2] = e * 2;
+        }
+    const sizes = vdbFrameMlpCubicSizes(R, reduce);
+    expect(sizes[0]).toEqual([16, 4, 8]);
+    const chain: VDBFrameTexture3d[] = [];
+    sizes.forEach((size, j) => {
+      const t: VDBFrameTexture3d = { data: new Float32Array(size[0] * size[1] * size[2] * 4), size, channels: 4 };
+      for (let z = 0; z < size[2]; z++)
+        for (let y = 0; y < size[1]; y++)
+          for (let x = 0; x < size[0]; x++) {
+            const v = j === 0 ? vdbFrameMlpCubicTexel(stack, origin, R, reduce, [x, y, z]) : vdbFrameMlpMipTexel(chain[j - 1]!, [0, 0, 0], chain[j - 1]!.size, [x, y, z]);
+            t.data.set(v, (x + (y + z * size[1]) * size[0]) * 4);
+          }
+      chain.push(t);
+    });
+    // level k texel p is the mean of the voxels in the world cube [p, p + 1) h 2^k: (2^k)(4 2^k)(2 2^k) voxels
+    for (let k = 0; k < 3; k++) {
+      const size = sizes[k]!;
+      const side = 2 ** k;
+      for (const p of [[0, 0, 0], [size[0] - 1, size[1] - 1, size[2] - 1], [size[0] >> 1, 0, size[2] >> 1]]) {
+        let sum = 0;
+        let n = 0;
+        for (let z = 0; z < R; z++)
+          for (let y = 0; y < R; y++)
+            for (let x = 0; x < R; x++) {
+              const w = [(x + 0.5) * voxel[0], (y + 0.5) * voxel[1], (z + 0.5) * voxel[2]];
+              if (w.every((v, a) => v >= p[a]! * side && v < (p[a]! + 1) * side)) {
+                sum += field(w);
+                n++;
+              }
+            }
+        expect(n).toBe(side * (4 * side) * (2 * side));
+        const got = chain[k]!.data[(p[0]! + (p[1]! + p[2]! * size[1]) * size[0]) * 4]!;
+        expect(got).toBeCloseTo(sum / n, 5);
+        // the absorption channel is boxed the same way; the rgb variant boxes three channels
+        expect(chain[k]!.data[(p[0]! + (p[1]! + p[2]! * size[1]) * size[0]) * 4 + 1]!).toBeCloseTo((sum / n) * 0.25, 5);
+      }
+    }
+    expect(vdbFrameMlpCubicTexel(stack, origin, R, reduce, [5, 2, 3], 3)[2]).toBeCloseTo(vdbFrameMlpCubicTexel(stack, origin, R, reduce, [5, 2, 3])[0]! * 2, 5);
+    // fail-before: the K6.3 chain's level 1 (2 x 2 x 2 voxels: a box of 2 x 0.5 x 1) is not the cube's mean
+    const k63 = vdbFrameMlpMipTexel(stack, origin, [R, R, R], [2, 1, 2])[0];
+    expect(Math.abs(k63 - chain[1]!.data[(2 + (0 + 1 * sizes[1]![1]) * sizes[1]![0]) * 4]!)).toBeGreaterThan(0.02);
+
+    // the lookup: with base 1 level k is mip k of the chain (never the grid), with base 0 level 0 is the grid
+    const layout: VDBFrameGridLayout = { count: 1, resolution: R, columns: 1, atlasSize: [1, 1], gridMin: [[0, 0, 0]], gridSize: [[16, 4, 8]], gridVoxel: [voxel] };
+    const centre = (k: number, p: number[]): [number, number, number] => [(p[0]! + 0.5) * 2 ** k, (p[1]! + 0.5) * 2 ** k, (p[2]! + 0.5) * 2 ** k];
+    for (let k = 0; k < 4; k++) {
+      const size = sizes[k]!;
+      const p = [size[0] >> 1, size[1] >> 1, size[2] >> 1];
+      const got = vdbFrameMlpSampleLevel(layout, stack, origin, chain, k, centre(k, p), 1);
+      expect(got[0]).toBeCloseTo(chain[k]!.data[(p[0]! + (p[1]! + p[2]! * size[1]) * size[0]) * 4]!, 6);
+    }
+    // past the chain: the last mip
+    expect(vdbFrameMlpSampleLevel(layout, stack, origin, chain, 12, [3, 1, 2], 1)[0]).toBeCloseTo(chain[chain.length - 1]!.data[0]!, 6);
+    // base 0 at a voxel centre is that voxel; base 1 there is the level-0 cube's value (another number)
+    const voxelCentre: [number, number, number] = [5.5, 0.125, 2.25];
+    expect(vdbFrameMlpSampleLevel(layout, stack, origin, chain, 0, voxelCentre)[0]).toBeCloseTo(field(voxelCentre), 6);
+    expect(Math.abs(vdbFrameMlpSampleLevel(layout, stack, origin, chain, 0, voxelCentre, 1)[0] - field(voxelCentre))).toBeGreaterThan(0.01);
+    // outside the cascade: 0 in both
+    expect(vdbFrameMlpSampleLevel(layout, stack, origin, chain, 0, [17, 1, 1], 1)).toEqual([0, 0]);
   });
 
   it("checks shapes and packs the shape uniform", () => {

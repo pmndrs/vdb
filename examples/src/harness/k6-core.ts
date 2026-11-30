@@ -136,6 +136,8 @@ import {
   vdbFrameMlpExtraValues,
   vdbUnitBoxBounds,
   vdbFrameMlpMipTexel,
+  vdbFrameMlpCubicReduce,
+  vdbFrameMlpCubicTexel,
   vdbFrameMlpSampleLevel,
   vdbFrameMlpMipTexelRgb,
   vdbFrameMlpSampleLevelRgb,
@@ -256,6 +258,8 @@ interface Result {
   mipStats?: Stats;
   // K6.Nb: the MLP feature reach of the twin and of the renderer (`?mlpReach=`)
   mlpReach?: { twin: unknown; renderer: unknown };
+  // K7.4d-a: the cubic chain's reduction (twin, renderer) and the read-back mip sizes
+  mlpCubic?: { reduce: number[]; renderer: number[]; sizes: number[][] };
   /** K7.4b `?albedo=`: the scene slots' scattered part (total − direct) on the GPU transmittance and the twin's. */
   scattered?: unknown;
   /** K6.Nb `?mlpExtra=g`: the twin's anisotropy input; K6.Nb2 `?mlpExtra=phase`: its three (g1, g2, w). */
@@ -324,7 +328,21 @@ const ALBEDO = params.get("albedo") === null ? null : Number(params.get("albedo"
 const MS_EXIT = (params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : params.get("msExit") === "hg-chroma" ? "hg-chroma" : "isotropic") as VDBFrameMsExit;
 const MS_EXIT_CODE = vdbFrameMsExitCode(MS_EXIT);
 const MS_EXIT_TWIN = MUTATE === "ms-exit" ? 0 : MS_EXIT_CODE;
-const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world" };
+const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
+// K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain (`mlpFeatures`, internal). `?squash=<s>` scales the frame probes'
+// volumes by s along world y, so the last cascade gets non-cubic voxels (0.3: 1 x 1/4 x 1 of the largest side); without it
+// the probe's voxels are cubes and 'cubic' is the K6.3 chain. The twin computes the reduction from the cascade's voxel
+// (`vdbFrameMlpCubicReduce`) and checks the renderer's.
+const SQUASH = params.get("squash") === null ? 1 : Number(params.get("squash"));
+const squash = (m: number[]): number[] => (SQUASH === 1 ? m : m.map((v, i) => (i % 4 === 1 ? v * SQUASH : v)));
+/** K7.4d-a: the twin's chain: the reduction (zeros: the K6.3 chain) and the level of mip 0 (`?mutate=mlp-cubic`: the K6.3 chain). */
+function twinCubic(voxel: readonly number[], renderer: readonly number[], warnings: string[]): { reduce: number[]; base: 0 | 1 } {
+  const reduce = MS_SETTINGS.mlpFeatures === "cubic" ? [...vdbFrameMlpCubicReduce(voxel)] : [0, 0, 0];
+  if (reduce.join() !== renderer.join()) warnings.push(`mlp cubic chain: the renderer reduces by ${renderer.join()}, the twin computes ${reduce.join()}`);
+  if (MS_SETTINGS.mlpFeatures === "cubic" && SQUASH !== 1 && !reduce.some((e) => e > 0)) warnings.push("mlp cubic chain: the squashed probe has cubic voxels (nothing is tested)");
+  const twin = MUTATE === "mlp-cubic" ? [0, 0, 0] : reduce;
+  return { reduce: twin, base: twin.some((e) => e > 0) ? 1 : 0 };
+}
 // K6.Nb `?mlpReach=world`: the 'mlp' features at the side-64 reaches (R = 16 here: shift −2); the twin computes the reach
 // from the casters' boxes itself and checks the renderer's (result.mlpReach). Without the parameter the probes set 'grid'
 // (the K6.3 rows as they were; the renderer's default is 'world' since K6.Nb, probed by the `mlpReach=world` rows).
@@ -841,6 +859,10 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-mlp-packed": ["vdbFrameMlpWeights[at + 3u]) * a[k];", "vdbFrameMlpWeights[at + 3u]) * a[k].yzwx;"],
   // K6.Nb (?mlpReach=world): the level shift dropped in the kernel (the reach unit kept)
   "wgsl-mlp-reach": ["return u32(max(i32(k) + i32(vdbFrameMlp.reach.y), 0));", "return k;"],
+  // K7.4d-a (?mlpFeatures=cubic&squash=0.3): the kernel reads the cubic chain as the K6.3 one (level 0 from the grid, level
+  // k at mip k - 1); the chain's level 0 from one voxel of each box
+  "wgsl-mlp-cubic": ["let base = u32(vdbFrameMlp.reach.w);", "let base = 0u;"],
+  "wgsl-mip-reduce": ["let p = min(gid * VDB_FRAME_MIP_REDUCE + vec3u(i, j, k), last);", "let p = min(gid * VDB_FRAME_MIP_REDUCE, last);"],
   // K6.Nb (?mlpExtra=g): the anisotropy inputs left at 0 in the kernel; K6.Nb2 (?mlpExtra=phase): the third (w) only
   "wgsl-mlp-g": ["input[3u * levels + 2u + i] = vdbFrameMlp.extra[i];", "input[3u * levels + 2u + i] = 0.0;"],
   "wgsl-mlp-phase": ["input[3u * levels + 2u + i] = vdbFrameMlp.extra[i];", "input[3u * levels + 2u + i] = select(vdbFrameMlp.extra[i], 0.0, i == 2u);"],
@@ -1263,9 +1285,9 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const renderer = vdbCreateFrameRenderer(device, { settings });
   const envSource = ENV_MODE ? synthEnvironment(device, "equirect", "rgba16float") : null;
   const environment = envSource ? { id: 1, revision: 0, texture: envSource.texture, projection: "equirect" as const, rotation: Float32Array.from(probeEnvRotation()), intensity: 0.6 } : null;
-  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: compose([0, 0, 0], 0.4, [2, 1.6, 2.2]), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true, ...albedoParams };
+  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: squash(compose([0, 0, 0], 0.4, [2, 1.6, 2.2])), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true, ...albedoParams };
   const pB: Partial<VDBFrameVolumeParams> = {
-    matrixWorld: compose([0.7, 0.25, -0.3], -0.3, [1.8, 1.5, 1.7]),
+    matrixWorld: squash(compose([0.7, 0.25, -0.3], -0.3, [1.8, 1.5, 1.7])),
     extinction: 3,
     baseColor: [0.9, 0.8, 0.7],
     mipmaps: true,
@@ -1280,7 +1302,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   };
   // C: a caster that is not drawn (his collector: casters out of the view still shadow), between the sun and A; with
   // two cascades its box holds the camera, so the fine cascade around the camera is not empty
-  const pC: Partial<VDBFrameVolumeParams> = { matrixWorld: compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2]), extinction: 5, mipmaps: true, ...albedoParams };
+  const pC: Partial<VDBFrameVolumeParams> = { matrixWorld: squash(compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2])), extinction: 5, mipmaps: true, ...albedoParams };
   const a = renderer.addVolume(scene.slots[0]!, pA);
   const b = renderer.addVolume(scene.slots[1]!, pB);
   const c = renderer.addVolume(scene.slots[2]!, pC);
@@ -1313,8 +1335,8 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const mlpMips: VDBFrameTexture3d[] = [];
   if (sc.mips && MS_MODE !== true && (MS_MODE === "mlp" || MS_MODE === "neural")) {
     for (let k = 0; k < sc.mips.mipLevelCount; k++) {
-      const side = Math.max(1, sc.mips.width >> k);
-      mlpMips.push({ data: halves(await readTexture(device, sc.mips, [side, side, side], 8, k)), size: [side, side, side], channels: 4 });
+      const size: [number, number, number] = [Math.max(1, sc.mips.width >> k), Math.max(1, sc.mips.height >> k), Math.max(1, sc.mips.depthOrArrayLayers >> k)];
+      mlpMips.push({ data: halves(await readTexture(device, sc.mips, size, 8, k)), size, channels: 4 });
     }
   }
   const msMips: VDBFrameTexture3d[] = [];
@@ -1389,6 +1411,8 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   let slotTotal: ((direct: number, world: VDBFrameVec3, direction: VDBFrameVec3, opticalDepth: number, maxDistance: number) => number) | null = null;
   if (mlpMips.length > 0) {
     const mstats = newStats("2 f16 ulp (rgba16float 'mlp' feature mips vs vdbFrameMlpMipTexel on the read-back level before)");
+    // K7.4d-a: the cubic chain's mip 0 is level 0 (the anisotropic box of the cascade)
+    const cubic = twinCubic(layout.gridVoxel[lastCascade]!, sc.reduce, result.warnings);
     mlpMips.forEach((m, k) => {
       const source = k === 0 ? shadowStack : mlpMips[k - 1]!;
       const origin = k === 0 ? lastOrigin : [0, 0, 0];
@@ -1397,11 +1421,13 @@ async function probeFrame(device: GPUDevice): Promise<void> {
         for (let y = 0; y < m.size[1]; y++)
           for (let x = 0; x < m.size[0]; x++) {
             // ?mutate=mlp-mip: the box one texel off along x
-            const cpu = vdbFrameMlpMipTexel(source, MUTATE === "mlp-mip" ? [origin[0]! + 1, origin[1]!, origin[2]!] : origin, size, [x, y, z]);
+            const from = MUTATE === "mlp-mip" ? [origin[0]! + 1, origin[1]!, origin[2]!] : origin;
+            const cpu = k === 0 && cubic.base ? vdbFrameMlpCubicTexel(source, from, R, cubic.reduce, [x, y, z]) : vdbFrameMlpMipTexel(source, from, size, [x, y, z]);
             compare(mstats, [k, x, y, z], at(m, [x, y, z]).slice(0, 2), cpu, 2, 2 ** -20);
           }
     });
     result.mipStats = mstats;
+    result.mlpCubic = { reduce: cubic.reduce, renderer: [...sc.reduce], sizes: mlpMips.map((m) => [...m.size]) };
     const mlp = sc.mlp!;
     // D36: the mutation shifts the output bias (the last weight): every voxel reads it, whatever the trained values are
     // (weight 7, K6.3's choice, barely moves our network).
@@ -1414,7 +1440,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
     const reach = vdbFrameMlpReach(MUTATE === "mlp-reach" ? (reachMode === "world" ? "grid" : "world") : reachMode, extent, layout.gridVoxel[lastCascade]!);
     result.mlpReach = { twin: reach, renderer: sc.reach };
     if (MUTATE !== "mlp-reach" && (sc.reach?.unit !== reach.unit || sc.reach?.shift !== reach.shift)) result.warnings.push(`mlp reach: the renderer wrote ${JSON.stringify(sc.reach)}, the twin computes ${JSON.stringify(reach)}`);
-    const sample = (level: number, world: VDBFrameVec3) => vdbFrameMlpSampleLevel(layout, shadowStack, lastOrigin, mlpMips, level, world);
+    const sample = (level: number, world: VDBFrameVec3) => vdbFrameMlpSampleLevel(layout, shadowStack, lastOrigin, mlpMips, level, world, cubic.base);
     // K6.Nb / K6.Nb2: the anisotropy inputs of an `extra` network (f32, as the renderer writes them); 'mlp-g' moves the first
     // (the mean cosine, or g1), 'mlp-phase' the second (g2)
     const gInput = vdbFrameMlpExtraValues(net, vdbFramePhaseVector(phaseFields) as VDBFrameVec4, vdbFramePhaseSpectrum(phaseFields) as VDBFrameVec3).map((v, i) => Math.fround(v) + (MUTATE === "mlp-g" && i === 0 ? 0.3 : MUTATE === "mlp-phase" && i === 1 ? 0.3 : 0));
@@ -1712,10 +1738,10 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const renderer = vdbCreateFrameRenderer(device, { settings });
   const envSource = ENV_MODE ? synthEnvironment(device, "equirect", "rgba16float") : null;
   const environment = envSource ? { id: 1, revision: 0, texture: envSource.texture, projection: "equirect" as const, rotation: Float32Array.from(probeEnvRotation()), intensity: 0.6 } : null;
-  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: compose([0, 0, 0], 0.4, [2, 1.6, 2.2]), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true, ...SPECTRAL_A, ...albedoParams };
+  const pA: Partial<VDBFrameVolumeParams> = { matrixWorld: squash(compose([0, 0, 0], 0.4, [2, 1.6, 2.2])), extinction: 4, absorbance: 0.7, mipmaps: true, hdda: true, ...SPECTRAL_A, ...albedoParams };
   const pB: Partial<VDBFrameVolumeParams> = {
     ...SPECTRAL_B,
-    matrixWorld: compose([0.7, 0.25, -0.3], -0.3, [1.8, 1.5, 1.7]),
+    matrixWorld: squash(compose([0.7, 0.25, -0.3], -0.3, [1.8, 1.5, 1.7])),
     extinction: 3,
     baseColor: [0.9, 0.8, 0.7],
     mipmaps: true,
@@ -1729,7 +1755,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     ...albedoParams,
   };
   const pC: Partial<VDBFrameVolumeParams> = {
-    matrixWorld: compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2]),
+    matrixWorld: squash(compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2])),
     extinction: 5,
     mipmaps: true,
     extinctionScale: [0.8, 1, 1.4],
@@ -1772,8 +1798,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const readChain = async (t: GPUTexture): Promise<VDBFrameTexture3d[]> => {
     const out: VDBFrameTexture3d[] = [];
     for (let k = 0; k < t.mipLevelCount; k++) {
-      const side = Math.max(1, t.width >> k);
-      out.push({ data: halves(await readTexture(device, t, [side, side, side], 8, k)), size: [side, side, side], channels: 4 });
+      const size: [number, number, number] = [Math.max(1, t.width >> k), Math.max(1, t.height >> k), Math.max(1, t.depthOrArrayLayers >> k)];
+      out.push({ data: halves(await readTexture(device, t, size, 8, k)), size, channels: 4 });
     }
     return out;
   };
@@ -1866,6 +1892,9 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     const lastCascade = layout.count - 1;
     const lastOrigin = gt.shadowLayout.origins[lastCascade]!;
     const mstats = newStats("2 f16 ulp (rgba16float spectral 'mlp' extinction and absorption rgb feature mips vs vdbFrameMlpMipTexelRgb on the read-back level before)");
+    // K7.4d-a: the cubic chain's mip 0 is level 0 (the anisotropic box of the cascade), in both chains
+    const cubic = twinCubic(layout.gridVoxel[lastCascade]!, sc.reduce, result.warnings);
+    result.mlpCubic = { reduce: cubic.reduce, renderer: [...sc.reduce], sizes: mlpMips.map((m) => [...m.size]) };
     for (const [chain, stack, name] of [[mlpMips, shadowStack, 0], [mlpAbsorptionMips, absorptionStack, 1]] as const) {
       chain.forEach((m, k) => {
         const source = k === 0 ? stack : chain[k - 1]!;
@@ -1875,7 +1904,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
           for (let y = 0; y < m.size[1]; y++)
             for (let x = 0; x < m.size[0]; x++) {
               // ?mutate=mlp-mip: the box one texel off along x
-              const cpu = vdbFrameMlpMipTexelRgb(source, MUTATE === "mlp-mip" ? [origin[0]! + 1, origin[1]!, origin[2]!] : origin, size, [x, y, z]);
+              const from = MUTATE === "mlp-mip" ? [origin[0]! + 1, origin[1]!, origin[2]!] : origin;
+              const cpu = k === 0 && cubic.base ? vdbFrameMlpCubicTexel(source, from, R, cubic.reduce, [x, y, z], 3) : vdbFrameMlpMipTexelRgb(source, from, size, [x, y, z]);
               compare(mstats, [name, k, x, y, z], at(m, [x, y, z]).slice(0, 3), cpu, 2, 2 ** -20);
             }
       });
@@ -1893,8 +1923,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     if (MUTATE !== "mlp-reach" && (sc.reach?.unit !== reach.unit || sc.reach?.shift !== reach.shift)) result.warnings.push(`mlp reach: the renderer wrote ${JSON.stringify(sc.reach)}, the twin computes ${JSON.stringify(reach)}`);
     // ?mutate=mlp-channel: every channel gets the green channel's features and depth (a grey network on a spectral medium)
     const green = (v: VDBFrameVec3): VDBFrameVec3 => (MUTATE === "mlp-channel" ? [v[1], v[1], v[1]] : v);
-    const extinction = (level: number, world: VDBFrameVec3) => green(vdbFrameMlpSampleLevelRgb(layout, shadowStack, lastOrigin, mlpMips, level, world));
-    const absorption = (level: number, world: VDBFrameVec3) => green(vdbFrameMlpSampleLevelRgb(layout, absorptionStack, lastOrigin, mlpAbsorptionMips, level, world));
+    const extinction = (level: number, world: VDBFrameVec3) => green(vdbFrameMlpSampleLevelRgb(layout, shadowStack, lastOrigin, mlpMips, level, world, cubic.base));
+    const absorption = (level: number, world: VDBFrameVec3) => green(vdbFrameMlpSampleLevelRgb(layout, absorptionStack, lastOrigin, mlpAbsorptionMips, level, world, cubic.base));
     const gInput = vdbFrameMlpExtraValues(net, vdbFramePhaseVector(phaseFields) as VDBFrameVec4, vdbFramePhaseSpectrum(phaseFields) as VDBFrameVec3).map((v, i) => Math.fround(v) + (MUTATE === "mlp-phase" && i === 1 ? 0.3 : 0));
     spectralSlotTotal = (direct, world, direction, opticalDepth) => {
       const light = vdbFrameSpectralMlpLight(net, extinction, absorption, reach.unit, world, direction, green(MUTATE === "mlp-depth" ? [0, 0, 0] : opticalDepth), reach.shift, gInput);

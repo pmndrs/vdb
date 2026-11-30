@@ -378,6 +378,10 @@ export {
   VDB_FRAME_MLP_REFERENCE_RESOLUTION,
   vdbFrameMlpReach,
   vdbFrameMlpReachUniform,
+  // K7.4d-a: the cubic feature chain (`mlpFeatures: 'cubic'`)
+  vdbFrameMlpCubicReduce,
+  vdbFrameMlpCubicSizes,
+  vdbFrameMlpCubicTexel,
   vdbFrameMlpExtraInputs,
   vdbFrameMlpPhaseG,
   vdbFrameMlpPhaseInputs,

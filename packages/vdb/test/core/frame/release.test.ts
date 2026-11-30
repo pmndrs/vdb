@@ -253,6 +253,54 @@ describe("K7.16 the frame renderer frees the textures of features turned off (hi
     expect(t.live.size).toBe(0);
   });
 
+  // K7.4d-a (#66): `mlpFeatures: 'cubic'` on a last cascade with non-cubic voxels makes the cubic chain (mip 0 = level 0,
+  // R >> e texels per axis); on cubic voxels, or with 'voxel', the K6.3 chain (a cube of R / 2 texels)
+  it("K7.4d-a: the cubic feature chain's texture follows the last cascade's voxel aspect; the setting swaps the chain and redraws", async () => {
+    const flat = [1, 0, 0, 0, 0, 0.2, 0, 0, 0, 0, 1, 0, 0, 0, -3, 1];
+    const sc = (t: ReturnType<typeof setup>) => vdbFrameRendererScattering(t.renderer);
+    const dims = (m: GPUTexture | null) => [m!.width, m!.height, m!.depthOrArrayLayers, m!.mipLevelCount];
+    // a unit box: cubic voxels, so 'cubic' is the K6.3 chain
+    const cube = setup({ lighting: "frame", temporal: false, multipleScattering: "neural", mlpFeatures: "cubic" });
+    await cube.run(1);
+    expect(sc(cube).reduce).toEqual([0, 0, 0]);
+    expect(dims(sc(cube).mips)).toEqual([8, 8, 8, 4]);
+    cube.renderer.dispose();
+    // a flat box (y a fifth): voxels (h, h/8, h)
+    const t = setup({ lighting: "frame", temporal: false, multipleScattering: "neural" });
+    t.a.params.matrixWorld = flat;
+    await t.run(1);
+    const voxel = vdbFrameRendererGrid(t.renderer)!.gridVoxel[0]!;
+    expect(voxel[1]).toBe(voxel[0]! / 8);
+    expect(sc(t).reduce).toEqual([0, 0, 0]);
+    const k63 = sc(t).mips;
+    expect(dims(k63)).toEqual([8, 8, 8, 4]);
+    const drawn = t.renderer.redrawStats.transmittance.drawn;
+    (t.renderer.settings as VDBFrameInternalSettings).mlpFeatures = "cubic";
+    await t.run(3);
+    expect(sc(t).reduce).toEqual([0, 3, 0]);
+    const cubic = sc(t).mips;
+    expect(dims(cubic)).toEqual([16, 2, 16, 5]);
+    expect((k63 as unknown as FakeTexture).destroyed).toBe(true);
+    // one redraw for the new chain, none after it (a static scene keeps its chain)
+    expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+    await t.run(3);
+    expect(sc(t).mips).toBe(cubic);
+    expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+    // spectral: both chains
+    t.renderer.settings.spectral = true;
+    await t.run(2);
+    expect(dims(sc(t).mips)).toEqual([16, 2, 16, 5]);
+    expect(dims(sc(t).absorptionMips)).toEqual([16, 2, 16, 5]);
+    // back to 'voxel': the K6.3 chain again
+    t.renderer.settings.spectral = false;
+    (t.renderer.settings as VDBFrameInternalSettings).mlpFeatures = "voxel";
+    await t.run(2);
+    expect(sc(t).reduce).toEqual([0, 0, 0]);
+    expect(dims(sc(t).mips)).toEqual([8, 8, 8, 4]);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+
   // K7.4a-3: K7.16's release kept the scattered-light mips for grey media only, so spectral 'neural' (K7.4a) made new
   // mips every update and redrew the transmittance of a static scene each frame; spectral 'multi-scale' keeps both chains
   it.each(["neural", "multi-scale"] as const)("spectral '%s' keeps its mips across updates of a static scene (the transmittance draws once)", async (mode) => {

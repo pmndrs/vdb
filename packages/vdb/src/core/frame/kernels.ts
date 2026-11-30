@@ -241,14 +241,16 @@ export function vdbFrameTransmittanceSpec(o: { scattering?: VDBFrameScatteringKe
 
 /**
  * K6.3 `gridMips`: the box mips of the `'mlp'` feature levels (source-free). `first` reads the last shadow grid
- * cascade from the stack, else a one-mip view of the level before; writes one mip (rgba16float storage).
+ * cascade from the stack, else a one-mip view of the level before; writes one mip (rgba16float storage). K7.4d-a
+ * `reduce` (with `first`): level 0 of the cubic chain, the box of 2^reduce[a] voxels per axis (its own shader module).
  */
-export function vdbFrameGridMipSpec(o: { first: boolean }): VDBComputeSpec {
+export function vdbFrameGridMipSpec(o: { first: boolean; reduce?: readonly number[] }): VDBComputeSpec {
   const b = GRID_MIP_BINDINGS;
+  const reduce = o.first && o.reduce?.some((e) => e > 0) ? o.reduce : undefined;
   return {
-    label: `vdb frame grid mip${o.first ? " (from the shadow grid)" : ""}`,
-    code: `${vdbFrameUniformsWgsl()}\n${vdbFrameGridMipWgsl()}`,
-    entryPoint: o.first ? "vdbFrameGridMipFirstCs" : "vdbFrameGridMipCs",
+    label: `vdb frame grid mip${reduce ? ` (cubic level 0, ${reduce.map((e) => 1 << e).join(" x ")} voxels)` : o.first ? " (from the shadow grid)" : ""}`,
+    code: `${vdbFrameUniformsWgsl()}\n${vdbFrameGridMipWgsl(reduce)}`,
+    entryPoint: reduce ? "vdbFrameGridMipReduceCs" : o.first ? "vdbFrameGridMipFirstCs" : "vdbFrameGridMipCs",
     groups: [
       GROUP0_LAYOUT,
       {

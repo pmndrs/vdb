@@ -20,6 +20,8 @@
 // K7.4d option: --stretch=sx,sy,sz|size|aspect (each medium and its box scaled per axis; size / aspect: random per scene: 1,2,1 gives the cubic kinds shadow-grid voxels
 // (h/2, h, h/2), as openvdb.org's smoke has; default 1,1,1: the same numbers as before), --cubic (the shadow grid takes the
 // largest voxel side on every axis: the control for the features' one-length assumption; side 64 only).
+// K7.4d-a option: --kinds=cumulus,layer (only scenes of these kinds; the others give no samples: with --cubic only the
+// kinds whose box is not a cube change, and `splice.mjs` puts such a part into a dataset made without it).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -268,6 +270,12 @@ const networkFluence = (network, grid, levels, lightDirection, g) => {
 
 const makeScene = (sceneIndex, seed, nee, options = defaults) => {
   const { random, kind, albedo, grid, data, levels, lightDirection, points, side, g, phase, reach, fine } = makeSceneSetup(sceneIndex, seed, options);
+
+  // K7.4d-a --kinds: scenes of other kinds give no samples (a part to splice into a dataset, splice.mjs)
+  if (options.kinds && !options.kinds.includes(mediumKinds[kind])) {
+    return new Float32Array(0);
+  }
+
   const scene = fine ? createTraceScene(fine.grid, fine.data, lightDirection, albedo) : createTraceScene(grid, data, lightDirection, albedo);
   // the voxel-space point of the trace scene at a feature voxel's centre
   const tracePoint = (position, voxel) => (fine ? position.map((w, axis) => (w - fine.grid.min[axis]) / fine.grid.voxel[axis]) : voxel.map((v) => v + 0.5));
@@ -359,6 +367,7 @@ if (isMainThread && isScript) {
     dense: Number(option('dense', defaults.dense)),
     stretch: option('stretch', defaults.stretch),
     cubic: process.argv.includes('--cubic'),
+    kinds: option('kinds', '') ? option('kinds', '').split(',') : null,
   };
   const started = Date.now();
   // K6.Nb: work of the whole run: tracer lookups, feature lookups, network evaluations
