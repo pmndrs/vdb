@@ -193,7 +193,8 @@ const GRID_CLASS_ID: Record<GridClassName, number> = {
 /**
  * Builds a complete FLOAT NanoVDB grid image from a dense array of shape
  * `[nx,ny,nz]` (x-major: idx = (x*ny + y)*nz + z; `layout: 'x-fastest'` reads
- * idx = x + nx*(y + ny*z) instead).
+ * idx = x + nx*(y + ny*z) instead). With `collapse` (the default) an 8^3 block
+ * of one value becomes a tile of its lower node, not a leaf.
  *
  * @param values The dense values, `nx * ny * nz` of them.
  * @param dims Voxels per axis `[nx, ny, nz]`.

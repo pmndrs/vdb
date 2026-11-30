@@ -138,15 +138,24 @@ export interface VDBModuleCommonOptions {
    *   (8 words). The 8 taps of a trilinear sample that straddles a leaf face in x walk 8 times.
    * - `'lower'`: the last lower node (a 128-voxel block). Every read in it is one child lookup and the value,
    *   3 words, the same work for every tap of every sample (the `vdbSampleFast` design, K3.2d).
-   * - `'lowerLeaf'`: both. 1 word in the cached leaf, 3 in the cached lower node: the fewest words, and the
-   *   mode to use when one accessor serves a whole ray.
+   * - `'lowerLeaf'` (experimental): both. 1 word in the cached leaf, 3 in the cached lower node: the fewest
+   *   words. Its values equal the CPU twins' on SwiftShader and on Apple Metal, but a wrong image was seen on
+   *   Apple Metal in one large host kernel (issue #74: pmndrs/pathtracer's 56 KB megakernel; the reader's values
+   *   were right, other variables of the kernel were not, and `'lower'` fails the same way there once its read
+   *   function is a few statements longer). Use `'lower'`, and compare a large kernel's image with a reference on
+   *   Metal after any change of the reader options.
+   *
+   * A zero-valued accessor (`var acc: VdbAccessor;`, not yet from an init function) is the null accessor in every
+   * mode and both readers: `acc.ok` is false, and `vdbReadValue`, `vdbSample` and `vdbIsActive` return 0 / false.
+   * A kernel may declare one and assign `vdbAccessorInit(g)` at the first lookup.
    */
   readonly cache?: "leaf" | "lower" | "lowerLeaf" | undefined;
   /**
    * Keep only these public functions and what they call (P1.16): a kernel near a compiler's size limit lists the
    * functions it calls, e.g. `['vdbAccessorInit', 'vdbSample', 'vdbMajorantInit', 'vdbMajorantNext']`, and the
    * module drops the rest (transforms, `vdbRayClip`, `vdbIsActive`, ...). Each name must be a `vdb*` function the
-   * module would otherwise have. Default: everything.
+   * module would otherwise have. Default: everything. It shortens the module's text; a host that already removes
+   * unreachable functions from its shader (a tree-shaking bundler of WGSL) gains nothing from it.
    */
   readonly keep?: Iterable<string> | undefined;
 }

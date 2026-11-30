@@ -12,7 +12,7 @@ export function moduleKeep(slot: VDBSlot) {
         minima: true,
         outside: 'zero',
         reader: 'lean',
-        cache: 'lowerLeaf', // 1 word in the cached leaf, 3 in the cached lower node
+        cache: 'lower', // every tap one child lookup in the cached lower node: 3 words
         // Only what the kernel calls, and what those functions reach.
         keep: ['vdbAccessorInit', 'vdbSample', 'vdbMajorantInit', 'vdbMajorantNext', 'vdbMajorantMinimum'],
     });

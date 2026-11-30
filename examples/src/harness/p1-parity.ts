@@ -386,6 +386,47 @@ fn worldMain(@builtin(global_invocation_id) id: vec3u) {
     outv[4u * i + 2u] = p.z;
     outv[4u * i + 3u] = vdbSample(&a, p);
 }
+
+// P1.18 (issue #74), a host megakernel's accessor: declared zero-valued with a flag, passed by pointer through two
+// functions, filled at the first lookup and kept across two loops (the first one left early). Before the first lookup
+// it is the null accessor: every read is 0 / false.
+fn p1DeferRead(a: ptr<function, VdbAccessor>, on: ptr<function, bool>, g: u32, ijk: vec3i) -> f32 {
+    if !(*on) {
+        *a = vdbAccessorInit(g);
+        *on = true;
+    }
+    return vdbReadValue(a, ijk);
+}
+fn p1DeferOuter(a: ptr<function, VdbAccessor>, on: ptr<function, bool>, g: u32, ijk: vec3i) -> f32 {
+    return p1DeferRead(a, on, g, ijk);
+}
+@compute @workgroup_size(64)
+fn deferMain(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    if i >= arrayLength(&inq) {
+        return;
+    }
+    let q = inq[i];
+    let g = u32(q.w);
+    let ijk = vec3i(q.xyz);
+    var a: VdbAccessor;
+    var on = false;
+    outv[12u * i + 8u] = vdbReadValue(&a, ijk);
+    outv[12u * i + 9u] = vdbSample(&a, q.xyz);
+    outv[12u * i + 10u] = select(0.0, 1.0, vdbIsActive(&a, ijk));
+    outv[12u * i + 11u] = select(0.0, 1.0, a.ok);
+    var off = array<vec3i, 8>(${SEQ.map((o) => `vec3i(${o.join(", ")})`).join(", ")});
+    var k = 0u;
+    for (; k < 8u; k++) {
+        if k == 3u + (i & 3u) {
+            break;
+        }
+        outv[12u * i + k] = p1DeferOuter(&a, &on, g, ijk + off[k]);
+    }
+    for (; k < 8u; k++) {
+        outv[12u * i + k] = p1DeferOuter(&a, &on, g, ijk + off[k]);
+    }
+}
 ${spec.options.reader === "lean" ? p116 : ""}${walk}`;
 }
 
@@ -797,6 +838,29 @@ async function run(): Promise<P1Parity> {
           c.add(`${rd}-seq`, want === plain && (exact ? d === 0 : d <= VALUE_ULP * ulp(want)), d / ulp(want), () => `${spec.id} ${g.name} ${ijk} + ${off} (read ${s}): ${got} vs twin ${want} (uncached ${plain})`);
         });
       });
+    }
+    // P1.18 (issue #74): the deferred accessor of a host megakernel reads what a fresh accessor reads (the twin with
+    // this cache for the lean reader), and the zero-valued accessor before it reads 0 / false.
+    if (!kept) {
+      const rows: { g: Grid; ijk: Vec3 }[] = [];
+      for (const g of readable) for (const ijk of readSets.get(g.id)!.slice(0, 160)) rows.push({ g, ijk });
+      const inp = new Float32Array(rows.length * 4);
+      rows.forEach(({ g, ijk }, k) => inp.set([...ijk, g.id], k * 4));
+      const out = await dispatch(gpu, await pipe("deferMain"), inp, rows.length * 12, rows.length, 64);
+      let nonzero = 0;
+      rows.forEach(({ g, ijk }, k) => {
+        SEQ.forEach((off, s) => {
+          const at: Vec3 = [ijk[0] + off[0], ijk[1] + off[1], ijk[2] + off[2]];
+          const want = vdbReadValueF32Cpu(g.image, at);
+          const got = out[12 * k + s]!;
+          if (got !== 0) nonzero++;
+          const d = Math.abs(got - want);
+          c.add(`${rd}-defer`, d <= VALUE_ULP * ulp(want), d / ulp(want), () => `${spec.id} ${g.name} ${ijk} + ${off} (read ${s}): ${got} vs ${want}`);
+        });
+        const nul = [...out.subarray(12 * k + 8, 12 * k + 12)];
+        c.add(`${rd}-null`, nul.every((v) => Object.is(v, 0)), Math.max(...nul.map(Math.abs)), () => `${spec.id} ${g.name} ${ijk}: the null accessor read ${nul.slice(0, 2)}, active ${nul[2]}, ok ${nul[3]}`);
+      });
+      c.add(`${rd}-defer`, nonzero > rows.length / 2, 0, () => `${spec.id}: only ${nonzero} of ${rows.length * 8} deferred reads are nonzero`);
     }
     // P1.16: the unchecked accessor and vdbSampleFast against the checked accessor's vdbSample, same device, bit for bit.
     if (lean && !kept && (o.helpers ? [...o.helpers] : []).includes("accessorUnchecked")) {

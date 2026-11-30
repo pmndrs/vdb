@@ -17,7 +17,9 @@ take. Everything on this page returns one, or a `VDBBuiltGrid` that carries one 
   and of most simulation arrays: the array is read in place (no transposed copy, 64 MB at 256³) and the image is the
   same, byte for byte. Other options: `origin`, `voxelSize` (a number, or `[x, y, z]` for anisotropic voxels: a
   diagonal Map, as `vdbResampleGrid` writes), `worldOrigin`, `background`, `activeThreshold`, `gridName`, `gridClass`,
-  `collapse`. `VDBBuiltGrid.voxelSize` is the x side; `voxelSizeXYZ` has all three.
+  `collapse`. `VDBBuiltGrid.voxelSize` is the x side; `voxelSizeXYZ` has all three. With `collapse` (the default) an
+  8³ block of one value is stored as a tile of its lower node, not as a leaf (a constant test grid has no leaves);
+  `collapse: false` keeps the leaves.
 - `vdbBuildFromLeavesDetailed(leaves, codec, options?)` is the general entry: your leaves and a `VDBLeafCodec`
   (`VDB_FLOAT_LEAF_CODEC`, `VDB_FP4_LEAF_CODEC`, `VDB_FP8_LEAF_CODEC`, `VDB_FP16_LEAF_CODEC`, `VDB_HALF_LEAF_CODEC`,
   `VDB_VEC3F_LEAF_CODEC`).

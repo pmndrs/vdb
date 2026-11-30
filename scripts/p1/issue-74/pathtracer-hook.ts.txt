@@ -1,0 +1,114 @@
+
+// P1.18 hook (scratch copy only): text patches from the local receiver, every module's code posted back, and (tag "cap*")
+// the megakernel's bound buffers captured before its first dispatch.
+{
+  const P118 = 'http://127.0.0.1:6034';
+  let patches: { find: string; replace: string; all?: boolean }[] = [];
+  let tag = '';
+  try { patches = await (await fetch(`${P118}/patches`)).json(); tag = await (await fetch(`${P118}/tag`)).text(); } catch { /* no receiver */ }
+  const post = (path: string, body: BodyInit): Promise<unknown> => fetch(`${P118}${path}`, { method: 'POST', body }).catch(() => 0);
+  const big = new WeakSet<object>();
+  const origModule = GPUDevice.prototype.createShaderModule;
+  GPUDevice.prototype.createShaderModule = function (d: GPUShaderModuleDescriptor): GPUShaderModule {
+    let code = d.code;
+    for (const p of patches) {
+      if (!code.includes(p.find)) { if (code.length > 20000) void post('/note', `patch not found: ${p.find.slice(0, 80)}`); continue; }
+      code = p.all ? code.split(p.find).join(p.replace) : code.replace(p.find, () => p.replace);
+    }
+    if (code.length > 20000) void post('/wgsl', code);
+    const m = origModule.call(this, { ...d, code });
+    if (code.length > 20000) big.add(m);
+    void m.getCompilationInfo().then((i) => { const e = i.messages.filter((x) => x.type === 'error'); if (e.length) void post('/note', `compile error: ${e[0]!.message} @${e[0]!.lineNum}`); });
+    return m;
+  };
+  if (tag.startsWith('cap')) {
+    const capture = { armed: true, pending: false };
+    const pipes = new WeakSet<object>();
+    const groups = new WeakMap<object, GPUBindGroupEntry[]>();
+    const sizes = new WeakMap<object, number>();
+    const origBuffer = GPUDevice.prototype.createBuffer;
+    GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor): GPUBuffer {
+      const b = origBuffer.call(this, { ...d, usage: d.usage | GPUBufferUsage.COPY_SRC });
+      sizes.set(b, d.size);
+      return b;
+    };
+    for (const name of ['createComputePipeline', 'createComputePipelineAsync'] as const) {
+      const orig = GPUDevice.prototype[name] as (this: GPUDevice, d: GPUComputePipelineDescriptor) => unknown;
+      (GPUDevice.prototype as unknown as Record<string, unknown>)[name] = function (this: GPUDevice, d: GPUComputePipelineDescriptor): unknown {
+        const r = orig.call(this, d);
+        const isBig = big.has(d.compute.module);
+        void post('/note', `${name} entry ${d.compute.entryPoint} big ${isBig} layout ${typeof d.layout === 'string' ? d.layout : 'explicit'}`);
+        if (isBig) { if (r instanceof Promise) void r.then((p: object) => pipes.add(p)); else pipes.add(r as object); }
+        return r;
+      };
+    }
+    const origGroup = GPUDevice.prototype.createBindGroup;
+    GPUDevice.prototype.createBindGroup = function (d: GPUBindGroupDescriptor): GPUBindGroup {
+      const g = origGroup.call(this, d);
+      groups.set(g, [...d.entries]);
+      return g;
+    };
+    const state = new WeakMap<object, { pipe: object | null; groups: (GPUBindGroup | null)[] }>();
+    const st = (p: object) => { let s = state.get(p); if (!s) { s = { pipe: null, groups: [] }; state.set(p, s); } return s; };
+    const origSetPipe = GPUComputePassEncoder.prototype.setPipeline;
+    GPUComputePassEncoder.prototype.setPipeline = function (p: GPUComputePipeline): undefined { st(this).pipe = p; return origSetPipe.call(this, p); };
+    const origSetGroup = GPUComputePassEncoder.prototype.setBindGroup as (this: GPUComputePassEncoder, i: number, g: GPUBindGroup | null, ...r: unknown[]) => undefined;
+    (GPUComputePassEncoder.prototype as unknown as Record<string, unknown>).setBindGroup = function (this: GPUComputePassEncoder, i: number, g: GPUBindGroup | null, ...r: unknown[]): undefined { st(this).groups[i] = g; return origSetGroup.call(this, i, g, ...r); };
+    let toCapture: { name: string; buffer: GPUBuffer; offset: number; size: number }[] = [];
+    const origDispatch = GPUComputePassEncoder.prototype.dispatchWorkgroups;
+    GPUComputePassEncoder.prototype.dispatchWorkgroups = function (x: number, y?: number, z?: number): undefined {
+      const s = st(this);
+      if (s.pipe && pipes.has(s.pipe)) {
+        void post('/note', `dispatch ${x} ${y} ${z}`);
+        if (capture.armed) {
+          capture.armed = false;
+          capture.pending = true;
+          const meta: unknown[] = [];
+          s.groups.forEach((g, gi) => {
+            for (const e of (g && groups.get(g)) || []) {
+              const r = e.resource as GPUBufferBinding;
+              if (!r || !('buffer' in r)) { meta.push({ group: gi, binding: e.binding, kind: 'other' }); continue; }
+              const size = r.size ?? (sizes.get(r.buffer) ?? 0) - (r.offset ?? 0);
+              const nm = `g${gi}b${e.binding}.bin`;
+              toCapture.push({ name: nm, buffer: r.buffer, offset: r.offset ?? 0, size });
+              meta.push({ group: gi, binding: e.binding, file: nm, size, usage: r.buffer.usage });
+            }
+          });
+          void post('/buf?name=meta.json', JSON.stringify({ dispatch: [x, y ?? 1, z ?? 1], bindings: meta }));
+        }
+      }
+      return origDispatch.call(this, x, y, z);
+    };
+    const origSubmit = GPUQueue.prototype.submit;
+    let dev: GPUDevice | null = null;
+    const origEnc = GPUDevice.prototype.createCommandEncoder;
+    GPUDevice.prototype.createCommandEncoder = function (d?: GPUCommandEncoderDescriptor): GPUCommandEncoder { dev = this; return origEnc.call(this, d); };
+    GPUQueue.prototype.submit = function (bufs: Iterable<GPUCommandBuffer>): undefined {
+      if (capture.pending && dev) {
+        capture.pending = false;
+        // The state BEFORE the first megakernel dispatch: copies submitted ahead of the host's commands.
+        const enc = origEnc.call(dev);
+        const reads = toCapture.map((c) => {
+          const size = Math.ceil(c.size / 4) * 4;
+          const rb = origBuffer.call(dev!, { size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+          enc.copyBufferToBuffer(c.buffer, c.offset, rb, 0, size);
+          return { c, rb };
+        });
+        origSubmit.call(this, [enc.finish()]);
+        for (const { c, rb } of reads) void rb.mapAsync(GPUMapMode.READ).then(() => post(`/buf?name=${c.name}`, rb.getMappedRange().slice(0)));
+        toCapture = [];
+      }
+      return origSubmit.call(this, bufs);
+    };
+    const origWrite = GPUQueue.prototype.writeBuffer as (this: GPUQueue, b: GPUBuffer, o: number, d: BufferSource, ...r: number[]) => undefined;
+    let writes = 0;
+    (GPUQueue.prototype as unknown as Record<string, unknown>).writeBuffer = function (this: GPUQueue, b: GPUBuffer, o: number, d: BufferSource, ...r: number[]): undefined {
+      const bytes = ArrayBuffer.isView(d) ? d.byteLength : (d as ArrayBuffer).byteLength;
+      if (!capture.armed && bytes <= 256 && writes++ < 6) {
+        const u8 = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d as ArrayBuffer);
+        void post('/note', `writeBuffer after capture: offset ${o} args ${r.join(',')} bytes ${bytes} hex ${[...u8].map((v) => v.toString(16).padStart(2, '0')).join('')}`);
+      }
+      return origWrite.call(this, b, o, d, ...r);
+    };
+  }
+}

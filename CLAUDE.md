@@ -1370,3 +1370,31 @@ From v1; details in docs/archive/handoffs/.
   trusting a poll; `DEMO18_GPU_DELAY_MS=250` reproduces a slow runner (a delay on `queue.onSubmittedWorkDone`).
 - `expect.poll(...)` followed by a second `page.evaluate` returns a LATER state than the one that met the condition:
   it can hide a stale state locally and show it on CI. Return the state the predicate saw.
+- P1.18 (issue #74): a large WGSL kernel can go wrong on Apple Metal with valid WGSL and right reader values. In
+  pmndrs/pathtracer's 56 KB megakernel the lean reader with `cache: 'lowerLeaf'` lost samples in whole 8 x 8 workgroups
+  whose rays never reach the reader, differently on every run; `'lower'` fails the same way with four never-executed
+  lines added to `vdbReadValue`, and twelve rewrites of `'lowerLeaf'` all fail. Signs of this class: two runs of one
+  kernel differ, the wrong pixels are whole workgroups, a grey scene gets a colour cast, any small cut "fixes" it,
+  `--enable-dawn-features=disable_robustness` "fixes" it. Do not rewrite the reader to chase it; prove the reader's
+  values first (build the image from a fresh accessor and only compare the kept one's value).
+- To tell Dawn from Apple's toolchain: dump the MSL (below) and run it from Swift (`scripts/p1/issue-74/metal-replay.swift`:
+  `makeLibrary(source:)`, the buffers at Tint's indices, buffer 30 = a u32 pad then each buffer's byte size). #74
+  reproduced there in under a second per run, and `__attribute__((noinline))` on one MSL function cured it. Never
+  cut `break` / `return` / counter lines from such MSL: Tint's loop guards count to 2^64 and an endless kernel hangs
+  the shared GPU.
+- Our parity pages cannot see that class: `p1-parity`, `p1-track` and the megakernel-shaped `p1-megakernel` (18 KB) are
+  right on Metal with every cache. A reader option is "right on Metal" only for the kernels that were run; a host
+  with a large kernel reruns its own image gate (the pathtracer: `vdb-gate.ts` on the brick report with
+  `pt_volume_outputs=1`).
+- To bisect a host's kernel without its build: wrap `GPUDevice.prototype.createShaderModule` in a COPY of the host's
+  page and apply text patches fetched from a local server (`scripts/p1/issue-74/`: `receiver.mjs`,
+  `pathtracer-hook.ts.txt`; `replay.html` runs the captured kernel and buffers alone). The pathtracer's bench writes
+  into `bench/results` and its `bench/node_modules/@pmndrs/vdb` is an absolute symlink to a scratch build: copy the
+  worktree (rsync without `.git`, `node_modules`, `bench/assets`, `bench/references`; symlink those three back) and
+  repoint the link at a folder holding `package.json`, `dist` and a `node_modules` link.
+- Chrome's generated MSL: `--enable-dawn-features=dump_shaders --enable-logging --log-file=<path>` (the GPU process
+  logs "Dumped generated MSL" into that file; the pathtracer's runner takes extra flags from `PT_CHROME_FLAGS`).
+- A zero-valued `VdbAccessor` reads 0 with or without the readers' `ok` test (without it the pool's header words are
+  read as a tree, and they are 0): a mutation that drops the test does not fail the `*-null` parity rows.
+- The pathtracer's megakernel enables `f16`, `subgroups` and `chromium_experimental_subgroup_matrix` (unused): a
+  replay on SwiftShader must drop the `enable` lines of features the adapter lacks.
