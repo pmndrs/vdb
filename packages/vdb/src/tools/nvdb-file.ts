@@ -115,11 +115,27 @@ export type NvdbCodec = (typeof NvdbCodec)[keyof typeof NvdbCodec];
 /** Grid types targeted for v1 (FogVolume rendering); Half (NanoVDB 13.2 raw binary16) since K7.H. */
 export const NVDB_SUPPORTED_GRID_TYPES = ["Float", "Fp4", "Fp8", "Fp16", "FpN", "Half"] as const;
 
+/**
+ * The pool / WGSL module type name of a `.nvdb` grid type (P1.17): the file's metadata spells NanoVDB's
+ * `GridType` names (`'Float'`, `'Fp8'`, `'FpN'`, `'Half'`), a `VDBGridPool`, `vdbModuleWgsl({ types })` and
+ * `vdbQuantize` take them in lower case (`'float'`, `'fp8'`, `'fpn'`, `'half'`).
+ *
+ * @param gridType A grid's metadata, or its `gridType` string.
+ * @returns The lower-case name, or `null` for a type the pool does not hold (`'Vec3f'`, `'Double'`, ...).
+ */
+export function nvdbPoolType(gridType: string | { gridType: string }): "float" | "fp4" | "fp8" | "fp16" | "fpn" | "half" | null {
+  const name = typeof gridType === "string" ? gridType : gridType.gridType;
+  return SUPPORTED_GRID_TYPES_SET.includes(name) ? (name.toLowerCase() as "float" | "fp4" | "fp8" | "fp16" | "fpn" | "half") : null;
+}
+
 /** What a `.nvdb` file's metadata says about one grid. */
 export interface NvdbGridMetadata {
-  /** The grid's name. */
+  /** The grid's name: what the builders call `gridName` (`vdbBuildFromDense({ gridName })`, `VDBBuiltGrid.gridName`). */
   name: string;
-  /** Grid value type name (`'Float'`, `'Fp8'`, `'FpN'`, ...). */
+  /**
+   * Grid value type, spelled as NanoVDB's `GridType` (`'Float'`, `'Fp8'`, `'FpN'`, `'Half'`, ...). Pools and WGSL
+   * modules take the lower-case names (`'float'`, `'fp8'`, ...): {@link nvdbPoolType} converts.
+   */
   gridType: string;
   /** Grid class name (`'FogVolume'`, `'LevelSet'`, ...). */
   gridClass: string;

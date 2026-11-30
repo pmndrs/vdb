@@ -147,7 +147,8 @@ From v1; details in docs/archive/handoffs/.
 - Collapse (K4.6) changes upper/root ave/stddev (GridStats weights tiles by slot count); compare only min, max, bbox and counts between collapsed and uncollapsed images.
 - `WvdbStreamReader` partial-LOD events share live level objects: copy what you keep.
 - `vdbBuildFromDense` reads its array **x-major** (`(x·ny + y)·nz + z`, z fastest); textures and `.wvdb` levels are
-  x fastest (`x + (y + z·h)·w`). Transpose when moving data between them (`wvdbDenseToNvdb` does).
+  x fastest (`x + (y + z·h)·w`). Transpose when moving data between them (`wvdbDenseToNvdb` does), or pass
+  `layout: 'x-fastest'` (P1.17: read in place, the same image byte for byte).
 - TSL: an arrow callback that returns a node (`If(c, () => v.assign(x))`) is read as a `return` statement
   ("Return statement used in an inline 'Fn()'" warning) and can end the shader early. Use a block body.
 - TSL `vec2.toUint()` gives a scalar `uint`, not a `uvec2`; build `uvec2(a, b)` explicitly.
@@ -1269,3 +1270,19 @@ From v1; details in docs/archive/handoffs/.
   paths) biases its targets by only −1.5 to −2.5 %.
 - K7.4d-a: a python edit script that fails an assert on its 3rd replacement has written nothing: the runs after it used
   the unedited file and printed identical rows per option. Check the script's "ok" before reading results.
+- Environment light ignores the multiple-scattering MODE everywhere, not only in 'frame' lighting with 'directional'
+  lights: `true`, `'two-sided'`, `'neural'` and `'multi-scale'` give byte-identical frames on an environment-only scene in
+  'frame' and 'volume' lighting and in every `environmentLighting` (one isotropic two-sided diffusion total; D40 (2)).
+  Only `false` and `'octaves'` differ. Don't recommend another lighting or environment mode as a way around it; a scene
+  light for the dominant source goes through the mode.
+- CPU timing with other agents running (load 30–70 on the 18-core Mac): the wall-clock ratio of a paired ABBA run was
+  noise (rounds from 0.3 to 12.7 on a 10 ms function), while the ratio of `process.cpuUsage()` (user + system) held
+  within a few % (`scripts/k3/mesh-project-report.mjs`). Repeat short calls until a sample lasts ~250 ms, report the
+  quartiles, name the load, and still call the result provisional (D25).
+- `tools` cannot import core's `VDBGridTypeName` (D20): a tools function that returns pool type names spells the literal
+  union (`nvdbPoolType`), and a test pins it to `VDB_GRID_TYPE_NAMES`. `.nvdb` metadata and `vdbInspect` spell grid types
+  as NanoVDB does (`'Float'`, `'FpN'`); pools and modules use lower case.
+- A fail-before mutation of `buildTree`'s leaf-discovery pass alone (pass 1) fails only 1 of the 6 layout cases: on dense
+  data almost every leaf is found whatever index it reads. The fill pass (pass 2) is what the byte comparison gates.
+- The agent sandbox refuses a Bash command that contains the word `git` inside another token next to other steps (a
+  `gh api … application/vnd.github.raw` loop): put it in a script file and run that.

@@ -27,6 +27,7 @@ type VDBCollision
 type VDBColorMatchingFunctions
 type VDBDecodeToAtlasCpuOptions
 type VDBDeltaTrackOptions
+type VDBDenseLayout
 type VDBFrameMeasured
 type VDBFrameMediumMeasurement
 type VDBFrameMediumPreset
@@ -151,6 +152,7 @@ value buildFromVdb
 value buildFromVdbDetailed
 value decodeWvdbLod
 value nvdbLodName
+value nvdbPoolType
 value nvdbToWvdb
 value parseNvdbLodName
 value parseVdb

@@ -12,11 +12,12 @@ take. Everything on this page returns one, or a `VDBBuiltGrid` that carries one 
 
 - `buildFromVdb(grid, options?)` streams a parsed `.vdb` grid into the serializer, with no dense array. Float and
   Vec3f grids are supported. `buildFromVdbDetailed` returns the `VDBBuiltGrid`.
-- `vdbBuildFromDense(values, dims, options?)` builds a Float grid from a dense array, x-major
-  (`(x·ny + y)·nz + z`, z fastest; a texture's x-fastest data needs a transpose). Options: `origin`, `voxelSize` (a
-  number, or `[x, y, z]` for anisotropic voxels: a diagonal Map, as `vdbResampleGrid` writes), `worldOrigin`,
-  `background`, `activeThreshold`, `gridName`, `gridClass`, `collapse`. `VDBBuiltGrid.voxelSize` is the x side;
-  `voxelSizeXYZ` has all three.
+- `vdbBuildFromDense(values, dims, options?)` builds a Float grid from a dense array. By default the array is x-major
+  (`(x·ny + y)·nz + z`, z fastest). `layout: 'x-fastest'` reads `x + nx·(y + ny·z)` instead, the order of a 3D texture
+  and of most simulation arrays: the array is read in place (no transposed copy, 64 MB at 256³) and the image is the
+  same, byte for byte. Other options: `origin`, `voxelSize` (a number, or `[x, y, z]` for anisotropic voxels: a
+  diagonal Map, as `vdbResampleGrid` writes), `worldOrigin`, `background`, `activeThreshold`, `gridName`, `gridClass`,
+  `collapse`. `VDBBuiltGrid.voxelSize` is the x side; `voxelSizeXYZ` has all three.
 - `vdbBuildFromLeavesDetailed(leaves, codec, options?)` is the general entry: your leaves and a `VDBLeafCodec`
   (`VDB_FLOAT_LEAF_CODEC`, `VDB_FP4_LEAF_CODEC`, `VDB_FP8_LEAF_CODEC`, `VDB_FP16_LEAF_CODEC`, `VDB_HALF_LEAF_CODEC`,
   `VDB_VEC3F_LEAF_CODEC`).
@@ -42,6 +43,14 @@ return writeNvdb([image], { codec: 'zip' });
 ```
 
 `vdbInspect(image)` reports the grid type and class, the voxel count, node counts per level and a memory breakdown.
+
+Data that is x fastest goes in as it is:
+
+{/* snippet: build-dense-x-fastest */}
+```ts
+// density[x + nx * (y + ny * z)]: a 3D texture's order, a simulation's array. Read in place, no transposed copy.
+const image = vdbBuildFromDense(density, [nx, ny, nz], { layout: 'x-fastest', gridName: 'density' });
+```
 
 ## Quantize
 

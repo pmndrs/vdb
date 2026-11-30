@@ -125,6 +125,20 @@ Options that change the vertices, all off by default:
 - `project: true` moves each vertex onto the iso surface of its cell's trilinear field. On the test sphere it takes the
   field error at the vertices to zero and the error against the true sphere from 0.011 to 0.009 voxel (rms), with
   triangles of the same shape.
+  - **Cost.** It runs once, on the CPU, when the mesh is built; nothing changes per frame, and the mesh has the same
+    vertex and triangle counts. It reads no extra voxels: each vertex takes 2 to 3 Newton steps (mean 2.6 to 2.9, at
+    most 8) on the 8 corner values its cell already read. Building the mesh took about 20 % more CPU time with it on
+    (paired runs: sphere 1.22×, torus 1.20×, a 66 k-triangle teapot clip 1.14×, the whole 3.37 M-triangle teapot in
+    chunks 1.22×; `relax: 3` plus `project` 1.3 to 1.5×). Those are ratios from a busy machine, not timings.
+  - **Benefit.** Vertices are closer to the true shape: sphere 0.0113 → 0.0094 voxel rms (−16 %), 0.0172 → 0.0116 max
+    (−32 %); torus 0.0230 → 0.0190 rms (−17 %), 0.0432 → 0.0288 max (−33 %). No vertex moves more than 0.02 voxel on
+    these shapes, so a render does not show it: at 40 pixels per voxel the largest move is under one pixel. It matters
+    where the numbers are used, not looked at: collision and contact, measurement, export to CAD-style tools, and
+    after `relax`.
+  - **Side effect.** At sharp creases a few more triangles fold (winding against their vertex normals): 1 → 20 of
+    3.37 million on the teapot, 1 → 4 of 2.73 million on the Venus statue, 0 → 0 on smooth shapes.
+  - `node scripts/k3/mesh-project-report.mjs` (after `pnpm build`) reproduces the numbers and draws the comparison
+    figures.
 - `relax: n` runs n iterations of Gibson's relaxation: each vertex moves to the mean of its neighbours, but never out of
   its cell. It is meant for binary-like data (a mask stored as ±value), where it halves the staircase error. On a
   distance field it gives better-shaped triangles (smallest angle 8° → 30° on the sphere) but pulls vertices off the

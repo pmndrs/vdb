@@ -294,6 +294,11 @@ after the list describe them.
   the majorant range, equal to `vdbBrickMajorant` bit for bit; `replace` rebuilds it for the new image (sequences).
   `pool.info()` reports `majorantBuilt` (true for a majorant the pool builds, false for one set from data); core re-exports `VDBBrickMajorantOptions`. Both builders now store a bound of
   -0 as +0.
+- `@pmndrs/vdb/tools` (P1.17): `vdbBuildFromDense(values, dims, { layout: 'x-fastest' })` reads an array laid out
+  `x + nx·(y + ny·z)` (a 3D texture's order) in place, with no transposed copy; the image equals the one built from the
+  transposed array byte for byte. The default (`'x-major'`) is unchanged. `nvdbPoolType(metadataOrGridType)` gives the
+  pool / module type name (`'float'`, `'fp8'`, ...) of a `.nvdb` grid type (`'Float'`, `'Fp8'`, ...), or `null`. New
+  type `VDBDenseLayout`.
 - `@pmndrs/vdb` (EX1f-a): `pool.setValueMax(id, valueMax | null)` sets a grid's global value bound (what
   `vdbMajorantGlobal(g)` returns and the `'global'` majorant walk uses) after `add`, or returns to the default; only the
   record is written. `pool.unboundedGrids` lists the grids with no finite bound (an image without statistics and no

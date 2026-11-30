@@ -216,6 +216,25 @@ strongly forward-scattering medium lit mostly by ambient-class light the parts t
 twice too bright; its phase-weighted form is internal while it is evaluated. With multiple scattering on, the visibilities
 stay unweighted in both lightings.
 
+**Environment light and multiple scattering.** Light from the environment gets one multiple-scattering estimate
+whatever the mode: with `multipleScattering` on `true`, `'two-sided'`, `'neural'` or `'multi-scale'`, every environment
+light is lit by the same isotropic two-sided diffusion (a march toward the light and one away from it, no phase
+function), so those four modes draw the same frame, byte for byte, when the environment is the only light. Only `false`
+(direct light) and `'octaves'` differ. This holds for `'directional'`, `'spherical-harmonics'` and `'outward'`, in
+`'frame'` and in `'volume'` lighting, and it is what mjurczyk's renderer does (his capture equals ours). It is kept on
+purpose (D40).
+
+- Measured: his bunny cloud lit only by his sky-midday map (`'frame'` lighting, `'directional'`) is +7 % in energy with a
+  16 % median per-pixel error against a path-traced reference with full multiple scattering. `'outward'` on the same
+  scene is −10 % in energy with a 42 % median error.
+- Not measured: a thick cloud lit mostly by an overcast map. There the environment carries most of the multiply
+  scattered light, and it gets a diffusion estimate, not the `'neural'` network's. For sun light, 1D diffusion reads
+  17 to 69 % darker than the reference on the test scenes, where `'neural'` is within about 6 % on 8 of 13; the
+  environment's estimate may miss in the same direction, so such a cloud could look too dark inside.
+- If it matters: switching to `'volume'` lighting or to another `environmentLighting` does not help, since they use the
+  same estimate. Put the dominant source in the scene as a light of its own (a `DirectionalLight` for the sun): scene
+  lights go through the selected mode (`'neural'` in `'frame'` lighting), and the map then lights only the fill.
+
 `'frame'` lighting reads every light through the shadow grid, so its resolution bounds how sharply light falls off into a
 dense medium. The grid's voxels snap to powers of two, so `shadowResolution` 64 puts between 32 and 64 cells across the
 casters. On a large or dense cloud that is too coarse (the WDAS cloud in sun is about 20 % too bright against a path-traced
@@ -261,6 +280,11 @@ volume.phaseG = 0.3;
 | `'octaves'` | Indirect octaves: octave n has extinction a^n, light b^n and phase g c^n (`scatteringOctave*`) |
 | `'neural'` (default) | Our small trained network for the scene light slots in `'frame'` lighting, diffusion elsewhere. It runs in a generic small-MLP evaluator: `frameRenderer.mlp` (EXPERIMENTAL, `VDBFrameMlp` data) holds the network (our weights, trained on procedural media); `null` runs `'neural'` as 1D diffusion. `'mlp'` is the same evaluator by its own name. The network reads its features at the reaches of a 64-voxel shadow grid whatever `shadowResolution` is (K6.Nb), so a finer grid sharpens the shadows without changing what the network sees. The default network was trained for Henyey-Greenstein g 0.8 (a network for the dual-lobe default is open work); a `VDBFrameMlp` may take the phase as extra inputs (`extra: 'g'`, the mean cosine, or `extra: 'phase'`, the two lobes (g₁, g₂, w): EXPERIMENTAL, no shipped network uses them). |
 | `'multi-scale'` | Multi-scale diffusion from mips of the shadow grid (`multiScaleLevels`). |
+
+The mode applies to the scene's own lights (directional, point, spot). Environment light gets the same isotropic
+diffusion in every mode but `false` and `'octaves'`, so an environment-only scene looks the same in `true`,
+`'two-sided'`, `'neural'` and `'multi-scale'`: see [Lighting](#lighting) for the measured accuracy and what to do when
+it matters.
 
 The phase is `'isotropic'`, `'henyey-greenstein'`, `'dual-lobe'`, `'lorenz-mie'` or `'lorenz-mie-rgb'`, with
 `phaseG`, `phaseBackG`, `phaseBackWeight` and `phaseGExponent`. The default is `'dual-lobe'` with 0.8, −0.3 and 0.2: a

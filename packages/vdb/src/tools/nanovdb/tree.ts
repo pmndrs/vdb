@@ -130,7 +130,17 @@ export interface BuildTreeOptions {
   activeThreshold: number | undefined;
   /** Collapse uniform nodes into tiles (K4.6). Default false. */
   collapse?: boolean;
+  /** How `values` is laid out (P1.17). Default `'x-major'`. */
+  layout?: VDBDenseLayout;
 }
+
+/**
+ * The memory order of a dense array of shape `[nx, ny, nz]` (P1.17):
+ * - `'x-major'`: `idx = (x * ny + y) * nz + z` (z fastest), the order of a NanoVDB leaf;
+ * - `'x-fastest'`: `idx = x + nx * (y + ny * z)` (x fastest), the order of a 3D texture upload and of most
+ *   simulation and renderer arrays.
+ */
+export type VDBDenseLayout = "x-major" | "x-fastest";
 
 /** Options of {@link buildTreeFromLeaves} beyond the leaves and tiles. */
 export interface CollapseOptions {
@@ -161,8 +171,10 @@ function makeIsActive(background: number, threshold: number | undefined): (v: nu
 
 /**
  * Builds the sparse hierarchy for a dense `values` array of shape
- * `[nx,ny,nz]` (x-major: idx = (x*ny + y)*nz + z), placed with its min corner at
- * index-space `origin`.
+ * `[nx,ny,nz]` (x-major: idx = (x*ny + y)*nz + z; or x fastest with
+ * `layout: 'x-fastest'`), placed with its min corner at index-space `origin`.
+ * The array is read in place either way, and voxels are visited in the same
+ * order, so both layouts of one field give the same tree.
  */
 export function buildTree(
   values: Float32Array,
@@ -173,16 +185,20 @@ export function buildTree(
   const [ox, oy, oz] = opts.origin;
   const isActive = makeIsActive(opts.background, opts.activeThreshold);
 
-  const denseIndex = (x: number, y: number, z: number): number => (x * ny + y) * nz + z;
+  // idx = columnBase(x, y) + z * zStride
+  const xFastest = opts.layout === "x-fastest";
+  const zStride = xFastest ? nx * ny : 1;
+  const columnBase = xFastest ? (x: number, y: number): number => x + nx * y : (x: number, y: number): number => (x * ny + y) * nz;
+  const denseIndex = (x: number, y: number, z: number): number => columnBase(x, y) + z * zStride;
 
   // -- Pass 1: discover leaves (blocks with >=1 active voxel) ---------------
   const leafMap = new Map<string, Leaf>();
 
   for (let x = 0; x < nx; x++) {
     for (let y = 0; y < ny; y++) {
-      const base = (x * ny + y) * nz;
+      const base = columnBase(x, y);
       for (let z = 0; z < nz; z++) {
-        if (!isActive(values[base + z]!)) continue;
+        if (!isActive(values[base + z * zStride]!)) continue;
         const ix = ox + x;
         const iy = oy + y;
         const iz = oz + z;
