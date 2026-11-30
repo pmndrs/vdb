@@ -205,12 +205,10 @@ async function main(): Promise<void> {
   // K6.Q1b: the size-adaptive shadow grid and its internal rule (internal field)
   if (params.has("shadowResMax")) cs.shadowResolutionMax = Number(params.get("shadowResMax"));
   if (params.has("shadowRule")) Object.assign(cs, { shadowResolutionRule: params.get("shadowRule") === "voxels" ? "voxels" : params.get("shadowRule") === "optical" ? "optical" : "both" });
-  // K6.Q1c `?aoPhase=isotropic|dipole|dipole-ms`: the distant light's phase weight (internal A/B; 'volume' lighting's
-  // `ambientPhase`, default 'dipole' since D38 (1)); K6.Q1d: also 'frame' lighting's `ambientPhaseFrame` ('dipole', else
-  // 'isotropic'; its default)
+  // K6.Q1c / K6.Q1d-a `?aoPhase=isotropic|dipole`: the distant light's phase weight (the internal `ambientPhase`, both
+  // lightings; 'dipole' is the default, D38 (1) and D41)
   if (params.has("aoPhase")) {
-    const phase = params.get("aoPhase");
-    Object.assign(cs, { ambientPhase: phase === "dipole" ? "dipole" : phase === "dipole-ms" ? "dipole-ms" : "isotropic", ambientPhaseFrame: phase === "dipole" ? "dipole" : "isotropic" });
+    Object.assign(cs, { ambientPhase: params.get("aoPhase") === "isotropic" ? "isotropic" : "dipole" });
   }
   // K7.4c `?msExit=isotropic|dipole|hg` (K7.4a-2: `|hg-chroma`): the exit of the scene lights' scattered part (internal A/B; default 'isotropic')
   if (params.has("msExit")) Object.assign(cs, { msExit: params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : params.get("msExit") === "hg-chroma" ? "hg-chroma" : "isotropic" });

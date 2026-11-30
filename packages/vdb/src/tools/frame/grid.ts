@@ -703,7 +703,7 @@ export interface VDBFrameDensityInputs {
   /** K6.Q1 shadowed ambient: the sky up / down totals are the fourth target's hemispherical visibilities (z, w). */
   ambientOcclusion?: boolean;
   /**
-   * K6.Q1d (`ambientPhaseFrame: 'dipole'`, no diffusion totals): the phase weight of the visibilities at the visible
+   * K6.Q1d ('frame' lighting's `ambientPhase: 'dipole'`, no diffusion totals): the phase weight of the visibilities at the visible
    * world position along the froxel's unit view ray, given them (up, down): both × its green channel. The core reads
    * the dipole target there (`vdbFrameStackTarget`) and `vdbFrameAmbientPhaseWeight`. Default none (1).
    */

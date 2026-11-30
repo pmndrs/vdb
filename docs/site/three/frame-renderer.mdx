@@ -209,12 +209,25 @@ default. Meshes with `castShadow` shadow the volumes through three's shadow maps
 `settings.ambientOcclusion` (**on by default** since 0.2.0, 4 direction pairs: `ambientOcclusionPairs`) attenuates ambient,
 hemisphere and light-probe light by the medium; `false` gives 0.1's unshadowed ambient (about 35 to 148 % too bright in single
 scattering against a path-traced reference). The direction pairs form a fixed ring around the sky direction, also with
-`jitter` and `temporal` (no frame-to-frame change). In `'volume'` lighting the shadowing is weighted by the medium's phase
-function (a dipole fit of the pairs; the default since 0.2.0): a position scatters toward the camera mostly the light that
-crossed the medium behind it. `'frame'` lighting keeps a solid-angle mean, the same for every view direction, so in a
-strongly forward-scattering medium lit mostly by ambient-class light the parts that face the camera can read up to about
-twice too bright; its phase-weighted form is internal while it is evaluated. With multiple scattering on, the visibilities
-stay unweighted in both lightings.
+`jitter` and `temporal` (no frame-to-frame change).
+
+Distant light is ambient, hemisphere and light-probe light, and in `'frame'` lighting the `'outward'` environment. What the
+shadowing does with it depends on the multiple scattering mode, the same way in both lightings (since 0.2.0):
+
+| `multipleScattering` | distant light on a volume |
+|---|---|
+| `false` or `'octaves'` | attenuated by the medium and weighted by the phase function (a dipole fit of the direction pairs): a position scatters toward the camera mostly the light that crossed the medium behind it |
+| any other mode (`'neural'`, the default; `true`, `'two-sided'`, `'mlp'`, `'multi-scale'`) | attenuated by the medium, a solid-angle mean (the same for every view direction; with scattering the light is close to isotropic) |
+
+`'volume'` lighting fits the dipole per froxel in its march. `'frame'` lighting stores it in the shadow grid: one more
+value per voxel, **8 bytes (24 with `spectral`)**, on top of the grid's 48 (120 with `spectral` and four slot groups). The
+renderer allocates it only while it is read, that is with `'frame'` lighting, `ambientOcclusion` on, distant light in the
+scene and `multipleScattering` `false` or `'octaves'`; a default scene (`'neural'`) never pays it. It is freed at the next
+update after a setting turns it off, and after 120 updates in a row without distant light; switching between `'neural'`
+and `false` therefore reallocates the grid's transmittance texture (one redraw of the transmittance, no change to the
+shadow grid). Without the phase weight (0.1, and the 0.2 previews in `'frame'` lighting) a strongly forward-scattering
+medium lit mostly by distant light read up to about twice too bright where it faces the camera. The weight has no
+public switch of its own: `ambientOcclusion = false` turns the whole shadowing off.
 
 **Environment light and multiple scattering.** Light from the environment gets one multiple-scattering estimate
 whatever the mode: with `multipleScattering` on `true`, `'two-sided'`, `'neural'` or `'multi-scale'`, every environment
@@ -240,8 +253,10 @@ dense medium. The grid's voxels snap to powers of two, so `shadowResolution` 64 
 casters. On a large or dense cloud that is too coarse (the WDAS cloud in sun is about 20 % too bright against a path-traced
 reference). `settings.shadowResolutionMax` (default 0, off) grows the grid: above `shadowResolution`, it uses the smallest
 side (a multiple of 16, at most the max) whose cells span at most 16 of a caster's voxels and 2 optical depths at its mean
-density (the WDAS cloud gets 80, a dense bunny 96). A small thin medium keeps `shadowResolution`. The grid costs about 48 bytes per voxel (56 with the internal phase-weighted ambient; a 128-voxel side is about 96 MiB,
-64 is about 12 MiB). Its transmittance pass grows with about the fourth power of the side, and runs only when the lights or
+density (the WDAS cloud gets 80, a dense bunny 96). A small thin medium keeps `shadowResolution`. The grid costs about 48 bytes per voxel (a 128-voxel side is about 96 MiB, 64 is about 12 MiB), and 56 while the
+phase-weighted distant light above is in use (112 MiB and 14 MiB). The clamp to the device's limits counts that value
+only while it is allocated: at WebGPU's default limits one cascade then fits a side of 186 instead of 193, and four
+cascades of 128 clamp to 102 (warned once). Its transmittance pass grows with about the fourth power of the side, and runs only when the lights or
 casters change (every frame with `jitter`). `frameRenderer.core?.shadowGridResolution` reports the side in use.
 
 ## Scattering and phase

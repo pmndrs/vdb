@@ -100,10 +100,19 @@ No name changes here; the same code gives other images or other bytes.
   mesh → volume shadows, so a scene with a `castShadow` light, a shadow-casting mesh and a lit receiver now darkens the
   volumes behind the mesh. Migration: `settings.occlusion = false` gives 0.1's frames.
 - Froxel renderer: `ambientOcclusion` is on by default, the `'neural'` network is our own, overlapping volumes combine
-  order-independently (0.1 blended them in draw order; one volume per froxel renders the same), and in
-  `'volume'` lighting the shadowed ambient-class light is weighted by the phase function (see "K6.8" and "Changed" below).
+  order-independently (0.1 blended them in draw order; one volume per froxel renders the same), and the shadowed
+  ambient-class light is weighted by the phase function in both lightings (see "K6.8" and "Changed" below).
   `ambientOcclusion = false` restores 0.1's ambient-class light in both lightings; the phase weight and the network have no
   public switch back.
+- Froxel renderer (K6.Q1d-a, D41, #26): `'frame'` lighting weights distant light (ambient, hemisphere, light probe, the
+  `'outward'` environment) by the phase function too, as `'volume'` lighting does. Which frames move: `'frame'` lighting
+  with such a light, `ambientOcclusion` on and `multipleScattering` `false` or `'octaves'`; they get darker where the
+  medium faces the camera (the smoke + hemisphere test scene: up to 11 / 255, about 10 % of its pixels). Scenes with the
+  default `'neural'` (or any other multiple-scattering mode) are byte-identical. The old look: the setting behind it
+  (`ambientPhase`) is internal, so there is no supported switch for the unweighted shadowed light;
+  `settings.ambientOcclusion = false` turns the shadowing of distant light off altogether (0.1's frames), as in
+  `'volume'` lighting. Memory: +8 bytes per shadow-grid voxel (+24 with `spectral`) in the scenes that move, nothing
+  elsewhere.
 - Froxel renderer with `spectral` on: `'neural'` (the default mode) runs once per colour channel in `'frame'` lighting
   instead of falling back to 1D diffusion (K7.4a; "Changed" below). Those frames get brighter (0.1's were 11–57 % darker
   than the grey render of the same medium on the report scenes). No switch back; `multipleScattering: true` is the 1D
@@ -438,8 +447,16 @@ after the list describe them.
   light that crossed the medium behind it). Against a path-traced reference this removes most of the ambient-class error of
   forward-scattering media (WDAS cloud + ambient +18.9 → +3.7 %, + light probe +27.8 → +5.0 %); small media move to their
   sun-only error. `'volume'` frames with ambient-class light and multiple scattering off or `'octaves'` change; with
-  multiple scattering on (the `'volume'` default, diffusion) nothing changes. `'frame'` lighting is unchanged (its
-  phase-weighted form is an internal A/B).
+  multiple scattering on (the `'volume'` default, diffusion) nothing changes.
+- Core (K6.Q1d-a, D41, #26): `'frame'` lighting does the same from a dipole stored per shadow-grid voxel (one more
+  rgba16float target per cascade in the transmittance stack; `spectral`: three). The targets are allocated only while a
+  gather reads them: `'frame'` lighting, `ambientOcclusion`, distant light in the frame and `multipleScattering` `false` or
+  `'octaves'`. They are freed at the next update after a setting turns them off and after 120 updates in a row without
+  distant light; the grid-resolution clamp counts them only while allocated. Against a path-traced reference (single
+  scattering): WDAS cloud + ambient +45 → +24 % at the default grid and +18 → +2 % with `shadowResolutionMax` 200; distant
+  light alone, mean |bias| 92 → 26 % (grid 64) and 69 → 9 % (side 128). Small media move to their sun-only error (smoke +
+  ambient +4.5 → −7.1 %). One internal `ambientPhase: 'isotropic' | 'dipole'` (`VDBFrameInternalSettings`) now serves both
+  lightings; the preview-only `ambientPhaseFrame` and `'dipole-ms'` are deleted (no deprecation: never public).
 - Core (K6.Nb): `multipleScattering: 'neural'` keeps its network's feature reaches at the side-64 voxel whatever the shadow
   grid side (`shadowResolution`, `shadowResolutionMax`): feature level k reads the mip level of the same world reach (the
   internal setting `mlpReach: 'world'`; `'grid'` is the former behaviour). At the default side 64 every frame is

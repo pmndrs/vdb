@@ -74,7 +74,7 @@ import { VDBFrameEmissionColors, VDBFrameEmissionProbeSet, type VDBFrameEmission
 import { EMISSION_DIRECTION_BINDINGS, EMISSION_PROBE_BINDINGS, EMISSION_REDUCE_BINDINGS, VDB_FRAME_EMISSION_DIRECTIONS, VDB_FRAME_EMITTERS, VDB_FRAME_EMITTERS_STRIDE } from "./wgsl/emission.js";
 import { computePipeline, prepareCompute, prepareRender, renderPipeline } from "./pipelines.js";
 import { BUFFER_USAGE, createFroxelTexture, VDB_FRAME_RELEASE_UPDATES, VDBRetireQueue } from "./resources.js";
-import { VDB_FRAME_DEFAULT_LIMITS, vdbFrameFitGridResolution, vdbFrameStackTargets } from "./limits.js";
+import { VDB_FRAME_DEFAULT_LIMITS, vdbFrameDipoleSettingsOn, vdbFrameFitGridResolution, vdbFrameStackTargets } from "./limits.js";
 import { VDBFrameScattering } from "./scattering.js";
 import { vdbFrameScatteringIsMlp, type VDBFrameScatteringKernel } from "./wgsl/lighting.js";
 import { vdbFrameMieLutWords } from "../../tools/frame/mie.js";
@@ -254,8 +254,9 @@ interface GridTextures {
   /** K6.4: the slot groups the transmittance stack holds (3 targets each per cascade); 0 when grey (4 targets). */
   groups: number;
   /**
-   * K6.Q1d (`ambientPhaseFrame: 'dipole'`): the stack also holds the pairs' dipole b after the slot-group targets, 1 per
-   * cascade (spectral: 3, one per channel) from layout index `4C` (spectral `3GC`, G the kept groups).
+   * K6.Q1d / K6.Q1d-a: the stack also holds the pairs' dipole b after the slot-group targets, 1 per cascade (spectral:
+   * 3, one per channel) from layout index `4C` (spectral `3GC`, G the kept groups); only while a gather reads it
+   * (`#dipoleKept`).
    */
   dipole: boolean;
 }
@@ -322,6 +323,9 @@ class FrameRenderer implements VDBFrameRenderer {
   #groupsLow = { updates: 0, most: 0 };
   #gridPartialsIdle = 0;
   #froxelPartialsIdle = 0;
+  /** K6.Q1d-a: the stack holds the dipole targets, and the updates in a row that had the settings but no distant light. */
+  #dipoleHeld = false;
+  #dipoleIdle = 0;
   /** K7.16a: updates in a row without froxel work (no visible volume in view) while the froxel textures exist. */
   #froxelIdle = 0;
   // K6.2b: the GPU environment (buffer, maps, kernels) and the environment grid's signature
@@ -876,7 +880,7 @@ class FrameRenderer implements VDBFrameRenderer {
   #frameGrid(
     casterGroups: readonly SourceGroup[],
     cameraWorld: ArrayLike<number>,
-    lights: { sorted: readonly number[][]; sky: readonly number[]; occluderOf: readonly (VDBFrameOccluder | null)[]; ambient: readonly number[]; skyMarch: boolean },
+    lights: { sorted: readonly number[][]; sky: readonly number[]; occluderOf: readonly (VDBFrameOccluder | null)[]; ambient: readonly number[]; skyMarch: boolean; dipoleTargets: boolean },
     jitter: number,
     transmittance = true,
   ): { count: number; drawGrid: boolean; drawTransmittance: boolean; drawEnvironmentGrid: boolean; scattering: VDBFrameScatteringKernel; groups: number } {
@@ -892,7 +896,8 @@ class FrameRenderer implements VDBFrameRenderer {
     });
     const base = Math.max(2, Math.round(s.shadowResolution));
     // K6.Q1b: the size-adaptive grid (`shadowResolutionMax` above `shadowResolution`), from the casters' boxes and media
-    const dipole = this.#frameDipole();
+    // K6.Q1d-a: the dipole targets exist only while a gather reads them (the lights say whether, `#packLights`)
+    const dipole = lights.dipoleTargets;
     const resolution = this.#gridResolution(s.shadowResolutionMax > base ? this.#adaptiveResolution(casters, boxes, base) : base, cascades, spectral, dipole);
     this.shadowGridResolution = resolution;
     // K6.4: the slot groups in use (his getFrameSpectralGroups over the scene slots and the environment slot, set below)
@@ -1101,8 +1106,8 @@ class FrameRenderer implements VDBFrameRenderer {
    * The grid textures for this resolution and cascade count. A new shadow grid (resolution, cascades, grey / spectral)
    * retires the old set and redraws everything. K7.16 (his VDB-168): the transmittance stack and the environment grid
    * exist only with `lighting` ('frame' lighting; 'volume' lighting's volume shadow maps read the shadow grid alone); a
-   * new stack (another slot-group count, the K6.Q1d dipole targets, 'frame' lighting back on) redraws the transmittance
-   * only. Spectral slot groups grow at once and shrink after {@link VDB_FRAME_RELEASE_UPDATES} updates in a row that need
+   * new stack (another slot-group count, the K6.Q1d dipole targets coming or going, 'frame' lighting back on) redraws
+   * the transmittance only. Spectral slot groups grow at once and shrink after {@link VDB_FRAME_RELEASE_UPDATES} updates in a row that need
    * fewer (his 120 lighting renders); the multi-group partials go after as many updates with one caster group.
    */
   #ensureGrid(resolution: number, cascades: number, multi: boolean, spectral = false, groups = 0, dipole = false, lighting = true): GridTextures {
@@ -1135,7 +1140,7 @@ class FrameRenderer implements VDBFrameRenderer {
       // A new texture is empty: draw the grid again
       this.#gridDrawn = -1;
     }
-    // K6.4 / K7.16: the slot groups the stack keeps; K6.Q1d: the dipole targets come and go with the setting
+    // K6.4 / K7.16: the slot groups the stack keeps; K6.Q1d-a: the dipole targets come and go with their readers
     const keep = spectral ? this.#keptGroups(g.groups, groups) : 0;
     if (keep !== g.groups || dipole !== g.dipole) {
       g.groups = keep;
@@ -1504,7 +1509,7 @@ class FrameRenderer implements VDBFrameRenderer {
     lights: readonly VDBFrameLight[],
     occluders: readonly VDBFrameOccluder[],
     outwardEnvironment = false,
-  ): { sorted: number[][]; sky: number[]; occluderOf: (VDBFrameOccluder | null)[]; ambient: number[]; skyMarch: boolean } {
+  ): { sorted: number[][]; sky: number[]; occluderOf: (VDBFrameOccluder | null)[]; ambient: number[]; skyMarch: boolean; dipoleTargets: boolean } {
     const w = this.#lightsWriter;
     const L = VDB_FRAME_LIGHTS;
     w.clear(0, L.size);
@@ -1618,14 +1623,17 @@ class FrameRenderer implements VDBFrameRenderer {
     const aoSteps = Math.max(0, Math.round(s.ambientOcclusionSteps));
     w.set(L, 0, "ambient", [ambient[0]!, ambient[1]!, ambient[2]!, hemi.length]);
     w.set(L, 0, "counts", [used.length, views.length, pairs, aoSteps]);
+    // K6.Q1d-a (D41): the dipole targets are read (and written) only then; kept through a gap without distant light
+    const dipoleOn = vdbFrameDipoleSettingsOn(s as VDBFrameInternalSettings);
+    const dipoleRead = dipoleOn && pairs > 0;
+    const dipoleTargets = this.#dipoleKept(dipoleOn, dipoleRead);
     let frameMode = 0;
     if (pairs > 0) {
       w.set(L, 0, "ambientDirections", directions.flatMap((d) => [...d, 0]));
-      // K6.Q1c: the dipole fit's M+ / 2 rows and the phase weight's mode (internal `ambientPhase`)
-      const phase = (s as VDBFrameInternalSettings).ambientPhase;
-      const mode = phase === "dipole" ? 1 : phase === "dipole-ms" ? 2 : 0;
-      // K6.Q1d: [1].w the 'frame' mode (the stack holds the dipole targets only then)
-      frameMode = this.#frameDipole() ? 1 : 0;
+      // K6.Q1c: the dipole fit's M+ / 2 rows and the phase weight's mode (internal `ambientPhase`, both lightings)
+      const mode = ((s as VDBFrameInternalSettings).ambientPhase ?? "dipole") === "dipole" ? 1 : 0;
+      // K6.Q1d / K6.Q1d-a: [1].w 1 while 'frame' lighting reads the pairs' dipole (pairs > 0: AO on and distant light)
+      frameMode = dipoleRead ? 1 : 0;
       const m = vdbFrameAmbientDipoleMatrix(directions);
       w.set(L, 0, "ambientDipole", [m[0]!, m[1]!, m[2]!, mode, m[3]!, m[4]!, m[5]!, frameMode, m[6]!, m[7]!, m[8]!, 0]);
     }
@@ -1645,13 +1653,31 @@ class FrameRenderer implements VDBFrameRenderer {
       w.set(L, 0, "occluderMatrix", matrices);
     }
     this.device.queue.writeBuffer(this.#lightsBuffer, 0, w.buffer);
-    return { sorted: used, sky: skyDirection, occluderOf, ambient: [pairs, frameMode, ...directions.flat()], skyMarch };
+    return { sorted: used, sky: skyDirection, occluderOf, ambient: [pairs, frameMode, ...directions.flat()], skyMarch, dipoleTargets };
   }
 
-  /** K6.Q1d: 'frame' lighting stores and reads the pairs' dipole (`ambientPhaseFrame: 'dipole'` with `ambientOcclusion`). */
-  #frameDipole(): boolean {
-    const s = this.settings;
-    return s.lighting === "frame" && s.ambientOcclusion && (s as VDBFrameInternalSettings).ambientPhaseFrame === "dipole";
+  /**
+   * K6.Q1d-a (D41): whether 'frame' lighting's transmittance stack holds the pairs' dipole targets this update. `on`: the
+   * settings read them (`vdbFrameDipoleSettingsOn`); `read`: a gather reads them this update (distant light too,
+   * `vdbFrameDipoleTargetsWanted`). Made at the first update that reads them; freed at the next update once a setting
+   * turns them off (K7.16), and after {@link VDB_FRAME_RELEASE_UPDATES} updates in a row without distant light, so a
+   * light that comes and goes does not reallocate the stack every frame. While kept unread nothing writes or reads them
+   * (`ambientDipole[1].w` is 0).
+   */
+  #dipoleKept(on: boolean, read: boolean): boolean {
+    if (!on) {
+      this.#dipoleIdle = 0;
+      return (this.#dipoleHeld = false);
+    }
+    if (read) {
+      this.#dipoleIdle = 0;
+      return (this.#dipoleHeld = true);
+    }
+    if (this.#dipoleHeld && ++this.#dipoleIdle >= VDB_FRAME_RELEASE_UPDATES) {
+      this.#dipoleHeld = false;
+      this.#dipoleIdle = 0;
+    }
+    return this.#dipoleHeld;
   }
 
   /** The phase fields of a volume after its overrides (V65), or the renderer's own ('frame' lighting) for null. */

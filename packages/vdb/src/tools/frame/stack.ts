@@ -161,7 +161,7 @@ export interface VDBFrameTransmittanceModes3d {
    */
   ambientDirections?: readonly Vec3[] | null;
   /**
-   * K6.Q1d (`ambientPhaseFrame: 'dipole'`): M⁺ / 2 of the directions (`vdbFrameAmbientDipoleMatrix`, row-major): the
+   * K6.Q1d ('frame' lighting's `ambientPhase: 'dipole'`, while read): M⁺ / 2 of the directions (`vdbFrameAmbientDipoleMatrix`, row-major): the
    * result's `dipole` is the fifth target, the pairs' dipole b (xyz, w 0; 0 where no extinction is near). Needs
    * `ambientDirections`. Default none.
    */

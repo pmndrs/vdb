@@ -37,8 +37,8 @@
 // only); multi-frame rows (`frames=&jitter=1&temporal=1` or `&average=`: the jittered estimator, k6-scene); the
 // size-adaptive shadow grid A/B through `--query=shadowResMax=…` or `shadowRes=…` on the scene groups.
 //
-// K6.Q1c: 'volume' rows with the distant light's dipole phase weight (`aoPhase=dipole`, ms off; `dipole-ms`, ms on) in every
-// scene group and the V128 groups; the multi-frame rows keep the fixed AO ring (D37 (5)).
+// K6.Q1c: 'volume' rows with the distant light's dipole phase weight (`aoPhase=dipole`, ms off) in every scene group and
+// the V128 groups; the multi-frame rows keep the fixed AO ring (D37 (5)).
 //
 // K7.4 (issue #1): `--groups=k74-…` (not in the default list) measure his v0.30 defaults (dual-lobe phase, spectral on) as
 // setting changes: each phase against its own reference, spectral against the grey reference. K7.4c: plus rows with the
@@ -47,8 +47,11 @@
 // rows of a grey medium should equal the grey 'neural' rows. `k74-mie-rgb`: his Mie RGB scene (the `mie-rgb` group's
 // reference query, so a converged `mie-rgb/reference-*.json` can be copied in and `--reuse`d) with spectral on and off.
 // K6.Q1d: 'dipole' is the 'volume' default (D38 (1)): the scene groups' explicit row is now the isotropic one
-// (`aoPhase=isotropic`); 'frame' rows with the per-voxel dipole (`aoPhase=dipole` sets `ambientPhaseFrame`): ms off, octaves,
-// neural (unweighted diffusion-class totals: should not move) and the size-adaptive grid (`shadowResMax=200`).
+// (`aoPhase=isotropic`); 'frame' rows with the per-voxel dipole: ms off, octaves, neural (unweighted diffusion-class totals:
+// should not move) and the size-adaptive grid (`shadowResMax=200`).
+// K6.Q1d-a (D41): 'dipole' is the default of both lightings (one internal `ambientPhase`; 'dipole-ms' is deleted): the 'frame'
+// rows without a phase are the dipole now, the explicit rows the isotropic A/B (`aoPhase=isotropic`); the 'neural' isotropic
+// row must equal the 'neural' row (the dipole targets do not exist under diffusion-class modes).
 // K7.4a-2: every spectral scene group adds each channel as a grey medium (`greyChannel=c`: read entry c of its rgb bias),
 // the K7.4c exit 'hg' and its chromatic part 'hg-chroma'; groups `bunny-spectral-only-ext|-only-albedo|-only-g` (one medium
 // property spectral at a time), `bunny-spectral-white-smoke`, `bunny-spectral-haze` (his other presets with a per-channel g).
@@ -95,7 +98,9 @@ const PORT = Number(arg("port", 5461));
 let BASE = arg("base", "");
 // K6.Q1: --reuse keeps a group's reference renders (artifacts/k6-reference/<group>/reference-*.json, same query) across
 // runs; --rows=<regex> renders only the frame rows whose label matches (A/B iterations on one setting).
-const REUSE = arg("reuse", false) === true;
+// K6.Q1d-a: --reuseOnly is --reuse that refuses to render a reference (a cache whose query differs is an error).
+const REUSE_ONLY = arg("reuseOnly", false) === true;
+const REUSE = REUSE_ONLY || arg("reuse", false) === true;
 const FROM_SAVED = arg("fromSaved", false) === true;
 const ROWS = arg("rows", "") ? new RegExp(String(arg("rows", "")), "i") : null;
 // K6.Q1: --query=<a=b&c=d> appends to every frame row's query (core settings A/Bs, e.g. --query=ao=1)
@@ -153,15 +158,14 @@ const sceneRows = (scene) => [
   // K6.Q1c (V128): the distant light's phase weight ('volume' lighting; internal `ambientPhase`, 'dipole' by default since
   // D38 (1): the isotropic row is the A/B now)
   k6("volume core ms off, phase isotropic", `scene=${scene}&lighting=volume&ms=0&aoPhase=isotropic`, { lighting: "volume", vsSingle: true }),
-  k6("volume core ms on, phase dipole-ms", `scene=${scene}&lighting=volume&ms=1&aoPhase=dipole-ms`, { lighting: "volume" }),
   k6("frame core ms off", `scene=${scene}&lighting=frame&ms=0`, { lighting: "frame", vsSingle: true }),
-  // K6.Q1d: 'frame' lighting's per-voxel dipole (internal `ambientPhaseFrame`)
-  k6("frame core ms off, phase dipole", `scene=${scene}&lighting=frame&ms=0&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
+  // K6.Q1d / K6.Q1d-a: 'frame' lighting's per-voxel dipole is the default (D41); the isotropic rows are the A/B
+  k6("frame core ms off, phase isotropic", `scene=${scene}&lighting=frame&ms=0&aoPhase=isotropic`, { lighting: "frame", vsSingle: true }),
   k6("frame core ms off, adaptive grid", `scene=${scene}&lighting=frame&ms=0&shadowResMax=200`, { lighting: "frame", vsSingle: true }),
-  k6("frame core ms off, adaptive grid, phase dipole", `scene=${scene}&lighting=frame&ms=0&shadowResMax=200&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
+  k6("frame core ms off, adaptive grid, phase isotropic", `scene=${scene}&lighting=frame&ms=0&shadowResMax=200&aoPhase=isotropic`, { lighting: "frame", vsSingle: true }),
   k6("frame core ms diffusion", `scene=${scene}&lighting=frame&ms=1`, { lighting: "frame" }),
-  k6("frame core ms octaves, phase dipole", `scene=${scene}&lighting=frame&ms=octaves&aoPhase=dipole`, { lighting: "frame" }),
-  k6("frame core ms neural, phase dipole", `scene=${scene}&lighting=frame&ms=neural&aoPhase=dipole`, { lighting: "frame" }),
+  k6("frame core ms octaves, phase isotropic", `scene=${scene}&lighting=frame&ms=octaves&aoPhase=isotropic`, { lighting: "frame" }),
+  k6("frame core ms neural, phase isotropic", `scene=${scene}&lighting=frame&ms=neural&aoPhase=isotropic`, { lighting: "frame" }),
   ...coreMsRows((label, query, extra) => k6(`frame ${label}`, query, extra), `scene=${scene}&lighting=frame`),
 ];
 // K7.4a-2: the extra rows of a spectral scene group: each channel as a grey medium ('neural' and ms off; compare entry c of
@@ -415,11 +419,11 @@ const GROUP_DEFS = {
               k6("volume core ms off, AO on, phase isotropic", `scene=${scene}&lighting=volume&ms=0&ao=1&aoPhase=isotropic`, { lighting: "volume", vsSingle: true }),
               k6("volume core ms off, AO on, phase dipole", `scene=${scene}&lighting=volume&ms=0&ao=1&aoPhase=dipole`, { lighting: "volume", vsSingle: true }),
               k6("volume core ms off, AO off", `scene=${scene}&lighting=volume&ms=0&ao=0`, { lighting: "volume", vsSingle: true }),
+              // K6.Q1d / K6.Q1d-a (D41): 'frame' lighting's per-voxel dipole is the default; the isotropic rows are explicit
               k6("frame core ms off, AO on", `scene=${scene}&lighting=frame&ms=0&ao=1`, { lighting: "frame", vsSingle: true }),
               k6("frame core ms off, AO on, shadowRes 128", `scene=${scene}&lighting=frame&ms=0&ao=1&shadowRes=128`, { lighting: "frame", vsSingle: true }),
-              // K6.Q1d: 'frame' lighting's per-voxel dipole
-              k6("frame core ms off, AO on, phase dipole", `scene=${scene}&lighting=frame&ms=0&ao=1&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
-              k6("frame core ms off, AO on, shadowRes 128, phase dipole", `scene=${scene}&lighting=frame&ms=0&ao=1&shadowRes=128&aoPhase=dipole`, { lighting: "frame", vsSingle: true }),
+              k6("frame core ms off, AO on, phase isotropic", `scene=${scene}&lighting=frame&ms=0&ao=1&aoPhase=isotropic`, { lighting: "frame", vsSingle: true }),
+              k6("frame core ms off, AO on, shadowRes 128, phase isotropic", `scene=${scene}&lighting=frame&ms=0&ao=1&shadowRes=128&aoPhase=isotropic`, { lighting: "frame", vsSingle: true }),
             ],
           },
         ];
@@ -844,6 +848,7 @@ try {
         const cacheFile = path.join(dir, `reference-${lighting}-${kind}.json`);
         const cached = (REUSE || FROM_SAVED) && existsSync(cacheFile) ? JSON.parse(readFileSync(cacheFile, "utf8")) : null;
         if (FROM_SAVED && !cached) throw new Error(`--fromSaved: ${path.relative(ROOT, cacheFile)} missing`);
+        if (REUSE_ONLY && cached?.query !== refQuery) throw new Error(`--reuseOnly: ${path.relative(ROOT, cacheFile)} ${cached ? `has another query (${cached.query}; wanted ${refQuery})` : "missing"}`);
         const r = cached?.query === refQuery || FROM_SAVED ? { ...cached.result, reused: true } : await runPage(browser, "k6-reference", refQuery, "__VDB_K6_REFERENCE__", refTimeout);
         if (!r.reused) writeFileSync(cacheFile, JSON.stringify({ query: refQuery, result: { report: r.report, adapter: r.adapter } }));
         const img = referenceImage(r.report);

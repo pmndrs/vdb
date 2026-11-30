@@ -38,10 +38,38 @@ export interface VDBFrameClamp {
 
 /**
  * Targets in the transmittance stack: 4 per cascade, 3 per slot group and cascade when spectral (every group counted).
- * K6.Q1d `dipole` (`ambientPhaseFrame: 'dipole'`): the pairs' dipole, 1 more per cascade (spectral: 3).
+ * K6.Q1d `dipole` (the stack holds the pairs' dipole, {@link vdbFrameDipoleTargetsWanted}): 1 more per cascade
+ * (spectral: 3).
  */
 export function vdbFrameStackTargets(cascades: number, spectral: boolean, dipole = false): number {
   return (spectral ? 3 * VDB_FRAME_SPECTRAL_GROUPS * cascades : 4 * cascades) + (dipole ? (spectral ? 3 : 1) * cascades : 0);
+}
+
+/** What {@link vdbFrameDipoleTargetsWanted} reads of the renderer's settings. */
+export interface VDBFrameDipoleSettings {
+  readonly lighting: string | false;
+  readonly ambientOcclusion: boolean;
+  readonly multipleScattering: string | boolean;
+  readonly ambientPhase?: string;
+}
+
+/**
+ * K6.Q1d-a (D41): whether 'frame' lighting's transmittance stack holds the pairs' dipole targets this update, i.e.
+ * whether a gather reads them: 'frame' lighting, `ambientOcclusion` on, the internal `ambientPhase` 'dipole' (the
+ * default), multiple scattering off or `'octaves'` (diffusion totals stay unweighted: 'neural', the default mode,
+ * never reads the targets) and distant light in the frame (`distant`: ambient, hemisphere or probe light, or an
+ * 'outward' environment; without it no AO pair runs). The renderer keeps allocated targets through
+ * `VDB_FRAME_RELEASE_UPDATES` updates in a row without distant light (a light that blinks does not reallocate the
+ * stack); a setting that turns them off frees them at the next update (K7.16).
+ */
+export function vdbFrameDipoleTargetsWanted(settings: VDBFrameDipoleSettings, distant: boolean): boolean {
+  return vdbFrameDipoleSettingsOn(settings) && distant;
+}
+
+/** The settings half of {@link vdbFrameDipoleTargetsWanted} (everything but the lights). */
+export function vdbFrameDipoleSettingsOn(settings: VDBFrameDipoleSettings): boolean {
+  const ms = settings.multipleScattering;
+  return settings.lighting === "frame" && !!settings.ambientOcclusion && (settings.ambientPhase ?? "dipole") === "dipole" && (!ms || ms === "octaves");
 }
 
 /**

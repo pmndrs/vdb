@@ -468,7 +468,7 @@ export interface VDBFrameSpectralLightingInputs {
   /** K6.Q1a shadowed ambient: group 0's sky entry holds the hemispherical visibilities (no totals); ambient × their mean. */
   ambientOcclusion?: boolean;
   /**
-   * K6.Q1d (`ambientPhaseFrame: 'dipole'`, no diffusion totals): the phase weight of each channel's visibilities at the
+   * K6.Q1d ('frame' lighting's `ambientPhase: 'dipole'`, no diffusion totals): the phase weight of each channel's visibilities at the
    * lit world position along the unit view ray, given them (up, down): both × it. Default none (1).
    */
   ambientWeight?: ((world: Vec3, ray: Vec3, up: Vec3, down: Vec3) => Vec3) | null;

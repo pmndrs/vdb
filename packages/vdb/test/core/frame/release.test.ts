@@ -433,6 +433,144 @@ describe("K7.16a the froxel textures go after VDB_FRAME_RELEASE_UPDATES updates 
   });
 });
 
+describe("K6.Q1d-a the 'frame' dipole targets exist only while a gather reads them (D41)", () => {
+  const AMBIENT: VDBFrameLight = { id: 9, kind: "ambient", color: [0.1, 0.1, 0.1] };
+  const HEMI: VDBFrameLight = { id: 10, kind: "hemisphere", sky: [0.3, 0.3, 0.3], ground: [0.1, 0.1, 0.1], up: [0, 1, 0] };
+  /** `ambientDipole[1].w`: 1 while the transmittance pass writes the targets and the gathers read them. */
+  const frameMode = (t: ReturnType<typeof setup>) => {
+    const lights = t.fake.buffers.find((b) => b.label === "vdb frame lights")!;
+    return new Float32Array(lights.data.buffer, VDB_FRAME_LIGHTS.fields.get("ambientDipole")!.offset, 12)[7];
+  };
+  const targets = (t: ReturnType<typeof setup>) => grid(t.renderer)!.transmittanceLayout.origins.length;
+  const destroyed = (texture: GPUTexture | null) => (texture as unknown as FakeTexture).destroyed;
+
+  it("keeps its targets: a static scene that reads them draws the transmittance once and never re-creates the stack", async () => {
+    const t = setup({ lighting: "frame", temporal: false, multipleScattering: false });
+    await t.run(1, [SUN, AMBIENT]);
+    const first = { ...grid(t.renderer)! };
+    expect(first.dipole).toBe(true);
+    expect(targets(t)).toBe(5);
+    expect(frameMode(t)).toBe(1);
+    const made = t.live.size;
+    await t.run(VDB_FRAME_RELEASE_UPDATES + 10, [SUN, AMBIENT]);
+    expect(grid(t.renderer)!.transmittance).toBe(first.transmittance);
+    expect(t.live.size).toBe(made);
+    expect(t.renderer.redrawStats.transmittance).toEqual({ drawn: 1, skipped: VDB_FRAME_RELEASE_UPDATES + 10 });
+    // 'octaves' reads them too: the same stack (the mode is in the signature: one redraw)
+    t.renderer.settings.multipleScattering = "octaves";
+    await t.run(3, [SUN, AMBIENT]);
+    expect(grid(t.renderer)!.transmittance).toBe(first.transmittance);
+    expect(grid(t.renderer)!.dipole).toBe(true);
+    expect(frameMode(t)).toBe(1);
+    t.renderer.dispose();
+    expect(t.live.size).toBe(0);
+  });
+
+  it("the default scene ('neural') never has them: the stack is the isotropic setting's", async () => {
+    const t = setup({ lighting: "frame", temporal: false });
+    const iso = setup({ lighting: "frame", temporal: false, ambientPhase: "isotropic" });
+    expect((t.renderer.settings as VDBFrameInternalSettings).ambientPhase).toBe("dipole");
+    await t.run(3, [SUN, AMBIENT, HEMI]);
+    await iso.run(3, [SUN, AMBIENT, HEMI]);
+    expect(grid(t.renderer)!.dipole).toBe(false);
+    expect(targets(t)).toBe(4);
+    expect(frameMode(t)).toBe(0);
+    expect(grid(t.renderer)!.transmittanceLayout).toEqual(grid(iso.renderer)!.transmittanceLayout);
+    expect(t.labels()).toEqual(iso.labels());
+    expect(t.renderer.redrawStats.transmittance).toEqual({ drawn: 1, skipped: 2 });
+    t.renderer.dispose();
+    iso.renderer.dispose();
+  });
+
+  for (const spectral of [false, true]) {
+    const base = spectral ? 3 : 4; // one slot group when spectral (one scene light)
+    const extra = spectral ? 3 : 1;
+    it(`frees them when unread${spectral ? " (spectral: 3 targets)" : ""}: a setting at the next update, the lights after VDB_FRAME_RELEASE_UPDATES; back at once`, async () => {
+      const t = setup({ lighting: "frame", temporal: false, multipleScattering: false, spectral });
+      const lit = [SUN, AMBIENT];
+      await t.run(1, lit);
+      let held = { ...grid(t.renderer)! };
+      expect(held.dipole).toBe(true);
+      expect(targets(t)).toBe(base + extra);
+
+      /** A setting stops the reads: the stack without the targets at the next update, the old one destroyed, one redraw. */
+      const off = async (set: () => void, restore: () => void) => {
+        set();
+        const drawn = t.renderer.redrawStats.transmittance.drawn;
+        await t.run(1, lit);
+        const g = { ...grid(t.renderer)! };
+        expect(g.dipole).toBe(false);
+        expect(targets(t)).toBe(base);
+        expect(frameMode(t)).toBe(0);
+        expect(g.transmittance).not.toBe(held.transmittance);
+        expect(g.shadow).toBe(held.shadow);
+        await t.run(3, lit);
+        expect(destroyed(held.transmittance)).toBe(true);
+        // a static scene without the targets: drawn once, the stack kept
+        expect(grid(t.renderer)!.transmittance).toBe(g.transmittance);
+        expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+        // back on: the targets at once, a new stack, drawn again
+        restore();
+        await t.run(1, lit);
+        const again = { ...grid(t.renderer)! };
+        expect(again.dipole).toBe(true);
+        expect(targets(t)).toBe(base + extra);
+        expect(frameMode(t)).toBe(1);
+        expect(again.transmittance).not.toBe(g.transmittance);
+        expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 2);
+        await t.run(3, lit);
+        expect(destroyed(g.transmittance)).toBe(true);
+        expect(grid(t.renderer)!.transmittance).toBe(again.transmittance);
+        expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 2);
+        held = again;
+      };
+      const s = t.renderer.settings as VDBFrameInternalSettings;
+      await off(() => (s.multipleScattering = "neural"), () => (s.multipleScattering = false));
+      await off(() => (s.multipleScattering = true), () => (s.multipleScattering = "octaves"));
+      await off(() => (s.ambientOcclusion = false), () => (s.ambientOcclusion = true));
+      await off(() => (s.ambientPhase = "isotropic"), () => (s.ambientPhase = "dipole"));
+
+      // no distant light: nothing reads or writes them (mode 0), but the stack stays VDB_FRAME_RELEASE_UPDATES − 1 updates
+      await t.run(VDB_FRAME_RELEASE_UPDATES - 1, [SUN]);
+      expect(frameMode(t)).toBe(0);
+      expect(grid(t.renderer)!.dipole).toBe(true);
+      expect(grid(t.renderer)!.transmittance).toBe(held.transmittance);
+      // a light that comes back restarts the count (and reads the kept targets: no new stack)
+      await t.run(1, lit);
+      expect(frameMode(t)).toBe(1);
+      expect(grid(t.renderer)!.transmittance).toBe(held.transmittance);
+      await t.run(VDB_FRAME_RELEASE_UPDATES - 1, [SUN]);
+      expect(grid(t.renderer)!.dipole).toBe(true);
+      const drawn = t.renderer.redrawStats.transmittance.drawn;
+      await t.run(1, [SUN]);
+      expect(grid(t.renderer)!.dipole).toBe(false);
+      expect(targets(t)).toBe(base);
+      expect(grid(t.renderer)!.transmittance).not.toBe(held.transmittance);
+      expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+      await t.run(3, [SUN]);
+      expect(destroyed(held.transmittance)).toBe(true);
+      expect(t.renderer.redrawStats.transmittance.drawn).toBe(drawn + 1);
+      // a hemisphere light is distant light too: at once
+      await t.run(1, [SUN, HEMI]);
+      expect(grid(t.renderer)!.dipole).toBe(true);
+      expect(targets(t)).toBe(base + extra);
+
+      // 'volume' lighting: no stack at all, and no targets when 'frame' comes back under 'neural'
+      s.lighting = "volume";
+      await t.run(1, [SUN, HEMI]);
+      expect(grid(t.renderer)).toBeNull();
+      s.lighting = "frame";
+      s.multipleScattering = "neural";
+      await t.run(1, [SUN, HEMI]);
+      expect(grid(t.renderer)!.dipole).toBe(false);
+      expect(targets(t)).toBe(base);
+      await t.run(3, [SUN, HEMI]);
+      t.renderer.dispose();
+      expect(t.live.size).toBe(0);
+    });
+  }
+});
+
 describe("K7.15 the sky up / down marches only when something reads them (his VDB-167)", () => {
   const skyW = (t: ReturnType<typeof setup>) => {
     const lights = t.fake.buffers.find((b) => b.label === "vdb frame lights")!;

@@ -132,7 +132,8 @@ export const VDB_FRAME_SHADOW_SLOTS = 6;
 export const VDB_FRAME_SPECTRAL_GROUPS = 4;
 /**
  * K6.Q1d: where the pairs' dipole targets sit in `transmittanceOrigin` (after every slot-group entry): grey cascade c at
- * [48 + c], spectral channel k of cascade c at [48 + 3c + k]. Allocated only with `ambientPhaseFrame: 'dipole'`.
+ * [48 + c], spectral channel k of cascade c at [48 + 3c + k]. Allocated only while a gather reads them
+ * (K6.Q1d-a, `vdbFrameDipoleTargetsWanted`).
  */
 export const VDB_FRAME_DIPOLE_ORIGIN = 3 * VDB_FRAME_SPECTRAL_GROUPS * VDB_FRAME_MAX_CASCADES;
 /** K6.5b: host occluder maps bound per kernel (fixed slots; placeholders fill the empty ones). */
@@ -225,9 +226,9 @@ export const VDB_FRAME_LIGHTS = vdbUniformStruct("VdbFrameLights", [
   // vdbFrameAmbientDirections)
   { name: "ambientDirections", type: "vec4f", count: VDB_FRAME_AMBIENT_MAX_PAIRS },
   // K6.Q1c: the rows of M+ / 2 of the pairs' dipole fit (xyz; tools/frame vdbFrameAmbientDipoleMatrix); [0].w the phase
-  // weight's mode (internal `ambientPhase`: 0 'isotropic', 1 'dipole' (not on diffusion totals), 2 'dipole-ms'); K6.Q1d:
-  // [1].w the 'frame' mode (internal `ambientPhaseFrame`: 0 'isotropic', 1 'dipole': the transmittance pass stores b,
-  // the gather weights the non-diffusion visibilities)
+  // weight's mode (internal `ambientPhase`: 0 'isotropic', 1 'dipole' (not on diffusion totals)); K6.Q1d / K6.Q1d-a:
+  // [1].w 1 while 'frame' lighting's stack holds the dipole targets and a gather reads them (the transmittance pass
+  // stores b, the gather weights the non-diffusion visibilities), else 0
   { name: "ambientDipole", type: "vec4f", count: 3 },
 ]);
 

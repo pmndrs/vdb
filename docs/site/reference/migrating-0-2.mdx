@@ -71,6 +71,7 @@ encoder, the `./three` one a three renderer or object. Import by path; alias whe
 | the draw-order "over" blend of overlapping volumes (and `froxelMix: 'mixture' \| 'over'`, a setting of the 0.2 previews) | none: overlapping volumes in a froxel always combine order-independently. Frames change only where two volumes share a froxel |
 | `ambientProbe: 'irradiance' \| 'radiance'` (an internal A/B setting of the 0.2 previews, `VDBFrameInternalSettings`) | none (deleted, no deprecation): the light probe's sky terms are three's irradiance along ± the sky, the former default. `'radiance'` moved the path-traced reference by 2 points at most |
 | `ambientOcclusionRing: 'turn' \| 'fixed'` (an internal A/B setting of the 0.2 previews, `VDBFrameInternalSettings`) | none (deleted, no deprecation): the shadowed ambient's direction ring is fixed, also with `jitter` and `temporal` (the former `'fixed'`). Turning it moved the path-traced reference by 0.1 points at most |
+| `ambientPhaseFrame`, `ambientPhase: 'dipole-ms'` (internal A/B settings of the 0.2 previews, `VDBFrameInternalSettings`) | none (deleted, no deprecation): one internal `ambientPhase: 'isotropic' \| 'dipole'` serves both lightings, default `'dipole'`. `'dipole-ms'` moved every multiple-scattering row 5 to 12 points away from the path-traced reference |
 | `VDBSequence` from `@pmndrs/vdb/three` | the core's `VDBSequence` (`@pmndrs/vdb`); `@pmndrs/vdb/three` re-exports it |
 
 {/* snippet: migrate-0-2 */}
@@ -115,9 +116,12 @@ console.log(frameRenderer.core?.outputs);
   `true`). 0.1 had no mesh → volume shadows, so a volume behind a shadow-casting mesh gets darker.
   `settings.occlusion = false` restores 0.1's frames. three draws a light's map only when the scene has a lit mesh with
   `receiveShadow`.
-- In `'volume'` lighting the shadowed ambient-class light is weighted by the phase function (a dipole fit of the
-  ambient-occlusion pairs). It moves frames only with ambient, hemisphere or light-probe light and multiple scattering
-  off or `'octaves'`. It has no public switch; `ambientOcclusion = false` turns the whole term off.
+- The shadowed ambient-class light is weighted by the phase function (a dipole fit of the ambient-occlusion pairs), in
+  both lightings. It moves frames only with ambient, hemisphere or light-probe light (in `'frame'` lighting also the
+  `'outward'` environment) and `multipleScattering` `false` or `'octaves'`; scenes with the default `'neural'` do not
+  change. In `'frame'` lighting it costs 8 bytes per shadow-grid voxel (24 with `spectral`), allocated only in those
+  scenes. It has no public switch; `ambientOcclusion = false` turns the whole term off (0.1's unshadowed light), and
+  there is no supported way to get the unweighted shadowed light of the 0.2 previews.
 - With `settings.spectral`, `'neural'` runs once per colour channel in `'frame'` lighting; 0.1 fell back to 1D diffusion
   there and rendered a grey medium darker with `spectral` on than off. Now the two match.
 - `multipleScattering` still defaults to `'neural'` (our network, trained on procedural media; 0.1 shipped his weights). It runs the core's generic MLP, which is
