@@ -250,8 +250,73 @@ Live: [path-traced cloud](https://pmndrs.github.io/vdb/examples/src/demos/18-pat
 `reader: 'lean'` swaps the audited PNanoVDB accessor for a compact descent with a one-leaf cache: `read` for Float is
 3.1 KiB instead of 17.1, `sample` 5.1 KiB instead of 19.7. The functions and the values are the same (every scalar
 type, both `outside` modes). It covers `read`, `sample` and `majorant` with `'brick'` or `'global'`; it has no march
-layer, so no `march` profile, no `nodeMax`, and of the helpers only `rayClipSupport` and the majorant profile's four.
+layer, so no `march` profile, no `nodeMax`, and of the helpers only `rayClipSupport`, the majorant profile's four,
+and its own `accessorUnchecked` (and `fastTrilinear` with a lower-node cache, below).
 Use it when a kernel is near a compiler's size limit.
+
+### Reads per lookup
+
+A lookup's cost is the pool words it loads. A dense texture reads 8 texels per trilinear sample. The lean reader
+reads this many words (Float; counted by a CPU twin of the reader, `node --experimental-strip-types
+scripts/p1/lean-read-counters.mjs`, at the tentative collisions of ratio tracking over the brick walk on the
+pathtracer's WDAS, bunny and cloud256 scenes and our smoke):
+
+| Accessor | `cache: 'leaf'` (default) | `'lower'` | `'lowerLeaf'` |
+| --- | ---: | ---: | ---: |
+| new per lookup, `vdbAccessorInit` | 41–49 | 44–45 | 33–35 |
+| new per lookup, `vdbAccessorInitUnchecked` | 34–42 | 37–38 | 26–28 |
+| one per ray (15 words once) | 21–32 | 24–25 | **11–14** |
+
+The parts: `vdbAccessorInit` reads 5 words, and 15 with `outside: 'zero'` (the liveness check three times, the type,
+the image offset, the root offset, the 6 bbox words). A walk from the root to a leaf is 8 words, a voxel 1 (3 for an
+Fp type, 4 for FpN: the code, the leaf's quantum and minimum, and FpN's bit width).
+
+- **Keep one accessor per ray.** Create it where the ray enters the medium and pass `&acc` to every lookup. The
+  trackers (`vdbDeltaTrack`, `vdbRatioTrack`) take an accessor and never create one. This alone removes 15 words per
+  lookup and lets the cache work between lookups.
+- **`cache`** sets what the accessor remembers. `'leaf'`: the last leaf; any other read walks from the root, and the
+  x-fastest tap order alternates between two leaves when a sample straddles a leaf face in x (8 walks, 72 words).
+  `'lower'`: the last lower node (a 128-voxel block); every tap is one child lookup and the value, 3 words, the
+  same work for every tap of every sample (the `vdbSampleFast` design; it is the mode to try first where lanes of a
+  SIMD group should not diverge). `'lowerLeaf'`: both, 1 word in the cached leaf and 3 in the cached lower node:
+  the fewest words. The values are the same in every mode. A sample whose taps straddle two lower nodes walks per
+  tap in the lower modes too (1 sample in 43 on a large grid).
+- **`helpers: ['accessorUnchecked']`** adds `vdbAccessorInitUnchecked(g)`: no liveness or type check, 2 words (8 with
+  `outside: 'zero'`, one more in a module of several types). For a kernel that cannot keep an accessor. The grid id
+  must be live and of a compiled type: a dead id reads unrelated words as a tree.
+- With `'lower'` or `'lowerLeaf'`, `helpers: ['fastTrilinear']` gives `vdbSampleFast` as another name of
+  `vdbSample`, so a kernel written for the vendored reader's fast sampler compiles on both.
+
+Words are loads; a tap in the same leaf as the last one re-reads the same child-mask word and table entry, so one
+lookup touches 9–11 different words with a kept accessor in any lower mode. Which mode is fastest on a GPU is a
+timing question (open, issue #7); the counts are not timings.
+
+### Keeping a module small
+
+`keep` lists the functions a kernel calls; the module drops everything they do not reach (the transforms,
+`vdbRayClip` and its vendored slab test, `vdbIsActive`, `vdbMajorantGlobal`):
+
+{/* snippet: module-keep */}
+```ts
+import { vdbModuleWgsl, type VDBSlot } from '@pmndrs/vdb';
+
+const wgsl = vdbModuleWgsl({
+    slot,
+    types: ['float'],
+    profile: 'majorant',
+    majorant: 'brick',
+    minima: true,
+    outside: 'zero',
+    reader: 'lean',
+    cache: 'lowerLeaf', // 1 word in the cached leaf, 3 in the cached lower node
+    // Only what the kernel calls, and what those functions reach.
+    keep: ['vdbAccessorInit', 'vdbSample', 'vdbMajorantInit', 'vdbMajorantNext', 'vdbMajorantMinimum'],
+});
+```
+
+That module is 6.85 KiB minified (9.9 KB as text) where the whole one is 8.70 KiB (12.3 KB); with the default cache
+6.55 against 8.28. `keep` works with the vendored reader too. A name the module does not have throws
+`VDB_BAD_OPTION` and lists the ones it has.
 
 ## Helpers
 
@@ -264,6 +329,8 @@ Opt-in, and none is emitted unless listed:
 | `nodeAverage` | `march` | `vdbNodeAverage(acc, ijk, dim)`: the box mean of the aligned cell, from the node's stored average |
 | `rayClipSupport` | `sample`+ | `vdbRayClipSupport(g, o, d, t)`: `vdbRayClip` against the sampler's support box |
 | `majorantWorld`, `majorantGlobal`, `deltaTrack`, `ratioTrack` | `majorant` | the walk's world and global inits and the two trackers ([Tracking helpers](#tracking-helpers)) |
+| `fastTrilinear` | `sample`+ | `vdbSampleFast(acc, xyz)`: `vdbSample` with every tap one lower-node lookup (with `reader: 'lean'` it needs `cache: 'lower'` or `'lowerLeaf'`) |
+| `accessorUnchecked` | any, `reader: 'lean'` | `vdbAccessorInitUnchecked(g)`: an accessor without the liveness and type checks ([Reads per lookup](#reads-per-lookup)) |
 
 When you skip empty cells with a bound, use `cellBoundTrilinear`, not `vdbNodeMax` alone. A trilinear tap reads one
 voxel past its base voxel, into the neighbour cells.
@@ -291,6 +358,8 @@ of 1024):
 | `read`, `reader: 'lean'` | 4 | 5 | 6.5 |
 | `sample`, `reader: 'lean'` | 5.5 | 6 | 6.5 |
 | `majorant`, `reader: 'lean'` | 8.75 | 9 | 9.25 |
+| `sample`, `reader: 'lean'`, `cache: 'lower'` / `'lowerLeaf'` | 6.75 | 7 | 7.25 |
+| `majorant`, `reader: 'lean'`, `cache: 'lower'` / `'lowerLeaf'` | 9.25 | 9.5 | 9.75 |
 
 Helpers add 1 KiB to the profile's budget, and `nodeAverage` adds 1.5 KiB. The majorant profile's four helpers are
 about 1.9 KiB together and add 2 KiB to its row (a lean tracking module for Float is 9.9 KiB). The budgets exist because a path tracer's

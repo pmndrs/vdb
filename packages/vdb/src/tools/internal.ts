@@ -50,6 +50,9 @@ export type { VDBLevelSetMeshDecimateStats } from "./cpu/mesh-decimate.js";
 // P1.3 / P1.4: twin of the majorant WGSL profile.
 export { brickMajorantLayout, majorantWalk } from "./cpu/majorant.js";
 export type { BrickMajorantLayout, MajorantSegment, MajorantWalkOptions } from "./cpu/majorant.js";
+// P1.16: the lean reader with every pool-word load counted (reads per lookup).
+export { LeanReadCounter } from "./cpu/lean-reads.js";
+export type { LeanAccessor, LeanCache, LeanReadCounts, LeanReadOptions } from "./cpu/lean-reads.js";
 export { probeCoords, probePoints } from "./cpu/probe-coords.js";
 export type { ProbeOpts } from "./cpu/probe-coords.js";
 export {

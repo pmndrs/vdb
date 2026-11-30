@@ -66,6 +66,8 @@ const WGSL_PATCHES: VDBWgslPatches = {
   "wgsl-global-init": ["= vdbMajorantInitGlobal(", "= vdbMajorantInit("],
 };
 const MUTATE = new URLSearchParams(location.search).get("mutate") ?? "";
+/** P1.16: `?cache=lower|lowerLeaf` gives the lean module that accessor cache (the trackers reuse one accessor per query). */
+const CACHE = (["lower", "lowerLeaf"] as const).find((c) => c === new URLSearchParams(location.search).get("cache")) ?? "leaf";
 
 interface Row {
   total: number;
@@ -147,7 +149,7 @@ interface ModuleSpec {
   options: VDBSlotModuleOptions;
 }
 const MODULES: ModuleSpec[] = [
-  { id: "brick/zero/lean", options: { slot: SLOT, types: ALL, profile: "majorant", majorant: "brick", outside: "zero", reader: "lean", helpers: HELPERS, random: "p1Rand" } },
+  { id: "brick/zero/lean", options: { slot: SLOT, types: ALL, profile: "majorant", majorant: "brick", outside: "zero", reader: "lean", ...(CACHE === "leaf" ? {} : { cache: CACHE }), helpers: HELPERS, random: "p1Rand" } },
   { id: "brick+minima/zero", options: { slot: SLOT, types: ALL, profile: "majorant", majorant: "brick", minima: true, outside: "zero", helpers: HELPERS, random: "p1Rand" } },
   { id: "global/background", options: { slot: SLOT, types: ALL, profile: "majorant", majorant: "global", helpers: HELPERS, random: "p1Rand" } },
   { id: "nodeMax/zero", options: { slot: SLOT, types: ALL, profile: "majorant", majorant: "nodeMax", outside: "zero", helpers: ["majorantWorld", "deltaTrack", "ratioTrack"], random: "p1Rand" } },
@@ -419,6 +421,7 @@ async function run(): Promise<P1Track> {
   device.addEventListener("uncapturederror", (e) => uncaptured.push((e as GPUUncapturedErrorEvent).error.message));
   const checkWgslPatch = installWgslPatch(device, WGSL_PATCHES, MUTATE);
   result.info.mutate = MUTATE || null;
+  result.info.cache = CACHE;
 
   const names = ["sphere_fog_float", "box_fog_fp8", "torus_fog_fpn"];
   const files = await Promise.all(names.map((n) => fetch(`/fixtures/primitives/${n}.nvdb`)));

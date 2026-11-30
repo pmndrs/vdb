@@ -23,7 +23,7 @@
  */
 
 import type { VDBGridTypeName } from "../types.js";
-import { leanReadLayer, leanSampleFunctions } from "./lean.js";
+import { leanHelperFunctions, leanReadLayer, leanSampleFunctions } from "./lean.js";
 import { levelSetWgsl } from "./level-set.js";
 import { majorantHelpersWgsl, majorantWgsl, type VDBMajorantMode } from "./majorant.js";
 import type { VDBModuleHelper } from "./types.js";
@@ -44,6 +44,8 @@ export interface ApiOptions {
   readonly minima: boolean;
   /** EX1f-b: the host's random function the tracking helpers call (a WGSL identifier), else null. */
   readonly random: string | null;
+  /** P1.16: what the lean accessor caches (`'leaf'` for the vendored reader, which has its own cache). */
+  readonly cache: "leaf" | "lower" | "lowerLeaf";
 }
 
 /** Whether the module has the march layer: `march`, or `majorant` with `'nodeMax'`. */
@@ -427,7 +429,9 @@ function helperFunctions(o: ApiOptions): string[] {
     return min(min((*h).next.x, (*h).next.y), min((*h).next.z, (*h).tmax));
 }`);
   }
-  if (o.helpers.includes("fastTrilinear")) {
+  // P1.16: the lean reader's own helpers (its vdbSampleFast, the unchecked init).
+  if (o.reader === "lean") out.push(...leanHelperFunctions(o, carriesBBox(1, o)));
+  if (o.reader !== "lean" && o.helpers.includes("fastTrilinear")) {
     // Only trilinear has 8 taps to share (the generator rejects the helper with 'nearest').
     const inside = carriesBBox(1, o) ? " || any(b < (*acc).lo) || any(b >= (*acc).hi)" : "";
     // Uniform per-tap work (no per-lane choice between a leaf read and a descent: lanes of a SIMD group that
@@ -520,4 +524,60 @@ export const API_LAYERS: readonly ((o: ApiOptions, profileRank: number) => strin
 export function apiWgsl(profileRank: number, o: ApiOptions): string {
   const layers = API_LAYERS.slice(0, profileRank + 1).filter((_, i) => i !== 2 || hasMarch(profileRank, o));
   return [...layers.map((layer) => layer(o, profileRank)), ...helperFunctions(o)].join("\n");
+}
+
+/** A top-level declaration of the API text. */
+interface ApiDeclaration {
+  readonly kind: "fn" | "struct" | "alias";
+  readonly name: string;
+  readonly text: string;
+}
+
+/** The API text as its top-level declarations, in order (every one starts a line with `fn`, `struct` or `alias`). */
+function apiDeclarations(api: string): ApiDeclaration[] {
+  const out: ApiDeclaration[] = [];
+  let lines: string[] = [];
+  const flush = () => {
+    if (lines.length === 0) return;
+    const m = /^(fn|struct|alias)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(lines[0] as string);
+    if (!m) throw new Error(`@pmndrs/vdb: unexpected API text before a declaration: ${lines[0]}`);
+    out.push({ kind: m[1] as ApiDeclaration["kind"], name: m[2] as string, text: lines.join("\n") });
+    lines = [];
+  };
+  for (const line of api.split("\n")) {
+    if (/^(fn|struct|alias)\s/.test(line)) flush();
+    lines.push(line);
+  }
+  flush();
+  return out;
+}
+
+/** The public functions of an API text: what `keep` can name. */
+export function apiPublicFunctions(api: string): string[] {
+  return apiDeclarations(api)
+    .filter((d) => d.kind === "fn" && /^vdb[A-Z]/.test(d.name))
+    .map((d) => d.name);
+}
+
+/**
+ * P1.16 `keep`: the API text cut to the named public functions and the declarations they reach (by identifier),
+ * in the original order. The generator's vendored closure then follows from the cut text.
+ */
+export function pruneApiWgsl(api: string, keep: readonly string[]): string {
+  const decls = apiDeclarations(api);
+  const byName = new Map(decls.map((d) => [d.name, d]));
+  const kept = new Set<string>();
+  const stack = [...keep];
+  while (stack.length > 0) {
+    const name = stack.pop() as string;
+    if (kept.has(name)) continue;
+    kept.add(name);
+    for (const m of (byName.get(name) as ApiDeclaration).text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+      if (byName.has(m[0]) && !kept.has(m[0])) stack.push(m[0]);
+    }
+  }
+  return decls
+    .filter((d) => kept.has(d.name))
+    .map((d) => d.text)
+    .join("\n");
 }

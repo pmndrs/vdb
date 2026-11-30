@@ -73,10 +73,13 @@ test.describe("P1 tracking helpers fail-before", () => {
   }
 });
 
-test("P1 tracking helpers: world and global inits, delta and ratio tracking vs the tools' twins", async ({ page }) => {
+// P1.16: the same comparison with the lean module's lower-node accessor caches (the values do not change, so the
+// tracks must agree as with the default leaf cache).
+for (const cache of ["leaf", "lower", "lowerLeaf"]) test(`P1 tracking helpers${cache === "leaf" ? "" : ` (lean cache '${cache}')`}: world and global inits, delta and ratio tracking vs the tools' twins`, async ({ page }) => {
   test.setTimeout(600_000);
   const consoleErrors: string[] = [];
-  const r = await load(page, "", consoleErrors);
+  const r = await load(page, cache === "leaf" ? "" : `?cache=${cache}`, consoleErrors);
+  expect(r.info.cache, JSON.stringify(r.info)).toBe(cache);
   const detail = JSON.stringify({ error: r.error, missing: r.missing, validationError: r.validationError, consoleErrors, failures: r.failures.slice(0, 20), info: r.info, rows: r.rows }, null, 2);
 
   expect(r.error, detail).toBeUndefined();

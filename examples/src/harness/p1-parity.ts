@@ -15,12 +15,17 @@
  *   `global` walk rows use that bound too.
  * - P1.5 lean reader: `vdbReadValue` / `vdbIsActive` / `vdbSample` on Float, Fp8, FpN and Half grids (multi-type
  *   and single-type modules, both `outside` modes) vs `vdbReadValueF32Cpu`, `isActive`, `vdbSampleTrilinearCpu`.
+ * - P1.16 lean accessor caches (`cache: 'lower'`, `'lowerLeaf'`), `vdbAccessorInitUnchecked`, the lean `vdbSampleFast`
+ *   and `keep`: every lean row again per cache, runs of 8 reads through one accessor (leaf and lower-node cache hits,
+ *   misses and returns) and samples against the load-counting twin `LeanReadCounter`, bit for bit on SwiftShader;
+ *   the unchecked accessor and `vdbSampleFast` against the checked accessor's `vdbSample` on the same device, bit for bit.
  * - P1.6 several grids at one binding: three grids (Float, Fp8, FpN), two with instance transforms, sampled in
  *   world space by one kernel (`vdbWorldToIndex(g, p)` + `vdbSample`, grid id per query) vs their per-grid twins.
  */
 import { VDBGridPool, vdbModuleEntries, vdbModuleWgsl } from "@pmndrs/vdb";
 import type { VDBGridTypeName, VDBSlotModuleOptions } from "@pmndrs/vdb";
 import {
+  LeanReadCounter,
   NvdbFile,
   indexBBox,
   isActive,
@@ -72,6 +77,20 @@ const WGSL_PATCHES: VDBWgslPatches = {
   "wgsl-lean-active-index": ["((u.x & 7u) << 6u) | ((u.y & 7u) << 3u)", "((u.y & 7u) << 6u) | ((u.x & 7u) << 3u)"],
   // P1.5: the root key's x field one bit off (negative coordinates miss their root tile).
   "wgsl-lean-root-key": ["((u.x >> 12u) << 10u)", "((u.x >> 12u) << 11u)"],
+  // P1.16: the lower node's child index one bit off (every reader text has it; the lower-cache modes in vdb_ln_down).
+  "wgsl-lean-lower-index": ["(((u.x & 127u) >> 3u) << 8u)", "(((u.x & 127u) >> 3u) << 9u)"],
+  // P1.16: vdb_ln_lower returns the next upper-table entry's child.
+  "wgsl-lean-lower-child": ["return vec4u(p + vdb_ln_w(b, e), 1u, 0u, 0u);", "return vec4u(p + vdb_ln_w(b, e + 8u), 1u, 0u, 0u);"],
+  // P1.16: the lower-node cache keyed too coarsely (a read in the next lower node takes the cached one): 'lower', then 'lowerLeaf'.
+  "wgsl-lean-lower-key": ["any((ijk & vec3i(-128)) != (*acc).lk)", "any((ijk & vec3i(-256)) != (*acc).lk)"],
+  "wgsl-lean-lowerleaf-key": ["any((ijk & vec3i(-128)) != (*acc).qk)", "any((ijk & vec3i(-256)) != (*acc).qk)"],
+  // P1.5 / P1.16: the leaf cache keyed too coarsely ('leaf' and 'lowerLeaf').
+  "wgsl-lean-leaf-key": ["any((ijk & vec3i(-8)) != (*acc).lk)", "any((ijk & vec3i(-16)) != (*acc).lk)"],
+  // P1.16 vdbAccessorInitUnchecked: the bbox max read from the min words; the type read from the flags word.
+  "wgsl-lean-unchecked-bbox": ["a.hi = bitcast<vec3i>(vec3u(vdb_rec(g, VDB_REC_INDEX_BBOX_MAX), ", "a.hi = bitcast<vec3i>(vec3u(vdb_rec(g, VDB_REC_INDEX_BBOX_MIN), "],
+  "wgsl-lean-unchecked-type": ["a.gridType = vdb_rec(g, VDB_REC_GRID_TYPE);", "a.gridType = vdb_rec(g, VDB_REC_GRID_TYPE + 1u);"],
+  // P1.16 the lean vdbSampleFast: another point.
+  "wgsl-lean-fast": ["return vdbSample(acc, xyz);", "return vdbSample(acc, xyz + vec3f(0.5));"],
   // P1.1: outside 'zero' starts one voxel late (the trilinear support's min-side shell reads 0).
   "wgsl-contract-zero": ["any(b < (*acc).lo - vec3i(1))", "any(b < (*acc).lo)"],
   // P1.6: every grid read through grid 0's world-to-index affine.
@@ -153,6 +172,7 @@ interface ModuleSpec {
 }
 
 const ALL: VDBGridTypeName[] = ["float", "fp8", "fpn"];
+const P116_HELPERS = ["fastTrilinear", "accessorUnchecked"] as const;
 const MODULES: ModuleSpec[] = [
   { id: "vendored/sample/zero", options: { slot: SLOT, types: ALL, profile: "sample", outside: "zero" }, walk: false },
   { id: "lean/sample/zero", options: { slot: SLOT, types: ALL, profile: "sample", outside: "zero", reader: "lean" }, walk: false },
@@ -167,10 +187,121 @@ const MODULES: ModuleSpec[] = [
     walk: true,
   },
   { id: "majorant/brick/background", options: { slot: SLOT, types: ALL, profile: "majorant", majorant: "brick" }, walk: true },
+  // P1.16: the lean accessor's lower-node caches, the unchecked init, vdbSampleFast, and a module cut with keep.
+  ...(["lower", "lowerLeaf"] as const).flatMap((cache): ModuleSpec[] => [
+    { id: `lean/sample/zero/${cache}`, options: { slot: SLOT, types: ALL, profile: "sample", outside: "zero", reader: "lean", cache, helpers: P116_HELPERS }, walk: false },
+    { id: `lean/sample/fpn+half/${cache}`, options: { slot: SLOT, types: ["fpn", "half"], profile: "sample", reader: "lean", cache, helpers: P116_HELPERS }, walk: false },
+    { id: `lean/sample/float/${cache}`, options: { slot: SLOT, types: ["float"], profile: "sample", reader: "lean", cache, helpers: P116_HELPERS }, walk: false },
+  ]),
+  {
+    id: "majorant/brick+minima/zero/lean/lowerLeaf+keep",
+    options: {
+      slot: SLOT,
+      types: ["float"],
+      profile: "majorant",
+      majorant: "brick",
+      minima: true,
+      outside: "zero",
+      reader: "lean",
+      cache: "lowerLeaf",
+      helpers: ["accessorUnchecked"],
+      keep: ["vdbAccessorInitUnchecked", "vdbSample", "vdbMajorantInit", "vdbMajorantNext", "vdbMajorantMinimum"],
+    },
+    walk: true,
+  },
 ];
+
+/** Offsets of the 8 reads one accessor makes in `seqMain`: within a leaf, across leaves, across lower nodes (128) and back. */
+const SEQ: Vec3[] = [[0, 0, 0], [1, 0, 0], [0, 9, 0], [0, 9, 1], [0, 0, 130], [0, 0, 131], [-140, 3, 0], [1, 0, 0]];
 
 function kernel(spec: ModuleSpec): string {
   const minima = spec.options.minima === true;
+  const kept = spec.options.keep !== undefined;
+  const helpers = new Set(spec.options.helpers ?? []);
+  const unchecked = helpers.has("accessorUnchecked");
+  const init = unchecked ? "vdbAccessorInitUnchecked" : "vdbAccessorInit";
+  // P1.16: 8 reads through one accessor; and one point through the checked accessor, the unchecked one and vdbSampleFast.
+  const p116 = `
+@compute @workgroup_size(64)
+fn seqMain(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    if i >= arrayLength(&inq) {
+        return;
+    }
+    let q = inq[i];
+    var a = ${init}(u32(q.w));
+    let ijk = vec3i(q.xyz);
+    var off = array<vec3i, 8>(${SEQ.map((o) => `vec3i(${o.join(", ")})`).join(", ")});
+    for (var k = 0u; k < 8u; k++) {
+        outv[8u * i + k] = vdbReadValue(&a, ijk + off[k]);
+    }
+}
+${
+  unchecked && helpers.has("fastTrilinear")
+    ? `
+@compute @workgroup_size(64)
+fn fastMain(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    if i >= arrayLength(&inq) {
+        return;
+    }
+    let q = inq[i];
+    var a = vdbAccessorInit(u32(q.w));
+    var u = vdbAccessorInitUnchecked(u32(q.w));
+    var w = vdbAccessorInitUnchecked(u32(q.w));
+    outv[3u * i] = vdbSample(&a, q.xyz);
+    outv[3u * i + 1u] = vdbSample(&u, q.xyz);
+    outv[3u * i + 2u] = vdbSampleFast(&w, q.xyz);
+}`
+    : ""
+}`;
+  if (kept) {
+    return `${vdbModuleWgsl(spec.options)}
+@group(0) @binding(0) var<storage, read_write> outv: array<f32>;
+@group(0) @binding(1) var<storage, read> inq: array<vec4f>;
+
+@compute @workgroup_size(64)
+fn sampleMain(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    if i >= arrayLength(&inq) {
+        return;
+    }
+    let q = inq[i];
+    var a = ${init}(u32(q.w));
+    outv[i] = vdbSample(&a, q.xyz);
+}
+
+@compute @workgroup_size(16)
+fn walkMain(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    if 2u * i + 1u >= arrayLength(&inq) {
+        return;
+    }
+    let r0 = inq[2u * i];
+    let r1 = inq[2u * i + 1u];
+    var it = vdbMajorantInit(u32(r0.w), r0.xyz, r1.xyz, 0.0, r1.w);
+    let base = i * ${WALK_OUT}u;
+    var n = 0u;
+    loop {
+        let s = vdbMajorantNext(&it);
+        if s.y <= s.x {
+            break;
+        }
+        if n >= ${MAXSEG}u {
+            n = n + 1u;
+            break;
+        }
+        let q = base + 1u + n * 4u;
+        outv[q] = s.x;
+        outv[q + 1u] = s.y;
+        outv[q + 2u] = s.z;
+        outv[q + 3u] = vdbMajorantMinimum(&it);
+        n = n + 1u;
+    }
+    outv[base] = f32(n);
+}
+`;
+  }
   const walk = spec.walk
     ? `
 @compute @workgroup_size(16)
@@ -255,7 +386,7 @@ fn worldMain(@builtin(global_invocation_id) id: vec3u) {
     outv[4u * i + 2u] = p.z;
     outv[4u * i + 3u] = vdbSample(&a, p);
 }
-${walk}`;
+${spec.options.reader === "lean" ? p116 : ""}${walk}`;
 }
 
 interface Gpu {
@@ -597,15 +728,27 @@ async function run(): Promise<P1Parity> {
     const compiled = new Set(o.types);
     const readable = grids.filter((g) => compiled.has(g.type));
     const lean = o.reader === "lean";
+    const kept = o.keep !== undefined;
+    const cacheMode = o.cache ?? "leaf";
+    // Row prefix: the reader, and for the lean reader's P1.16 caches the cache.
+    const rd = !lean ? "vendored" : cacheMode === "leaf" ? "lean" : `lean-${cacheMode}`;
+    // Bit-exact against the f32 twins on SwiftShader; elsewhere a GPU may fuse the Fp decode (V214) or the lerps.
+    const exact = result.isSwiftShader === true;
+    const twins = new Map<number, LeanReadCounter>();
+    const twin = (g: Grid): LeanReadCounter => {
+      let t = twins.get(g.id);
+      if (!t) twins.set(g.id, (t = new LeanReadCounter(g.image, { cache: cacheMode, outside: zero ? "zero" : "background", compiledTypes: compiled.size })));
+      return t;
+    };
 
     // Reads (every module: the vendored rows are the baseline the lean rows are held to).
-    {
+    if (!kept) {
       const rows: { g: Grid; ijk: Vec3 }[] = [];
       for (const g of readable) for (const ijk of readSets.get(g.id)!) rows.push({ g, ijk });
       const inp = new Float32Array(rows.length * 4);
       rows.forEach(({ g, ijk }, k) => inp.set([...ijk, g.id], k * 4));
       const out = await dispatch(gpu, await pipe("readMain"), inp, rows.length * 2, rows.length, 64);
-      const cat = `${lean ? "lean" : "vendored"}-read`;
+      const cat = `${rd}-read`;
       rows.forEach(({ g, ijk }, k) => {
         const want = vdbReadValueF32Cpu(g.image, ijk);
         const got = out[2 * k]!;
@@ -625,15 +768,58 @@ async function run(): Promise<P1Parity> {
       rows.forEach(({ g, p }, k) => {
         const want = vdbSampleTrilinearCpu(g.image, p, { outside: zero ? "zero" : "background" });
         const d = Math.abs(out[k]! - want);
-        c.add(`${lean ? "lean" : "vendored"}-sample`, d <= SAMPLE_TOL * Math.max(1, Math.abs(want)), d, () => `${spec.id} ${g.name} ${p}: ${out[k]} vs ${want}`);
+        c.add(`${rd}-sample`, d <= SAMPLE_TOL * Math.max(1, Math.abs(want)), d, () => `${spec.id} ${g.name} ${p}: ${out[k]} vs ${want}`);
+        if (lean) {
+          // P1.16: the f32 twin of the lean sampler (its mix order), bit for bit on SwiftShader.
+          const t = twin(g);
+          const w32 = t.sample(t.accessor(), p);
+          const d32 = Math.abs(out[k]! - w32);
+          c.add(`${rd}-sample-twin`, exact ? Object.is(out[k], w32) || d32 === 0 : d32 <= SAMPLE_TOL * Math.max(1, Math.abs(w32)), d32, () => `${spec.id} ${g.name} ${p}: ${out[k]} vs f32 twin ${w32}`);
+        }
       });
+    }
+    // P1.16: 8 reads through one accessor (cache hits, misses and returns), against the twin with the same cache.
+    if (lean && !kept) {
+      const rows: { g: Grid; ijk: Vec3 }[] = [];
+      for (const g of readable) for (const ijk of readSets.get(g.id)!.slice(0, 160)) rows.push({ g, ijk });
+      const inp = new Float32Array(rows.length * 4);
+      rows.forEach(({ g, ijk }, k) => inp.set([...ijk, g.id], k * 4));
+      const out = await dispatch(gpu, await pipe("seqMain"), inp, rows.length * 8, rows.length, 64);
+      rows.forEach(({ g, ijk }, k) => {
+        const t = twin(g);
+        const acc = t.accessor();
+        SEQ.forEach((off, s) => {
+          const at: Vec3 = [ijk[0] + off[0], ijk[1] + off[1], ijk[2] + off[2]];
+          const want = t.readValue(acc, at);
+          const plain = vdbReadValueF32Cpu(g.image, at);
+          const got = out[8 * k + s]!;
+          const d = Math.abs(got - want);
+          c.add(`${rd}-seq`, want === plain && (exact ? d === 0 : d <= VALUE_ULP * ulp(want)), d / ulp(want), () => `${spec.id} ${g.name} ${ijk} + ${off} (read ${s}): ${got} vs twin ${want} (uncached ${plain})`);
+        });
+      });
+    }
+    // P1.16: the unchecked accessor and vdbSampleFast against the checked accessor's vdbSample, same device, bit for bit.
+    if (lean && !kept && (o.helpers ? [...o.helpers] : []).includes("accessorUnchecked")) {
+      const rows: { g: Grid; p: Vec3 }[] = [];
+      for (const g of readable) for (const p of sampleSets.get(g.id)!) rows.push({ g, p });
+      const inp = new Float32Array(rows.length * 4);
+      rows.forEach(({ g, p }, k) => inp.set([...p, g.id], k * 4));
+      const out = await dispatch(gpu, await pipe("fastMain"), inp, rows.length * 3, rows.length, 64);
+      let nonzero = 0;
+      rows.forEach(({ g, p }, k) => {
+        const a = out[3 * k]!;
+        if (a !== 0) nonzero++;
+        c.add(`${rd}-unchecked-sample`, Object.is(a, out[3 * k + 1]), Math.abs(a - out[3 * k + 1]!), () => `${spec.id} ${g.name} ${p}: checked ${a} vs unchecked ${out[3 * k + 1]}`);
+        c.add(`${rd}-fast-sample`, Object.is(a, out[3 * k + 2]), Math.abs(a - out[3 * k + 2]!), () => `${spec.id} ${g.name} ${p}: vdbSample ${a} vs vdbSampleFast ${out[3 * k + 2]}`);
+      });
+      c.add(`${rd}-unchecked-sample`, nonzero > rows.length / 8, 0, () => `${spec.id}: only ${nonzero} of ${rows.length} samples are nonzero`);
     }
     // P1.1: the contract points on vdb-smoke.
     if (zero && compiled.has("float")) {
       const inp = new Float32Array(contract.length * 4);
       contract.forEach((p, k) => inp.set([...p, smokeId], k * 4));
       const out = await dispatch(gpu, await pipe("sampleMain"), inp, contract.length, contract.length, 64);
-      const cat = `contract-${lean ? "lean" : "vendored"}`;
+      const cat = `contract-${rd}`;
       let nonzero = 0;
       contract.forEach((p, k) => {
         const twin = vdbSampleTrilinearCpu(smokeImage, p, { outside: "zero" });
@@ -657,7 +843,7 @@ async function run(): Promise<P1Parity> {
       const inp = new Float32Array(rows.length * 4);
       rows.forEach(({ g, p }, k) => inp.set([...p, g.id], k * 4));
       const out = await dispatch(gpu, await pipe("worldMain"), inp, rows.length * 4, rows.length, 64);
-      const cat = `multi-grid-${lean ? "lean" : "vendored"}`;
+      const cat = `multi-grid-${rd}`;
       const nonzero = new Map<number, number>();
       rows.forEach(({ g, p }, k) => {
         const m = pool.info(g.id).worldToIndex;
@@ -701,7 +887,7 @@ async function run(): Promise<P1Parity> {
       });
     }
     // EX1f-a: the scalar bound, every grid of the pool (whatever its type: the record is read, not the image) and a dead id.
-    if (spec.walk) {
+    if (spec.walk && !kept) {
       const ids = [...grids.map((g) => g.id), dead];
       const inp = new Float32Array(ids.length * 4);
       ids.forEach((id, k) => inp.set([0, 0, 0, id], k * 4));

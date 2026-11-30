@@ -14,6 +14,10 @@
  * - `private` / `fast-private`: the accessor in a `var<private>` copied in and out per sample (how a TSL
  *   loop can keep one: the sparse source's `cacheAccessor`).
  * - `check`: `vdbSample` and `vdbSampleFast` at the same points in one kernel; counts bit mismatches.
+ * - P1.16, the lean reader (`reader: 'lean'`, profile `sample`), per accessor cache: `lean-init` / `lean-reuse`
+ *   (`cache: 'leaf'`), `lean-lower-init` / `lean-lower-reuse`, `lean-both-init` / `lean-both-reuse` (`'lowerLeaf'`),
+ *   and `lean-both-unchecked` (`vdbAccessorInitUnchecked` per sample). Their sums must equal `lean-init`'s bit for
+ *   bit (the lean sampler's lerp order is its own, so not the vendored `init`'s).
  *
  * Query: `?assets=cloud04,bunny,smoke,wdas`, `?steps=32`, `?strides=0.5,2,8` (voxels), `?threads=262144`,
  * `?repeat=15`, `?variants=` (comma list). Results: `window.__VDB_K3_SAMPLE_BENCH__`.
@@ -58,7 +62,16 @@ const STEPS = Number(params.get("steps") ?? 32);
 const STRIDES = (params.get("strides") ?? "0.5,2,8").split(",").map(Number);
 const THREADS = Number(params.get("threads") ?? 262144);
 const REPEAT = Number(params.get("repeat") ?? 15);
-const ALL_VARIANTS = ["noop", "dense", "init", "fast-init", "reuse", "fast-reuse", "private", "fast-private", "check"];
+const LEAN_VARIANTS: Record<string, "leaf" | "lower" | "lowerLeaf"> = {
+  "lean-init": "leaf",
+  "lean-reuse": "leaf",
+  "lean-lower-init": "lower",
+  "lean-lower-reuse": "lower",
+  "lean-both-init": "lowerLeaf",
+  "lean-both-reuse": "lowerLeaf",
+  "lean-both-unchecked": "lowerLeaf",
+};
+const ALL_VARIANTS = ["noop", "dense", "init", "fast-init", "reuse", "fast-reuse", "private", "fast-private", "check", ...Object.keys(LEAN_VARIANTS)];
 const VARIANTS = (params.get("variants") ?? ALL_VARIANTS.join(",")).split(",").filter((v) => ALL_VARIANTS.includes(v));
 
 const root = document.getElementById("demo-root")!;
@@ -164,11 +177,20 @@ const BODY: Record<string, string> = {
   private: "s += benchPrivate(p);",
   "fast-private": "s += benchPrivateFast(p);",
   check: "let x = vdbSample(&acc, p);\n        let y = vdbSampleFast(&acc2, p);\n        if bitcast<u32>(x) != bitcast<u32>(y) { m += 1u; }\n        s += x;",
+  "lean-init": "var a = vdbAccessorInit(P.grid);\n        s += vdbSample(&a, p);",
+  "lean-reuse": "s += vdbSample(&acc, p);",
+  "lean-lower-init": "var a = vdbAccessorInit(P.grid);\n        s += vdbSample(&a, p);",
+  "lean-lower-reuse": "s += vdbSample(&acc, p);",
+  "lean-both-init": "var a = vdbAccessorInit(P.grid);\n        s += vdbSample(&a, p);",
+  "lean-both-reuse": "s += vdbSample(&acc, p);",
+  "lean-both-unchecked": "var a = vdbAccessorInitUnchecked(P.grid);\n        s += vdbSample(&a, p);",
 };
 
 function kernel(module: string, variant: string): string {
+  // The lean modules have no vdbSampleFast for the private-accessor helper (only the vendored variants call it).
+  const host = variant in LEAN_VARIANTS ? HOST.replace(/fn benchPrivateFast[\s\S]*?\n}\n/, "") : HOST;
   return `${module}
-${HOST}
+${host}
 @compute @workgroup_size(64)
 fn benchMain(@builtin(global_invocation_id) gid: vec3u) {
     let id = gid.x;
@@ -259,10 +281,14 @@ async function main(): Promise<void> {
         { binding: 4, resource: sampler },
       ],
     });
+    // P1.16: the lean reader's module per accessor cache (the unchecked init is listed in each; unused, it costs nothing at run time).
+    const leanModule = (cache: "leaf" | "lower" | "lowerLeaf"): string =>
+      vdbModuleWgsl({ slot: { group: 0, firstBinding: 0 }, types, profile: "sample", reader: "lean", ...(cache === "leaf" ? {} : { cache }), helpers: ["accessorUnchecked"] });
     const pipelines = new Map<string, GPUComputePipeline>();
     for (const v of VARIANTS) {
       device.pushErrorScope("validation");
-      const shader = device.createShaderModule({ code: kernel(module, v), label: `bench ${v}` });
+      const lean = LEAN_VARIANTS[v];
+      const shader = device.createShaderModule({ code: kernel(lean ? leanModule(lean) : module, v), label: `bench ${v}` });
       const pipeline = await device.createComputePipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module: shader, entryPoint: "benchMain" } });
       const err = await device.popErrorScope();
       if (err) throw new Error(`${v}: ${err.message}`);
@@ -282,6 +308,7 @@ async function main(): Promise<void> {
       w[10] = 12345;
       device.queue.writeBuffer(uniform, 0, u);
       let reference: Uint32Array | null = null;
+      let leanReference: Uint32Array | null = null;
       for (const v of VARIANTS) {
         const pipeline = pipelines.get(v)!;
         const run = async (timed: boolean): Promise<number> => {
@@ -313,7 +340,13 @@ async function main(): Promise<void> {
         const values = await readOut();
         let mismatches: number | null = null;
         if (v === "init") reference = values;
-        else if (v === "check") mismatches = values.reduce((s, x) => s + x, 0);
+        else if (v === "lean-init") leanReference = values;
+        else if (v in LEAN_VARIANTS) {
+          if (leanReference) {
+            mismatches = 0;
+            for (let i = 0; i < THREADS; i++) if (values[i] !== leanReference[i]) mismatches++;
+          }
+        } else if (v === "check") mismatches = values.reduce((s, x) => s + x, 0);
         else if (v !== "noop" && v !== "dense" && reference) {
           mismatches = 0;
           for (let i = 0; i < THREADS; i++) if (values[i] !== reference[i]) mismatches++;

@@ -52,6 +52,24 @@ const REQUIRED = [
   "build-b16/zero",
   "build-pathtracer+minima",
   "build-replace",
+  // P1.16: the lean accessor caches, the unchecked init, the lean vdbSampleFast, a module cut with keep.
+  "lean-sample-twin",
+  "lean-seq",
+  ...["lower", "lowerLeaf"].flatMap((c) => [
+    `lean-${c}-read-float`,
+    `lean-${c}-read-fp8`,
+    `lean-${c}-read-fpn`,
+    `lean-${c}-read-half`,
+    `lean-${c}-read-active`,
+    `lean-${c}-sample`,
+    `lean-${c}-sample-twin`,
+    `lean-${c}-seq`,
+    `lean-${c}-unchecked-sample`,
+    `lean-${c}-fast-sample`,
+    `contract-lean-${c}-dense`,
+    `multi-grid-lean-${c}-sample`,
+  ]),
+  "walk-brick+minima/zero/lean/lowerLeaf+keep",
 ];
 
 async function load(page: import("@playwright/test").Page, query: string, consoleErrors: string[]): Promise<P1Parity> {
@@ -77,7 +95,16 @@ const MUTATIONS: Record<string, string[]> = {
   "wgsl-lean-leaf-index": ["lean-read-float", "lean-read-fp8", "lean-read-fpn", "lean-sample"],
   "wgsl-lean-active-index": ["lean-read-active"],
   "wgsl-lean-root-key": ["lean-read-float"],
-  "wgsl-contract-zero": ["contract-vendored-dense", "contract-lean-dense"],
+  "wgsl-contract-zero": ["contract-vendored-dense", "contract-lean-dense", "contract-lean-lower-dense", "contract-lean-lowerLeaf-dense"],
+  // P1.16: one mutation per new code site of the lean reader.
+  "wgsl-lean-lower-index": ["lean-read-float", "lean-lower-read-float", "lean-lower-read-fp8", "lean-lower-read-fpn", "lean-lower-read-half", "lean-lowerLeaf-read-float", "lean-lowerLeaf-seq"],
+  "wgsl-lean-lower-child": ["lean-lower-read-float", "lean-lower-read-half", "lean-lower-seq", "lean-lowerLeaf-read-float", "lean-lowerLeaf-read-fpn", "lean-lowerLeaf-seq", "lean-lower-read-active"],
+  "wgsl-lean-lower-key": ["lean-lower-seq"],
+  "wgsl-lean-lowerleaf-key": ["lean-lowerLeaf-seq"],
+  "wgsl-lean-leaf-key": ["lean-seq", "lean-lowerLeaf-seq"],
+  "wgsl-lean-unchecked-bbox": ["lean-lower-unchecked-sample", "lean-lowerLeaf-unchecked-sample"],
+  "wgsl-lean-unchecked-type": ["lean-lower-unchecked-sample", "lean-lowerLeaf-unchecked-sample"],
+  "wgsl-lean-fast": ["lean-lower-fast-sample", "lean-lowerLeaf-fast-sample"],
   "wgsl-multi-grid": ["multi-grid-vendored-index", "multi-grid-lean-index"],
   "wgsl-build-taps": ["build-support+minima/zero", "build-support/background", "build-b4+minima/background", "build-b16/zero", "build-pathtracer+minima", "build-replace"],
   "wgsl-build-minima": ["build-support+minima/zero", "build-b4+minima/background", "build-pathtracer+minima", "build-replace"],
@@ -108,9 +135,12 @@ test("P1 parity: contract, majorant walks, lean reader, several grids at one bin
   expect(r.validationError, detail).toBeUndefined();
   expect(r.modules.flatMap((m) => m.compileErrors), detail).toEqual([]);
   for (const name of REQUIRED) expect(r.rows[name]?.total ?? 0, `${name} ran\n${detail}`).toBeGreaterThan(0);
-  // The 10k contract points run once per vendored module with outside 'zero' and Float (four of them), once per lean one (two).
+  // The 10k contract points run once per vendored module with outside 'zero' and Float (four of them), once per lean one (two);
+  // P1.16: once per lean module of each cache ('lower': sample; 'lowerLeaf': sample and the keep module).
   expect(r.rows["contract-vendored-dense"]!.total % 10_000, detail).toBe(0);
   expect(r.rows["contract-lean-dense"]!.total, detail).toBe(20_000);
+  expect(r.rows["contract-lean-lower-dense"]!.total, detail).toBe(10_000);
+  expect(r.rows["contract-lean-lowerLeaf-dense"]!.total, detail).toBe(20_000);
   console.log(
     Object.entries(r.rows)
       .map(([k, s]) => `${k}: ${s.total - s.failed}/${s.total} max ${s.maxDelta.toExponential(2)}`)

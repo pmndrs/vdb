@@ -35,7 +35,7 @@
 import { VDBError } from "../errors.js";
 import { VDB_GPU_LAYOUT_VERSION, vdbPoolLayoutWgsl } from "../pool/layout.js";
 import { VDB_GRID_TYPE_IDS, VDB_GRID_TYPE_NAMES, type VDBGridTypeName, type VDBSlot } from "../types.js";
-import { apiWgsl, hasMarch, type ApiOptions } from "./api.js";
+import { apiPublicFunctions, apiWgsl, hasMarch, pruneApiWgsl, type ApiOptions } from "./api.js";
 import type { VDBMajorantMode } from "./majorant.js";
 import { WGSL_KEYWORDS, WGSL_RESERVED_WORDS } from "./reserved.js";
 import { PNANOVDB_CHUNKS, type PnanovdbChunk } from "./pnanovdb.chunks.generated.js";
@@ -68,9 +68,12 @@ const HELPERS: Readonly<Record<VDBModuleHelper, { readonly rank: number }>> = {
   majorantGlobal: { rank: 3 },
   deltaTrack: { rank: 3 },
   ratioTrack: { rank: 3 },
+  // P1.16, the lean reader's unchecked init (appended).
+  accessorUnchecked: { rank: 0 },
 };
 /** Helpers that never touch the vendored accessor (the lean reader takes them). */
-const LEAN_HELPERS: readonly VDBModuleHelper[] = ["rayClipSupport", "majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack"];
+const LEAN_HELPERS: readonly VDBModuleHelper[] = ["rayClipSupport", "majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack", "accessorUnchecked"];
+const LEAN_CACHES = ["leaf", "lower", "lowerLeaf"] as const;
 const TRACK_HELPERS: readonly VDBModuleHelper[] = ["deltaTrack", "ratioTrack"];
 const WGSL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HELPER_NAMES = Object.keys(HELPERS) as VDBModuleHelper[];
@@ -84,6 +87,8 @@ interface NormalizedOptions extends ApiOptions {
   readonly profile: VDBModuleProfile;
   readonly profileRank: number;
   readonly binding: Binding;
+  /** P1.16: the public functions to keep (sorted), or null for all. */
+  readonly keep: readonly string[] | null;
 }
 
 function bad(message: string): VDBError {
@@ -118,6 +123,7 @@ function normalizeHelpers(
   profileRank: number,
   majorant: VDBMajorantMode,
   reader: "vendored" | "lean",
+  cache: "leaf" | "lower" | "lowerLeaf",
   where: string,
 ): VDBModuleHelper[] {
   if (helpers === undefined) return [];
@@ -134,8 +140,16 @@ function normalizeHelpers(
       const also = profileRank === 3 ? " (profile 'majorant' has the march layer only with majorant: 'nodeMax')" : "";
       throw bad(`${where}: helper '${h}' needs profile '${PROFILES[need]}' or above, got '${profile}'${also}.`);
     }
-    if (reader === "lean" && !LEAN_HELPERS.includes(h as VDBModuleHelper)) {
-      throw bad(`${where}: helper '${h}' reads the vendored accessor; reader 'lean' takes only ${LEAN_HELPERS.map((n) => `'${n}'`).join(", ")}.`);
+    if (reader === "lean" && h === "fastTrilinear") {
+      // P1.16: with a lower-node cache the lean vdbSample is the fast sampler; vdbSampleFast is its other name.
+      if (cache === "leaf") {
+        throw bad(`${where}: helper 'fastTrilinear' with reader 'lean' needs cache: 'lower' or 'lowerLeaf' (the lean vdbSample then reads every tap as one lower-node lookup).`);
+      }
+    } else if (reader === "lean" && !LEAN_HELPERS.includes(h as VDBModuleHelper)) {
+      throw bad(`${where}: helper '${h}' reads the vendored accessor; reader 'lean' takes only ${LEAN_HELPERS.map((n) => `'${n}'`).join(", ")} (and 'fastTrilinear' with cache 'lower' / 'lowerLeaf').`);
+    }
+    if (reader !== "lean" && h === "accessorUnchecked") {
+      throw bad(`${where}: helper 'accessorUnchecked' needs reader: 'lean'.`);
     }
     if (h === "majorantGlobal" && majorant === "nodeMax") {
       throw bad(`${where}: helper 'majorantGlobal' needs majorant 'brick' or 'global' (the 'nodeMax' iterator has no one-segment mode).`);
@@ -219,8 +233,17 @@ function normalize(options: VDBModuleOptions, where: string): NormalizedOptions 
     );
   }
 
+  // P1.16: the lean accessor's cache.
+  const cache: unknown = options.cache ?? "leaf";
+  if (!(LEAN_CACHES as readonly unknown[]).includes(cache)) {
+    throw bad(`${where}: cache must be ${LEAN_CACHES.map((c) => `'${c}'`).join(", ")}, got ${JSON.stringify(cache)}.`);
+  }
+  if (options.cache !== undefined && reader !== "lean") {
+    throw bad(`${where}: cache applies to reader 'lean' only (the vendored accessor has its own leaf / lower / upper cache).`);
+  }
+
   // EX1f-b: the trackers call the host's random function by name.
-  const helperNames = normalizeHelpers(options.helpers, options.profile, profileRank, majorant, reader, where);
+  const helperNames = normalizeHelpers(options.helpers, options.profile, profileRank, majorant, reader, cache as (typeof LEAN_CACHES)[number], where);
   const tracking = helperNames.some((h) => TRACK_HELPERS.includes(h));
   const random: unknown = options.random;
   if (random !== undefined) {
@@ -267,7 +290,36 @@ function normalize(options: VDBModuleOptions, where: string): NormalizedOptions 
     majorant,
     minima,
     random: (random as string | undefined) ?? null,
+    cache: cache as (typeof LEAN_CACHES)[number],
+    keep: normalizeKeep(options.keep, where),
   };
+}
+
+/** P1.16 `keep`: a set of function names (checked against the module's functions at build), sorted. */
+function normalizeKeep(keep: unknown, where: string): string[] | null {
+  if (keep === undefined) return null;
+  if (keep === null || typeof keep === "string" || typeof (keep as Iterable<unknown>)[Symbol.iterator] !== "function") {
+    throw bad(`${where}: keep must be an array or set of the module's function names, e.g. ['vdbAccessorInit', 'vdbSample'].`);
+  }
+  const seen = new Set<string>();
+  for (const k of keep as Iterable<unknown>) {
+    if (typeof k !== "string" || !WGSL_IDENTIFIER.test(k)) throw bad(`${where}: keep entries are function names, got ${JSON.stringify(k)}.`);
+    seen.add(k);
+  }
+  if (seen.size === 0) throw bad(`${where}: keep is empty; list the functions the kernel calls, or leave it out.`);
+  return [...seen].sort();
+}
+
+/** The API text of the options: every layer and helper, cut to `keep` when given. */
+function apiText(o: NormalizedOptions, where: string): string {
+  const api = apiWgsl(o.profileRank, o);
+  if (o.keep === null) return api;
+  const names = apiPublicFunctions(api);
+  const unknown = o.keep.filter((k) => !names.includes(k));
+  if (unknown.length > 0) {
+    throw bad(`${where}: keep names ${unknown.map((k) => `'${k}'`).join(", ")}, which this module does not have. Its functions: ${names.join(", ")}.`);
+  }
+  return pruneApiWgsl(api, o.keep);
 }
 
 /** `fastTrilinear` shares one leaf between the 8 trilinear taps; `nearest` has one tap. */
@@ -531,7 +583,7 @@ function closure(api: string, o: NormalizedOptions): { names: string[]; ctx: Con
 const cache = new Map<string, string>();
 
 function build(o: NormalizedOptions): string {
-  const api = apiWgsl(o.profileRank, o);
+  const api = apiText(o, "vdbModuleWgsl");
   const access = o.binding.kind === "slot" ? VDB_POOL_BINDING_NAME : o.binding.expression;
   const load = `fn vdb_load(vdb_i: u32) -> u32 {
     return ${access}[vdb_i];
@@ -684,5 +736,5 @@ export function vdbCheckModule(pool: VDBModulePoolLike, options: VDBModuleOption
 /** @internal Vendored declarations (vendored names) a module with these options includes, in file order. For tests. */
 export function vdbModuleDeclarations(options: VDBModuleOptions): string[] {
   const o = normalize(options, "vdbModuleDeclarations");
-  return closure(apiWgsl(o.profileRank, o), o).names;
+  return closure(apiText(o, "vdbModuleDeclarations"), o).names;
 }
