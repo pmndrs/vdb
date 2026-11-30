@@ -6,7 +6,9 @@
  *
  * Query (with the shell's `presentation`, `still`, `panel`, `gallery`): `?model=all|icosahedron|teapot|venus|bunny`
  * (the piece in focus), `?load=a,b` (load only these; e2e), `?material=clay|porcelain|bronze|chrome|glass`,
- * `?env=studio|shore|townsquare`, `?normals=1`, `?aa=0` (no antialiasing at rest).
+ * `?env=studio|shore|townsquare`, `?normals=1`, `?aa=0` (no antialiasing at rest), `?specaa=1` (the materials'
+ * `specularAntialiasing`, off since G13c-a2: under these environments it reads worse after ACES; it is a build-time
+ * option of the material, so it is a query flag, not a panel control; `state.info.specaa` reports it).
  *
  * Antialiasing (G13c-a1): a traced surface has no triangle edges for MSAA, and a groove a few voxels wide (the teapot's
  * lid) aliases into a dotted line of specks at one ray per pixel. While the camera rests the page averages 16 frames
@@ -393,10 +395,12 @@ async function run(): Promise<void> {
     }
   }, statsLine);
 
+  const specularAntialiasing = params.get("specaa") === "1";
+  state.info.specaa = specularAntialiasing;
   // --- load the pieces: smallest first, so the gallery fills in -------------------------------------------------
   const order = present.map(([d, url], i) => ({ d, url, i })).sort((a, b) => a.d.mb - b.d.mb);
   for (const { d, url, i } of order) {
-    const s = await Sculpture.load(renderer, d, url, plinthBase(i, n), (text, f) => ui.status(text, f));
+    const s = await Sculpture.load(renderer, d, url, plinthBase(i, n), (text, f) => ui.status(text, f), { specularAntialiasing });
     sculptures.push(s);
     content.add(s.mesh);
     applyMaterial();

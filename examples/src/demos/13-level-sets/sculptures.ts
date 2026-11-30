@@ -85,6 +85,7 @@ export class Sculpture {
     url: string,
     base: THREE.Vector3,
     progress: (text: string, fraction: number | null) => void,
+    options: { specularAntialiasing?: boolean } = {},
   ): Promise<Sculpture> {
     const bytes = await fetchWithProgress(url, (got, total) =>
       progress(`${def.label}: downloading ${(got / 1048576).toFixed(1)}${total ? ` / ${(total / 1048576).toFixed(1)}` : ""} MB`, total ? got / total : null),
@@ -118,9 +119,11 @@ export class Sculpture {
     pool.flush();
     await pool.settled();
     const grids = new VDBGridNode(renderer, pool, { profile: "march", helpers: ["levelSet"] });
-    // G13c: backdrop 'object': each glass piece copies the frame before it draws, so it sees the glass behind it;
-    // specular antialiasing spreads the porcelain's clearcoat highlight on creases over the pixel.
-    const material = new VDBLevelSetPhysicalMaterial(renderer, grids, id, { color: 0xd8d2c4, roughness: 0.8, metalness: 0, backdrop: "object", specularAntialiasing: true });
+    // G13c: backdrop 'object': each glass piece copies the frame before it draws, so it sees the glass behind it.
+    // Specular antialiasing (the library's default is off) is off here too since G13c-a2 (#53): after ACES under this
+    // demo's environments it measured worse than the plain frame, and the accumulation at rest needs none. `?specaa=1`
+    // turns it on (it still lowers the linear peaks of the moving frame, which matters for bloom or HDR output).
+    const material = new VDBLevelSetPhysicalMaterial(renderer, grids, id, { color: 0xd8d2c4, roughness: 0.8, metalness: 0, backdrop: "object", specularAntialiasing: options.specularAntialiasing ?? false });
 
     const ib = pool.info(id).indexBBox;
     const dims: [number, number, number] = [ib.max[0] - ib.min[0] + 1, ib.max[1] - ib.min[1] + 1, ib.max[2] - ib.min[2] + 1];
