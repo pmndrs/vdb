@@ -617,7 +617,7 @@ async function presentFrame(): Promise<void> {
   renderer!.setRenderTarget(null);
   const stride = vw * 4;
   for (let y = 0; y < vh; y++) {
-    const src = (vh - 1 - y) * stride;
+    const src = y * stride; // rows come top first (three r187)
     flip.set(pixels.subarray(src, src + stride), y * stride);
   }
   ctx2d.putImageData(new ImageData(flip, vw, vh), 0, 0);
