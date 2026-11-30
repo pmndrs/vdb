@@ -254,6 +254,98 @@ export function vdbBrickMajorant(image: Uint32Array, options: VDBBrickMajorantOp
   return out;
 }
 
+/** Options of {@link vdbValueRange}. */
+export interface VDBValueRangeOptions {
+  /**
+   * The field the range is for, as the module's `outside` option: `'background'` (default) reads the tree
+   * everywhere; `'zero'` is 0 outside the index bbox.
+   */
+  outside?: "background" | "zero";
+}
+
+/** The range of a grid's sampled field ({@link vdbValueRange}). */
+export interface VDBValueRange {
+  /** The smallest value a sample can take. */
+  min: number;
+  /** The largest value a sample can take: the grid's global majorant. */
+  max: number;
+}
+
+/**
+ * The exact range of the field a shader samples from a grid image inside its support box (EX1f-a): every
+ * trilinear or nearest sample at a point of `[min - 1, max + 1]` (the index bbox grown by one voxel, the box
+ * the majorant walks cover) lies in `[min, max]`. It reads every value a tap there can read: leaf voxels
+ * active or not, tiles, and the background where no root tile covers the box; with `outside: 'zero'` only
+ * the values inside the index bbox, and 0. Beyond the support box the field is 0 (`'zero'`) or whatever the
+ * tree holds there (`'background'`), which no walk visits.
+ *
+ * `max` is the tightest global majorant: `pool.setValueMax(id, vdbValueRange(image, { outside }).max)`.
+ * The pool's own default, `max(root max, background)`, costs nothing and holds when the inactive values are
+ * the background, but it counts a root background that no voxel near the grid may hold (3 against 1 on a fog
+ * volume converted from a level set). The root max alone is not a bound: node statistics cover active
+ * values only.
+ *
+ * It walks the whole tree (as {@link vdbBrickMajorant} does), so call it once per image, not per frame.
+ *
+ * @param image The grid image (little-endian u32 words, `GridData` at word 0).
+ * @param options The `outside` field.
+ * @throws VDBToolsError `VDB_BAD_OPTION` for an invalid `outside`.
+ */
+export function vdbValueRange(image: Uint32Array, options: VDBValueRangeOptions = {}): VDBValueRange {
+  if (typeof options !== "object" || options === null) {
+    throw new VDBToolsError("VDB_BAD_OPTION", `vdbValueRange: options must be an object, got ${JSON.stringify(options)}.`);
+  }
+  if (options.outside !== undefined && options.outside !== "background" && options.outside !== "zero") {
+    throw new VDBToolsError("VDB_BAD_OPTION", `vdbValueRange: outside must be 'background' or 'zero', got ${JSON.stringify(options.outside)}.`);
+  }
+  const zero = options.outside === "zero";
+  const { min, max } = indexBBox(image);
+  const empty = max[0] < min[0] || max[1] < min[1] || max[2] < min[2];
+  let lo = Infinity;
+  let hi = -Infinity;
+  const take = (v: number): void => {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  };
+  // The voxels whose tree values a tap in the support box reads: the bbox, grown by one voxel unless the
+  // field is 0 out there.
+  const pad = zero ? 0 : 1;
+  const a: Vec3 = [min[0] - pad, min[1] - pad, min[2] - pad];
+  const b: Vec3 = [max[0] + pad, max[1] + pad, max[2] + pad];
+  const { background, rootTiles } = forEachTreeRegion(image, (r) => {
+    const [ox, oy, oz] = r.origin;
+    const e = r.dim - 1;
+    if (empty || ox > b[0] || oy > b[1] || oz > b[2] || ox + e < a[0] || oy + e < a[1] || oz + e < a[2]) return;
+    if (r.level > 0) {
+      take(r.value);
+      return;
+    }
+    const { values } = leafVoxels(image, r.leaf);
+    const inside = ox >= a[0] && oy >= a[1] && oz >= a[2] && ox + e <= b[0] && oy + e <= b[1] && oz + e <= b[2];
+    for (let n = 0; n < 512; n++) {
+      if (!inside) {
+        const x = ox + (n >> 6), y = oy + ((n >> 3) & 7), z = oz + (n & 7);
+        if (x < a[0] || y < a[1] || z < a[2] || x > b[0] || y > b[1] || z > b[2]) continue;
+      }
+      take(values[n]!);
+    }
+  });
+  if (zero) take(0); // the support box always reaches a voxel outside the bbox
+  if (empty) {
+    if (!zero) take(background);
+  } else {
+    // A part of the box under no root tile reads the background.
+    const roots = new Set(rootTiles.map((o) => `${o[0]},${o[1]},${o[2]}`));
+    let covered = true;
+    for (let x = Math.floor(a[0] / 4096); covered && x <= Math.floor(b[0] / 4096); x++)
+      for (let y = Math.floor(a[1] / 4096); covered && y <= Math.floor(b[1] / 4096); y++)
+        for (let z = Math.floor(a[2] / 4096); covered && z <= Math.floor(b[2] / 4096); z++) covered = roots.has(`${x * 4096},${y * 4096},${z * 4096}`);
+    if (!covered) take(background);
+  }
+  // -0 as +0, as the brick bounds (V214).
+  return { min: lo === 0 ? 0 : lo, max: hi === 0 ? 0 : hi };
+}
+
 // ---------------------------------------------------------------------------
 // The walk (twin of the `majorant` WGSL profile)
 

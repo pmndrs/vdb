@@ -605,6 +605,7 @@ export function vdbModuleEntries(
 export function vdbCheckModule(pool: VDBModulePoolLike, options: VDBModuleOptions | VDBModuleTypeCheck): void {
   const where = "vdbCheckModule";
   let o: { readonly types: readonly VDBGridTypeName[] };
+  let walk: VDBMajorantMode | null = null;
   let target = VDB_GPU_LAYOUT_VERSION;
   if (options !== null && typeof options === "object" && !("slot" in options) && !("buffer" in options) && !("profile" in options)) {
     // Type/layout-only form.
@@ -615,7 +616,9 @@ export function vdbCheckModule(pool: VDBModulePoolLike, options: VDBModuleOption
       target = v;
     }
   } else {
-    o = normalize(options as VDBModuleOptions, where);
+    const n = normalize(options as VDBModuleOptions, where);
+    o = n;
+    if (n.profileRank === 3) walk = n.majorant;
   }
   if (pool.layoutVersion !== target) {
     throw new VDBError(
@@ -631,6 +634,22 @@ export function vdbCheckModule(pool: VDBModulePoolLike, options: VDBModuleOption
         `A module must be generated for every type the host may add: regenerate it with types that include ${missing.join(", ")} ` +
         `(e.g. [...pool.types], or VDB_ALL_SCALAR_TYPES to never rebuild) and rebuild the pipeline that uses it.`,
     );
+  }
+  // EX1f-a: a walk on the global bound needs a finite one (WGSL may assume no infinities). 'global' always walks
+  // on it, 'brick' for a grid without brick bounds, 'nodeMax' for a grid without statistics.
+  if (walk !== null && pool.unboundedGrids !== undefined) {
+    const mode = walk;
+    const open = [...pool.unboundedGrids].filter((g) => (mode === "global" ? true : mode === "brick" ? !g.hasBrickMajorant : !g.hasStats));
+    if (open.length > 0) {
+      const ids = open.map((g) => g.id).join(", ");
+      throw new VDBError(
+        "VDB_NO_STATS",
+        `grid ${ids} has no min/max statistics and no valueMax, so its global bound is infinite and the '${mode}' majorant walk ` +
+          `would step with it. Give it a bound: pool.setValueMax(id, vdbValueRange(image, { outside }).max) with vdbValueRange from ` +
+          `@pmndrs/vdb/tools (or valueMax in pool.add)` +
+          (mode === "brick" ? `, or brick bounds (pool.buildMajorant(id) / pool.setMajorant).` : `.`),
+      );
+    }
   }
 }
 

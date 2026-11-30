@@ -61,6 +61,8 @@ type VDBTransformSpec
 type VDBTreeNode
 type VDBTreeNodesOptions
 value VDBUnsupportedError
+type VDBValueRange
+type VDBValueRangeOptions
 type VDBVec3
 value VDB_FLOAT_LEAF_CODEC
 value VDB_FP16_LEAF_CODEC
@@ -187,6 +189,7 @@ value vdbSampleTrilinearVec3Cpu
 value vdbToWvdb
 value vdbTransform
 value vdbTreeNodes
+value vdbValueRange
 value writeNvdb
 value writeWvdb
 value wvdbDensePartialVolume

@@ -155,6 +155,12 @@ export type { VDBLevelSetMeshDecimateOptions } from "./cpu/mesh-decimate.js";
  */
 export { vdbBrickMajorant } from "./cpu/majorant.js";
 export type { VDBBrickMajorant, VDBBrickMajorantOptions } from "./cpu/majorant.js";
+/**
+ * The exact range of a grid's sampled field (EX1f-a), per `outside` mode: its `max` is the tightest global
+ * majorant, for `pool.setValueMax(id, …)`.
+ */
+export { vdbValueRange } from "./cpu/majorant.js";
+export type { VDBValueRange, VDBValueRangeOptions } from "./cpu/majorant.js";
 
 /**
  * pmndrs/pathtracer's V3.2 sparse brick atlas + indirection, built from a NanoVDB grid's leaves (P1.12, the

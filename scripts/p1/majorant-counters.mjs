@@ -1,4 +1,5 @@
-// P1.4 counters (no timings): per ray, for the brick / global / nodeMax majorant walks, the segments, the accessor
+// P1.4 counters (no timings): per ray, for the brick / global / globalExact / nodeMax majorant walks (global: the pool's
+// default valueMax, max(root max, background); globalExact: EX1f-a's vdbValueRange(image, { outside: 'zero' }).max), the segments, the accessor
 // lookups the walk costs, and the majorant's optical depth against the density's, which give the expected tentative
 // and null collisions of delta tracking at any sigma (tentative = sigma * ∫bound dt, real = sigma * ∫density dt). Input
 // for P1.10's A/B (counters first, timing in the pathtracer's quiet pass).
@@ -11,7 +12,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { NvdbFile, indexBBox, majorantWalk, parseVdb, vdbBrickMajorant, vdbBuildFromDense, vdbSampleTrilinearCpu } from "../../packages/vdb/dist/tools/internal.js";
+import { NvdbFile, indexBBox, majorantWalk, parseVdb, vdbBrickMajorant, vdbBuildFromDense, vdbSampleTrilinearCpu, vdbValueRange } from "../../packages/vdb/dist/tools/internal.js";
 import { rng, smokeDense, toXMajor } from "../../examples/src/harness/p1-smoke.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -40,7 +41,9 @@ function rays(image, count, seed) {
 
 function counters(name, image, brick, R) {
   const out = { grid: name, rays: R.length };
+  const valueMax = vdbValueRange(image, { outside: "zero" }).max;
   const walks = {
+    globalExact: (ray) => majorantWalk(image, null, ray.o, ray.d, { outside: "zero", mode: "global", valueMax }),
     brick: (ray) => majorantWalk(image, brick, ray.o, ray.d, { outside: "zero", minima: true }),
     global: (ray) => majorantWalk(image, null, ray.o, ray.d, { outside: "zero", mode: "global" }),
     nodeMax: (ray) => majorantWalk(image, null, ray.o, ray.d, { outside: "zero", mode: "nodeMax" }),
@@ -106,7 +109,7 @@ if (existsSync(path.join(ROOT, "fixtures/wdas/wdas_cloud_quarter_fp8.nvdb"))) {
 const f = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2));
 console.log("grid | mode | segments/ray | lookups/ray | ∫bound/ray | ∫density/ray | null share");
 for (const r of report) {
-  for (const mode of ["brick", "global", "nodeMax"]) {
+  for (const mode of ["brick", "global", "globalExact", "nodeMax"]) {
     const m = r[mode];
     console.log(`${r.grid} | ${mode} | ${f(m.segmentsPerRay)} | ${f(m.lookupsPerRay)} | ${f(m.majorantDepthPerRay)} | ${f(r.densityDepthPerRay)} | ${m.nullShare.toFixed(3)}`);
   }

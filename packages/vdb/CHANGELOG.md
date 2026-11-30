@@ -282,6 +282,16 @@ after the list describe them.
   the majorant range, equal to `vdbBrickMajorant` bit for bit; `replace` rebuilds it for the new image (sequences).
   `pool.info()` reports `majorantBuilt` (true for a majorant the pool builds, false for one set from data); core re-exports `VDBBrickMajorantOptions`. Both builders now store a bound of
   -0 as +0.
+- `@pmndrs/vdb` (EX1f-a): `pool.setValueMax(id, valueMax | null)` sets a grid's global value bound (what
+  `vdbMajorantGlobal(g)` returns and the `'global'` majorant walk uses) after `add`, or returns to the default; only the
+  record is written. `pool.unboundedGrids` lists the grids with no finite bound (an image without statistics and no
+  `valueMax`), and `vdbCheckModule(pool, options)` now throws `VDB_NO_STATS` when a `majorant` module would walk one of
+  them on its global bound (`'global'`, `'brick'` without brick bounds, `'nodeMax'` without statistics): a shader cannot
+  step with an infinite bound. The default bound is unchanged (`max(root max, background)`).
+- `@pmndrs/vdb/tools` (EX1f-a): `vdbValueRange(image, { outside })` returns the exact `{ min, max }` of the field a
+  shader samples inside the grid's support box, for `pool.setValueMax`. The default bound counts the root background,
+  which a fog volume converted from a level set stores as 3 while its field never passes 1: three times the tentative
+  collisions of a tracker on the global bound.
 - `@pmndrs/vdb/tools` (P1.12): `vdbBrickAtlas(image, { resolution })` builds pmndrs/pathtracer's V3.2 sparse brick atlas
   and indirection from a grid's leaves and tiles, bit-identical to its `buildBrickAtlas` on the same field.
 - `@pmndrs/vdb` (P1.5): `reader: 'lean'` module option, a compact reader with the same API and values: `read` for Float

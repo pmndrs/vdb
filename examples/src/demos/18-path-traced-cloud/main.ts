@@ -23,7 +23,7 @@
 import "../webgpu-gate.js";
 import { fixtureUrl, HOSTED } from "../assets.js";
 import { VDBGridPool, vdbCheckModule, type VDBGridInfo } from "@pmndrs/vdb";
-import { NvdbFile, buildFromVdb, parseVdb } from "@pmndrs/vdb/tools";
+import { NvdbFile, buildFromVdb, parseVdb, vdbValueRange } from "@pmndrs/vdb/tools";
 import { MiB, PRESENTATION, STILL, fetchWithProgress, mountShowcase, params, probe, snapshotOf, type Control } from "../showcase-ui.js";
 import { runChecks } from "./checks.js";
 import { createPresenter } from "./presenter.js";
@@ -155,16 +155,12 @@ async function main(): Promise<void> {
       image = buildFromVdb(grid);
     }
     // add() stages the image; the next pool.update(encoder) uploads it (and may grow the buffer).
-    let id = pool.add(image, { label: asset.key });
-    let info = pool.info(id);
-    if (!info.hasStats) throw new Error(`${asset.label}: the grid has no min/max statistics, so it has no global bound.`);
-    if (info.valueMax > Math.max(info.rootMax, 0)) {
-      // The pool's default global bound covers the tree's background too. The kernel's module reads 0 outside the
-      // grid's box (outside: 'zero'), so the largest stored value is enough, and a fair "one global limit".
-      pool.remove(id);
-      id = pool.add(image, { label: asset.key, valueMax: Math.max(info.rootMax, 0) });
-      info = pool.info(id);
-    }
+    const id = pool.add(image, { label: asset.key });
+    // The grid's one global bound. The pool's default, max(root max, background), is safe but can be loose (the fog
+    // sphere stores a background of 3 that no voxel holds); vdbValueRange reads the exact one for the field the
+    // kernel samples (0 outside the grid's box). It is a fair "one global limit" to compare the bricks with.
+    pool.setValueMax(id, vdbValueRange(image, { outside: "zero" }).max);
+    const info = pool.info(id);
     vdbCheckModule(pool, MODULE_OPTIONS); // throws if the kernel's module cannot decode this grid's type
     const { min, max } = info.worldBBox;
     const sides = [0, 1, 2].map((k) => max[k]! - min[k]!);

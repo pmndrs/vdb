@@ -140,4 +140,9 @@ export interface VDBModulePoolLike {
   readonly types: Iterable<VDBGridTypeName>;
   /** The pool's layout version. */
   readonly layoutVersion: number;
+  /**
+   * Optional (`VDBGridPool` has it; EX1f-a): the live grids whose global value bound is not finite. With it,
+   * `vdbCheckModule` throws `VDB_NO_STATS` for a `majorant` module that would walk one of them on that bound.
+   */
+  readonly unboundedGrids?: Iterable<{ readonly id: number; readonly hasStats: boolean; readonly hasBrickMajorant: boolean }> | undefined;
 }

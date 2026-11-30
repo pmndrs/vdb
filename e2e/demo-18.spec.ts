@@ -47,7 +47,7 @@ interface State {
     gridType: string;
     bounds: string;
     hasBrickMajorant: boolean;
-    majorantOnGpu: boolean;
+    majorantBuilt: boolean;
     majorantDims: number[] | null;
     size: number[];
     samples: number;
@@ -99,7 +99,7 @@ test.describe("demo 18 — path-traced cloud", () => {
     expect(state.info.asset, detail).toBe("sphere");
     expect(state.info.bounds, detail).toBe("3");
     expect(state.info.hasBrickMajorant, detail).toBe(true);
-    expect(state.info.majorantOnGpu, detail).toBe(true);
+    expect(state.info.majorantBuilt, detail).toBe(true);
     expect(state.info.majorantDims, detail).toEqual([13, 13, 13]); // ceil((101 + 2) / 8) cells per axis
     expect(state.info.snapshot!.spread, detail).toBeGreaterThan(20);
 

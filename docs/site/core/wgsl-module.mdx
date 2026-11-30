@@ -112,6 +112,34 @@ Build the bricks for the same `outside` as the module. Outside the walk's box th
 `pool.buildMajorant(id, options)` builds the same bounds on the GPU instead (same options; recorded by the next
 `pool.update(encoder)`, rebuilt after each `replace`), for a host that rebuilds bricks per frame.
 
+### The global bound
+
+`vdbMajorantGlobal(g)` and the `'global'` walk read one number per grid: its `valueMax`. The pool's default is
+`max(root max, background)`. It costs nothing, and it is a bound whenever the grid's inactive values are its background.
+It can be loose: a fog volume converted from a level set keeps a root background of 3 that no voxel near the grid
+holds, so the default is 3 where the field never passes 1, and a tracker makes three times the lookups. Set the exact
+bound once per image:
+
+{/* snippet: majorant-value-max */}
+```ts
+import { vdbCheckModule } from '@pmndrs/vdb';
+import { vdbValueRange } from '@pmndrs/vdb/tools';
+
+// The exact bound of the field the module samples (here: 0 outside the grid's bbox). One tree walk.
+pool.setValueMax(id, vdbValueRange(smoke, { outside: 'zero' }).max);
+pool.setValueMax(id, null); // back to the default, max(root max, background)
+
+// Throws VDB_NO_STATS if a grid this module would walk on its global bound has none.
+vdbCheckModule(pool, options);
+```
+
+`vdbValueRange` walks the tree once, for the same `outside` as the module. For a fog volume whose inactive voxels are
+0, `Math.max(pool.info(id).rootMax, 0)` is the same number without the walk; the root max alone is not a bound in
+general, because node statistics cover active values only. An image without statistics has no default bound
+(`valueMax` is `Infinity`): `vdbCheckModule(pool, options)` throws `VDB_NO_STATS` when a `majorant` module would walk
+such a grid on its global bound (`'global'`, `'brick'` without brick bounds, `'nodeMax'`), since a shader cannot step
+with an infinite bound.
+
 Live: [path-traced cloud](https://pmndrs.github.io/vdb/examples/src/demos/18-path-traced-cloud/index.html) (demo 18, source in `examples/src/demos/18-path-traced-cloud`) is a complete delta / ratio tracker on this profile.
 
 ## The lean reader
@@ -142,7 +170,7 @@ The shader decodes only the types its module was generated for. A grid of any ot
 must be generated for every type the host may ever add: the known set, or `VDB_ALL_SCALAR_TYPES` (`float`, `fp4`,
 `fp8`, `fp16`, `fpn`, `half`) to never rebuild a pipeline, at the price of the largest module. `pool.types` lists only the
 grids present now. After each `add`, call `vdbCheckModule(pool, options)`: it throws `VDB_TYPE_NOT_COMPILED` or
-`VDB_LAYOUT_MISMATCH`. It also takes just `{ types, layoutVersion? }`.
+`VDB_LAYOUT_MISMATCH` (and `VDB_NO_STATS` for a majorant walk with no finite bound, above). It also takes just `{ types, layoutVersion? }`.
 
 ## Size budgets
 

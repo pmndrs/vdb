@@ -11,8 +11,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { NvdbFile, parseVdb, vdbBrickMajorant, vdbBuildFromDense, vdbSampleTrilinearCpu, type VDBBrickMajorant } from "../../src/tools/index.js";
-import { forEachTreeRegion, indexBBox, leafVoxels, majorantWalk, vdbReadValueF32Cpu, type MajorantSegment, type Vec3 } from "../../src/tools/internal.js";
+import { NvdbFile, parseVdb, vdbBrickMajorant, vdbBuildFromDense, vdbSampleTrilinearCpu, vdbValueRange, type VDBBrickMajorant } from "../../src/tools/index.js";
+import { defaultValueMax, forEachTreeRegion, indexBBox, leafVoxels, majorantWalk, vdbReadValueF32Cpu, type MajorantSegment, type Vec3 } from "../../src/tools/internal.js";
 import { pathtracerBrickMajorants, pathtracerDdaSegments, smokeDense, toXMajor } from "../../../../examples/src/harness/p1-smoke.js";
 
 const PRIMITIVES = ["box", "sphere", "torus"].flatMap((shape) => ["float", "fp8", "fpn"].map((type) => `${shape}_fog_${type}`));
@@ -317,5 +317,76 @@ describe.skipIf(!smokePresent)("P1.2 align 'pathtracer' equals its brickMajorant
       });
     }
     expect(compared).toBeGreaterThan(5000);
+  });
+});
+
+describe("EX1f-a vdbValueRange: the exact range of the sampled field, per outside mode", () => {
+  /** min / max of the field cache over the voxels a tap in the support box reads: [min - 1, max + 1]. */
+  const bruteRange = (F: Field): { min: number; max: number } => {
+    let mn = Infinity;
+    let mx = -Infinity;
+    for (let z = F.min[2] - 1; z <= F.max[2] + 1; z++)
+      for (let y = F.min[1] - 1; y <= F.max[1] + 1; y++)
+        for (let x = F.min[0] - 1; x <= F.max[0] + 1; x++) {
+          const v = F.v[x - F.lo[0] + F.n[0] * (y - F.lo[1] + F.n[1] * (z - F.lo[2]))]!;
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+    return { min: mn === 0 ? 0 : mn, max: mx === 0 ? 0 : mx };
+  };
+
+  it.skipIf(!present).each(PRIMITIVES)("%s: equals the brute-force range and the extremes of the brick bounds", (name) => {
+    const image = load(name);
+    for (const outside of ["background", "zero"] as const) {
+      const range = vdbValueRange(image, { outside });
+      const F = fieldOf(image, outside === "zero");
+      expect(range, `${name} ${outside}`).toEqual(bruteRange(F));
+      // Cells of one voxel cover exactly the support box, so their extremes are the range.
+      const bricks = vdbBrickMajorant(image, { brickLog2: 0, minima: true, outside });
+      expect(range.max, `${name} ${outside} max`).toBe(bricks.data.reduce((a, b) => Math.max(a, b), -Infinity));
+      expect(range.min, `${name} ${outside} min`).toBe(bricks.minima!.reduce((a, b) => Math.min(a, b), Infinity));
+    }
+  });
+
+  it.skipIf(!present)("the fog primitives: 3x tighter than the pool's default, and still a bound", () => {
+    const image = load("sphere_fog_float");
+    const { min, max } = indexBBox(image);
+    expect(defaultValueMax(image)).toBe(3); // max(root max 1, background 3): what the pool writes by default
+    expect(vdbValueRange(image, { outside: "zero" })).toEqual({ min: 0, max: 1 });
+    expect(vdbValueRange(image)).toEqual({ min: 0, max: 1 }); // 'background' too: no voxel near the sphere holds the 3
+    const F = fieldOf(image, true);
+    const R = rays(min, max, 300, 53);
+    const valueMax = vdbValueRange(image, { outside: "zero" }).max;
+    const c = check(F, (ray) => majorantWalk(image, null, ray.o, ray.d, { outside: "zero", mode: "global", valueMax }), R, SAMPLES, 59, false);
+    expect(c.samples).toBeGreaterThan(300 * SAMPLES * 0.9);
+    expect(c.over).toBe(0);
+    // Fail-before: a bound just under the exact one is violated.
+    const low = check(F, (ray) => majorantWalk(image, null, ray.o, ray.d, { outside: "zero", mode: "global", valueMax: valueMax * 0.99 }), R, SAMPLES, 59, false);
+    expect(low.over).toBeGreaterThan(0);
+  });
+
+  it("the root max alone is not a bound: inactive voxels inside the bbox read the background", () => {
+    // Active values 1 and 2 in a block whose other voxels are inactive at the background 5.
+    const dense = new Float32Array(12 * 12 * 12).fill(5);
+    dense[(2 * 12 + 3) * 12 + 4] = 1;
+    dense[(9 * 12 + 8) * 12 + 7] = 2;
+    const image = vdbBuildFromDense(dense, [12, 12, 12], { background: 5 });
+    const { min, max } = indexBBox(image);
+    expect([min, max]).toEqual([[2, 3, 4], [9, 8, 7]]);
+    expect(vdbValueRange(image, { outside: "zero" })).toEqual({ min: 0, max: 5 });
+    expect(vdbValueRange(image, { outside: "background" })).toEqual({ min: 1, max: 5 });
+    expect(defaultValueMax(image)).toBe(5); // the pool's default covers it
+    const F = fieldOf(image, true);
+    const R = rays(min, max, 200, 61);
+    const walk = (valueMax: number) => check(F, (ray) => majorantWalk(image, null, ray.o, ray.d, { outside: "zero", mode: "global", valueMax }), R, 64, 67, false);
+    expect(walk(vdbValueRange(image, { outside: "zero" }).max).over).toBe(0);
+    expect(walk(2).over).toBeGreaterThan(0); // the root max (2) is under the field
+  });
+
+  it("an empty grid and bad options", () => {
+    const empty = vdbBuildFromDense(new Float32Array(8), [2, 2, 2]);
+    expect(vdbValueRange(empty, { outside: "zero" })).toEqual({ min: 0, max: 0 });
+    expect(vdbValueRange(empty)).toEqual({ min: 0, max: 0 });
+    expect(() => vdbValueRange(empty, { outside: "air" as never })).toThrow(/outside must be/);
   });
 });
