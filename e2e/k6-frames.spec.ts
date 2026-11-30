@@ -152,11 +152,15 @@ const FRAMES: Frame[] = [
   // a tree; afterwards they gate the weight.
   ...(
     [
-      ["volume", ""],
-      ["frame", "&aoPhase=dipole"],
+      ["volume", "", ""],
+      ["frame", "&aoPhase=dipole", "-dipole"],
+      // K6.Q1d-a (D40): 'frame' lighting's default is the dipole too (moves by design against a pre-K6.Q1d-a tree, then
+      // equals the `-dipole` frame), and the isotropic estimate stays reachable (`aoPhase=isotropic`: the old default)
+      ["frame", "", "-default"],
+      ["frame", "&aoPhase=isotropic", "-isotropic"],
     ] as const
-  ).map(([lighting, extra]) => ({
-    name: `scene-smoke-hemi-${lighting}-q1d-ms0${extra ? "-dipole" : ""}`,
+  ).map(([lighting, extra, suffix]) => ({
+    name: `scene-smoke-hemi-${lighting}-q1d-ms0${suffix}`,
     url: `/src/harness/k6-scene.html?scene=smoke-hemi&lighting=${lighting}&w=640&h=360&ms=0${extra}`,
     global: "__VDB_K6_SCENE__",
     fields: ["rgba"],

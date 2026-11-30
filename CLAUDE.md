@@ -765,8 +765,7 @@ From v1; details in docs/archive/handoffs/.
   gate on ~half the cells, so an f16 evaluator needs a justified bound, not the default gate.
 - A parity test of a Float32Array-input path against an f64 twin must feed f32-representable inputs (`Math.fround`), or input rounding
   (~1e-7) swamps a 1e-12 gate.
-- K6.Q1c: the distant light's dipole phase weight (internal `ambientPhase`) is 'volume' lighting only; 'frame' lighting
-  ignores it (no per-voxel dipole in the transmittance stack yet). The sign: light from along the view ray (behind the
+- K6.Q1c: the distant light's dipole phase weight (internal `ambientPhase`; both lightings since K6.Q1d-a). The sign: light from along the view ray (behind the
   position, seen from the camera) is forward-scattered, so a backlit position with g > 0 gets a factor > 1. Clamp each HG
   lobe on its own: one clamp of the dual lobe's mean cosine loses the back lobe's share (absorbing bunny ambient-only
   −28.9 % with one clamp, −15.3 % per lobe; the isotropic reference row is −12.7 %).
@@ -827,11 +826,27 @@ From v1; details in docs/archive/handoffs/.
 - K6.Q1d (D38 (1)): `ambientPhase` (internal) defaults to `'dipole'`, but it weights only non-diffusion totals, so 'volume'
   frames move only with ambient-class light AND multiple scattering off or `'octaves'` ('neural' runs as diffusion in
   'volume'). A 'volume' A/B row for the old isotropic estimate needs `?aoPhase=isotropic` (k3-frame, k6-scene); the k6-core
-  probes set the phase explicitly. In those harnesses `?aoPhase=dipole` also sets 'frame' lighting's `ambientPhaseFrame`.
-- K6.Q1d: with `ambientPhaseFrame: 'dipole'` the transmittance stack holds the pairs' dipole AFTER every slot-group
+  probes set the phase explicitly (`?aoPhase=dipole`, else 'isotropic'). K6.Q1d-a (D40): the one `ambientPhase` drives
+  'frame' lighting too, so the same rule holds there ('frame' frames with ambient-class light and ms off / octaves moved).
+- K6.Q1d: while 'frame' lighting reads the pairs' dipole (K6.Q1d-a) the transmittance stack holds the pairs' dipole AFTER every slot-group
   target: grey layout index 4C + c, spectral 3·G·C + 3c + k (C the ALLOCATED cascades, G the kept groups), and the
   uniform `transmittanceOrigin[VDB_FRAME_DIPOLE_ORIGIN (48) + c]` (spectral `+ 3c + k`). A probe or twin that reads the
-  stack must index it so; the targets exist only while the setting is on (a toggle reallocates the grid).
+  stack must index it so; the targets exist only while read (below).
+- K6.Q1d-a (D40): the 'frame' dipole targets exist only while a gather reads them: 'frame' lighting, `ambientOcclusion`,
+  `ambientPhase` 'dipole' (the default), multiple scattering off or `'octaves'`, AND distant light in the frame
+  (`vdbFrameDipoleTargetsWanted`, `core/frame/limits.ts`). A setting that stops the reads frees them at the next update;
+  without distant light they stay 120 updates (`ambientDipole[1].w` is 0 meanwhile: `grid.dipole` true does not mean
+  "read"). Coming or going replaces the whole transmittance texture (one redraw; the shadow grid stays). So a k6-core
+  frame probe with a diffusion-class mode has NO dipole targets even with `&aoPhase=dipole` (the probe throws when the
+  stack and its expectation differ, `frameDipoleCheck`), and `ao-phase` cannot fail its transmittance there.
+- K6.Q1d-a: an extra target changes the transmittance stack's size (the targets stack along z: grey, one cascade, a
+  depth of 5 R instead of 4 R, no longer a power of two), so every lookup's normalised z rounds differently and frames
+  move by ≤ 1/255 on some pixels although no kernel reads the new target. A "this setting is not read here" identity check
+  must compare against a tree that does not ALLOCATE for it either (before K6.Q1d-a `ambientPhaseFrame: 'dipole'` under
+  'neural' did, and its frames differed from the isotropic ones by a rounding step).
+- `reference-report.mjs --reuseOnly` is `--reuse` that throws instead of rendering a reference whose cache is missing or
+  has another query. The K6.Q1b–Q1d caches lack `&batches=65536` (K6.R2): take the copies in
+  `scratchpad/K6.R2/run/artifacts/k6-r2-all` (same renders, patched queries).
 - K6.Q1d: the grey 'frame' gather scales the visibilities by the GREEN channel of the phase weight (the slots hold the
   green phase too); per-channel g (`phaseGExponent`) is per channel only in spectral media.
 - K6.Nb `mlpReach`: 'world' and 'grid' are the same numbers only when the last cascade's voxel equals the side-64 voxel.

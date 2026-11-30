@@ -448,7 +448,7 @@ export function volumeFroxelTwin(frame: TwinFrame, r: TwinVolume, cell: V3, muta
     const v0 = mutate === "ao" ? ([1, 1] as [number, number]) : vdbFrameAmbientVisibility(totals);
     // K6.Q1c: the dipole phase weight (the renderer's matrix is of the packed directions, ?mutate=ao-pairs or not)
     const mode = ao.phase ?? 0;
-    const factor: V3 = mutate !== "ao" && mutate !== "ao-phase" && (mode === 2 || (mode === 1 && (!diffusion || mutate === "ao-phase-ms"))) ? vdbFrameAmbientPhaseFactor(totals, dirs, vdbFrameAmbientDipoleMatrix(ao.directions), rayDirection, vdbFramePhaseLobes(r.phase, r.phaseSpectrum)) : [1, 1, 1];
+    const factor: V3 = mutate !== "ao" && mutate !== "ao-phase" && mode === 1 && (!diffusion || mutate === "ao-phase-ms") ? vdbFrameAmbientPhaseFactor(totals, dirs, vdbFrameAmbientDipoleMatrix(ao.directions), rayDirection, vdbFramePhaseLobes(r.phase, r.phaseSpectrum)) : [1, 1, 1];
     const v: [V3, V3] = [scale(factor, v0[0]), scale(factor, v0[1])];
     const hemiSky = frame.hemi.reduce<V3>((a, h) => add(a, h.sky), [0, 0, 0]);
     const hemiGround = frame.hemi.reduce<V3>((a, h) => add(a, h.ground), [0, 0, 0]);
@@ -591,7 +591,7 @@ export function volumeFroxelSpectralTwin(frame: TwinFrame, r: TwinVolume, cell: 
     const v0: [V3, V3] = mutate === "ao" ? [[1, 1, 1], [1, 1, 1]] : vdbFrameSpectralAmbientVisibility(totals);
     // K6.Q1c: the dipole phase weight per channel
     const mode = ao.phase ?? 0;
-    const factor: V3 = mutate !== "ao" && mutate !== "ao-phase" && (mode === 2 || (mode === 1 && (!diffusion || mutate === "ao-phase-ms"))) ? vdbFrameAmbientPhaseFactor(totals, dirs, vdbFrameAmbientDipoleMatrix(ao.directions), rayDirection, vdbFramePhaseLobes(r.phase, r.phaseSpectrum)) : [1, 1, 1];
+    const factor: V3 = mutate !== "ao" && mutate !== "ao-phase" && mode === 1 && (!diffusion || mutate === "ao-phase-ms") ? vdbFrameAmbientPhaseFactor(totals, dirs, vdbFrameAmbientDipoleMatrix(ao.directions), rayDirection, vdbFramePhaseLobes(r.phase, r.phaseSpectrum)) : [1, 1, 1];
     const v: [V3, V3] = [mul3(factor, v0[0]), mul3(factor, v0[1])];
     const hemiSky = frame.hemi.reduce<V3>((a, h) => add(a, h.sky), [0, 0, 0]);
     const hemiGround = frame.hemi.reduce<V3>((a, h) => add(a, h.ground), [0, 0, 0]);

@@ -115,7 +115,7 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
      */
     ambientDirections?: readonly Vec3[] | null;
     /**
-     * K6.Q1d (`ambientPhaseFrame: 'dipole'`): M⁺ / 2 of the directions (`vdbFrameAmbientDipoleMatrix`): group 0's result
+     * K6.Q1d ('frame' lighting's `ambientPhase: 'dipole'`, while read): M⁺ / 2 of the directions (`vdbFrameAmbientDipoleMatrix`): group 0's result
      * carries `dipole`, its 3 dipole targets (b of each channel, xyz; 0 where no extinction is near). Default none.
      */
     ambientDipole?: readonly number[] | null;

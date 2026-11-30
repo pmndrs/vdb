@@ -10,8 +10,9 @@ import { collectErrors } from "./console-errors";
 // (per-channel visibilities) and the ring turned by the frame's jitter. K6.Q1b: the `ambientProbe` A/B is deleted; the
 // light probe's sky up / down terms keep their own rows (`?mutate=probe-term` drops them from the twins). K6.Q1c: the ring is
 // fixed under jitter + temporal (D37 (5)); the 'volume' gathers' dipole phase weight (`?aoPhase=`, V128). K6.Q1d: 'frame'
-// lighting's per-voxel dipole (the transmittance's dipole targets and the gather's weight; `?aoPhase=dipole` sets
-// `ambientPhaseFrame` too).
+// lighting's per-voxel dipole (the transmittance's dipole targets and the gather's weight). K6.Q1d-a (D40): one internal
+// `ambientPhase` for both lightings (`?aoPhase=dipole`; 'dipole-ms' is deleted); the 'frame' targets exist only while a
+// gather reads them (not under diffusion-class modes: the probe throws when the stack and its expectation differ).
 const PAGE_URL = "/src/harness/k6-core.html";
 
 interface Stats {
@@ -66,21 +67,22 @@ const PROBES: { name: string; query: string; keys: Key[]; mutations: Record<stri
   // K6.Q1c (D37 (5)): with jitter + temporal (frame 5's jitter) the ring stays fixed; ?mutate=ao-ring: K6.Q1a's turned ring
   { name: "gather, 4 pairs, jitter + temporal, ring fixed", query: "?probe=gather&ms=0&ao=4&aoJitter=5", keys: ["stats"], mutations: { "ao-ring": "stats" } },
   // K6.Q1c (V128): the dipole phase weight of the distant light ('volume' gathers; internal `ambientPhase`); ?mutate=ao-phase
-  // drops it from the twins (the isotropic visibility). 'dipole' leaves diffusion totals alone ('dipole-ms' does not).
+  // drops it from the twins (the isotropic visibility). 'dipole' leaves diffusion totals alone (?mutate=ao-phase-ms: the twin
+  // weights them).
   { name: "gather, phase-weighted dipole, single scattering, 4 pairs", query: "?probe=gather&ms=0&ao=4&aoPhase=dipole", keys: ["stats"], mutations: { "ao-phase": "stats", "ao-pairs": "stats" } },
   { name: "gather, phase-weighted dipole, 'octaves', 3 pairs, Lorenz-Mie", query: "?probe=gather&ms=octaves&ao=3&aoPhase=dipole&phase=lorenz-mie", keys: ["stats"], mutations: { "ao-phase": "stats" } },
   { name: "gather, phase-weighted dipole, diffusion (unweighted), 4 pairs", query: "?probe=gather&ao=4&aoPhase=dipole", keys: ["stats"], mutations: { ao: "stats", "ao-phase-ms": "stats" } },
-  { name: "gather, phase-weighted dipole-ms, diffusion, 2 pairs, sparse", query: "?probe=gather&ao=2&aoPhase=dipole-ms&source=sparse&lod=none", keys: ["stats"], mutations: { "ao-phase": "stats" } },
   { name: "spectral gather, phase-weighted dipole, single scattering, 4 pairs", query: "?probe=gather&spectral=1&ms=0&ao=4&aoPhase=dipole", keys: ["stats"], mutations: { "ao-phase": "stats", "ao-grey": "stats" } },
-  { name: "spectral gather, phase-weighted dipole-ms, diffusion, 4 pairs", query: "?probe=gather&spectral=1&ao=4&aoPhase=dipole-ms", keys: ["stats"], mutations: { "ao-phase": "stats" } },
-  // K6.Q1d (V128): 'frame' lighting's per-voxel dipole (internal `ambientPhaseFrame`): the transmittance's dipole targets
+  // K6.Q1d (V128): 'frame' lighting's per-voxel dipole (internal `ambientPhase`): the transmittance's dipole targets
   // (grey: a fifth per cascade; spectral: group 0's three) and the gather's weight from them with its own ray; ?mutate=ao-phase
-  // drops b from the twins (both fail). Diffusion totals stay unweighted (the targets are still written).
+  // drops b from the twins (both fail). Diffusion totals stay unweighted (K6.Q1d-a: no targets then).
   { name: "frame, phase-weighted dipole, single scattering, 4 pairs", query: "?probe=frame&ms=0&ao=4&aoPhase=dipole", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"], "ao-pairs": "transmittanceStats" } },
   { name: "frame, phase-weighted dipole, single scattering, 4 pairs, two cascades", query: "?probe=frame&ms=0&ao=4&aoPhase=dipole&cascades=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
   { name: "frame, phase-weighted dipole, 'octaves', 3 pairs, Lorenz-Mie", query: "?probe=frame&ms=octaves&ao=3&aoPhase=dipole&phase=lorenz-mie", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
   { name: "frame, phase-weighted dipole, 'outward' environment, 4 pairs", query: "?probe=frame&ms=0&ao=4&aoPhase=dipole&env=outward", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
-  { name: "frame, phase-weighted dipole, diffusion (unweighted), 4 pairs, sparse, two groups", query: "?probe=frame&ao=4&aoPhase=dipole&source=sparse&groups=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": "transmittanceStats", ao: "stats" } },
+  // K6.Q1d-a: the 'outward' environment as the only distant light still runs the pairs and allocates the targets
+  { name: "frame, phase-weighted dipole, 'outward' environment alone, 4 pairs", query: "?probe=frame&ms=0&ao=4&aoPhase=dipole&env=outward&distant=none", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
+  { name: "frame, phase-weighted dipole, diffusion (unweighted, no dipole targets), 4 pairs, sparse, two groups", query: "?probe=frame&ao=4&aoPhase=dipole&source=sparse&groups=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { ao: "stats" } },
   { name: "spectral frame, phase-weighted dipole, single scattering, 4 pairs", query: "?probe=frame&spectral=1&ms=0&ao=4&aoPhase=dipole", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"], "ao-grey": "transmittanceStats" } },
   { name: "spectral frame, phase-weighted dipole, 'outward' environment, 3 pairs, two cascades", query: "?probe=frame&spectral=1&ms=0&ao=3&aoPhase=dipole&env=outward&cascades=2", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { "ao-phase": ["transmittanceStats", "stats"] } },
 ];

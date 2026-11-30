@@ -410,10 +410,9 @@ fn vdbFrameVolumeFroxel(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> VdbFrameSpec
   }
   irradiance += max(environment, vec3f(0.0));
   // K6.Q1a: the distant light at the hemispherical visibilities of each channel, as 'frame' lighting's sky up / down;
-  // K6.Q1c: x the phase weight of the pairs' dipole (mode 1: not on diffusion totals; 2: always)
+  // K6.Q1c: x the phase weight of the pairs' dipole (mode 1; not on diffusion totals)
   if (ambientPairs > 0u) {
-    let phaseMode = dipole[0].w;
-    let weighted = phaseMode > 1.5 || (phaseMode > 0.5 && !diffusion);
+    let weighted = dipole[0].w > 0.5 && !diffusion;
     let factor = select(vec3f(1.0), vdbFrameAmbientPhaseFactor(ambientUp, ambientDown, ambientDipoleSum, ambientPairs, phase, phaseSpectrumMs.xyz), weighted);
     let up = ambientUp / f32(ambientPairs) * 0.5 * factor;
     let down = ambientDown / f32(ambientPairs) * 0.5 * factor;
@@ -834,10 +833,9 @@ fn vdbFrameVolumeFroxel(vi: u32, cell: vec3u, f: VdbFrameFroxel) -> vec4f {
   // SH lights can be negative: the environment sum is clamped (his max(environment, 0))
   irradiance += max(environment, vec3f(0.0));
   // K6.Q1: the distant light at the hemispherical visibilities, as 'frame' lighting's sky up / down totals; K6.Q1c: x the
-  // phase weight of the pairs' dipole (mode 1: not on diffusion totals; 2: always; per channel: a spectral phase g)
+  // phase weight of the pairs' dipole (mode 1; not on diffusion totals; per channel: a spectral phase g)
   if (ambientPairs > 0u) {
-    let phaseMode = dipole[0].w;
-    let weighted = phaseMode > 1.5 || (phaseMode > 0.5 && !diffusion);
+    let weighted = dipole[0].w > 0.5 && !diffusion;
     let factor = select(vec3f(1.0), vdbFrameAmbientPhaseFactor(vec3f(ambientUp), vec3f(ambientDown), vec3f(ambientDipoleSum), ambientPairs, phase, phaseSpectrumMs.xyz), weighted);
     let up = ambientUp / f32(ambientPairs) * 0.5 * factor;
     let down = ambientDown / f32(ambientPairs) * 0.5 * factor;

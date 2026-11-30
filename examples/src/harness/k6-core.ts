@@ -361,14 +361,22 @@ const SPECTRAL_B: Partial<VDBFrameVolumeParams> = SPECTRAL ? { extinctionScale: 
 const AO_PAIRS = Number(params.get("ao") ?? 0);
 const AO_STEPS = Number(params.get("aoSteps") ?? 0);
 /**
- * K6.Q1c `&aoPhase=dipole|dipole-ms` (gather probe, 'volume' lighting): the distant light's dipole phase weight (internal).
- * K6.Q1d: `dipole` also sets 'frame' lighting's `ambientPhaseFrame` (frame probe: the dipole targets and the gather weight).
+ * K6.Q1c / K6.Q1d-a `&aoPhase=dipole` (gather and frame probes): the distant light's dipole phase weight (the internal
+ * `ambientPhase`, both lightings; the probes run 'isotropic' without it, the renderer's default is 'dipole').
  */
-const AO_PHASE = params.get("aoPhase") === "dipole" ? "dipole" : params.get("aoPhase") === "dipole-ms" ? "dipole-ms" : "isotropic";
-const AO_PHASE_MODE = AO_PHASE === "dipole" ? 1 : AO_PHASE === "dipole-ms" ? 2 : 0;
-const AO_SETTINGS = { ambientOcclusion: AO_PAIRS > 0, ambientOcclusionPairs: Math.max(1, AO_PAIRS), ambientOcclusionSteps: AO_STEPS, ambientPhase: AO_PHASE, ambientPhaseFrame: (AO_PHASE === "dipole" ? "dipole" : "isotropic") as "dipole" | "isotropic" };
-/** K6.Q1d: 'frame' lighting stores the pairs' dipole (`ambientPhaseFrame: 'dipole'` with AO pairs). */
-const FRAME_DIPOLE = AO_PAIRS > 0 && AO_PHASE === "dipole";
+const AO_PHASE = params.get("aoPhase") === "dipole" ? "dipole" : "isotropic";
+const AO_PHASE_MODE = AO_PHASE === "dipole" ? 1 : 0;
+const AO_SETTINGS = { ambientOcclusion: AO_PAIRS > 0, ambientOcclusionPairs: Math.max(1, AO_PAIRS), ambientOcclusionSteps: AO_STEPS, ambientPhase: AO_PHASE as "dipole" | "isotropic" };
+/**
+ * K6.Q1d / K6.Q1d-a: 'frame' lighting stores the pairs' dipole only while a gather reads it: AO pairs (the probe lights
+ * have distant light, or `&distant=none` throws with pairs), 'dipole', multiple scattering off or 'octaves'. The frame
+ * probes check the renderer's stack against it (`frameDipoleCheck`).
+ */
+const FRAME_DIPOLE = AO_PAIRS > 0 && AO_PHASE === "dipole" && (!MS_MODE || MS_MODE === "octaves");
+/** The renderer's stack must hold the dipole targets exactly when the probe expects them (K6.Q1d-a). */
+function frameDipoleCheck(held: boolean): void {
+  if (held !== FRAME_DIPOLE) throw new Error(`the transmittance stack ${held ? "holds" : "lacks"} the dipole targets; the probe expects ${FRAME_DIPOLE ? "them" : "none"}`);
+}
 /**
  * K6.Q1a `&aoJitter=<frameId>` (gather probe): jitter and temporal on, the first update at that frame id (the twins read
  * the same jitter). K6.Q1c (D37 (5)): the ambient ring stays fixed under jitter + temporal; ?mutate=ao-ring gives the
@@ -953,7 +961,8 @@ const FRAME_PROBE = DISTANT === "all" ? TWIN_PROBE : null;
  * pairs over ambient light, an 'outward' environment); `?mutate=sky-skip` makes the twin skip them anyway.
  */
 const SKY_MARCH = MUTATE === "sky-skip" ? false : DISTANT === "all" || (DISTANT === "ambient" && AO_PAIRS > 0) || ENV_MODE === "outward";
-if (DISTANT === "none" && AO_PAIRS > 0) throw new Error("&distant=none has no ambient-class light: the AO pairs never run (use &distant=ambient)");
+// K6.Q1d-a: the 'outward' environment alone is distant light too (the pairs run, the dipole targets exist)
+if (DISTANT === "none" && AO_PAIRS > 0 && ENV_MODE !== "outward") throw new Error("&distant=none has no ambient-class light: the AO pairs never run (use &distant=ambient or &env=outward)");
 
 /** K6.5b: the synthetic occluder maps of the probe lights (`?occluders=1`), or null. */
 async function probeOccluders(device: GPUDevice): Promise<SynthOccluders | null> {
@@ -1302,6 +1311,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   const grid = vdbFrameRendererGrid(renderer)!;
   const tex = vdbFrameRendererTextures(renderer)!;
   const gt = grid.textures;
+  frameDipoleCheck(gt.dipole);
   const shadowStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.shadow, gt.shadowLayout.size, 8)), size: gt.shadowLayout.size, channels: 4 };
   const transStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.transmittance!, gt.transmittanceLayout.size, 8)), size: gt.transmittanceLayout.size, channels: 4 };
   const scatter = halves(await readTexture(device, tex.scatter, [GW, GH, GD], 8));
@@ -1758,6 +1768,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
   const grid = vdbFrameRendererGrid(renderer)!;
   const tex = vdbFrameRendererTextures(renderer)!;
   const gt = grid.textures;
+  frameDipoleCheck(gt.dipole);
   if (!gt.absorption || !tex.spectral) throw new Error("spectral: no absorption stack or scatterAlpha");
   const shadowStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.shadow, gt.shadowLayout.size, 8)), size: gt.shadowLayout.size, channels: 4 };
   const absorptionStack: VDBFrameTexture3d = { data: halves(await readTexture(device, gt.absorption, gt.shadowLayout.size, 8)), size: gt.shadowLayout.size, channels: 4 };

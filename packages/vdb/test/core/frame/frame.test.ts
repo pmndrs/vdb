@@ -15,6 +15,8 @@ import {
   vdbFrameChunkProbeSpec,
   vdbFrameCompositeSpec,
   vdbFrameDefaultSettings,
+  vdbFrameDipoleSettingsOn,
+  vdbFrameDipoleTargetsWanted,
   vdbFrameFitGridResolution,
   vdbFrameStackTargets,
   vdbFrameEnvBlurSpec,
@@ -414,6 +416,36 @@ describe("K6.10a vdbFrameFitGridResolution (the transmittance stack must tile an
     }
     // grey R 256 with one cascade: 4 targets fit 256 MiB staging (padded), 5 do not
     expect(vdbFrameFitGridResolution(256, 1, false, {}, true).size).toBeLessThan(256);
+  });
+
+  it("K6.Q1d-a (D40): the dipole targets are wanted only while a gather reads them (every lighting, MS mode, AO, phase and light combination)", () => {
+    const modes = [false, "octaves", true, "two-sided", "neural", "mlp", "multi-scale"] as const;
+    // the rows that read the targets, written out: 'frame' lighting, AO on, 'dipole' (or unset: the default), distant
+    // light, and multiple scattering off or 'octaves'
+    const reading = new Set(["frame|false|true|dipole|true", "frame|octaves|true|dipole|true", "frame|false|true|undefined|true", "frame|octaves|true|undefined|true"]);
+    let wanted = 0;
+    let rows = 0;
+    for (const lighting of ["frame", "volume"] as const)
+      for (const multipleScattering of modes)
+        for (const ambientOcclusion of [true, false])
+          for (const ambientPhase of ["dipole", "isotropic", undefined] as const)
+            for (const distant of [true, false]) {
+              const key = `${lighting}|${multipleScattering}|${ambientOcclusion}|${ambientPhase}|${distant}`;
+              const got = vdbFrameDipoleTargetsWanted({ lighting, multipleScattering, ambientOcclusion, ambientPhase }, distant);
+              expect(got, key).toBe(reading.has(key));
+              // the settings half says the same with distant light, and nothing more
+              expect(vdbFrameDipoleSettingsOn({ lighting, multipleScattering, ambientOcclusion, ambientPhase }) && distant, key).toBe(got);
+              rows++;
+              if (got) wanted++;
+            }
+    expect(rows).toBe(2 * 7 * 2 * 3 * 2);
+    expect(wanted).toBe(4);
+    // the defaults ('frame', 'neural', AO on, 'dipole'): never, whatever the lights
+    const d = vdbFrameDefaultSettings() as VDBFrameInternalSettings;
+    expect([d.lighting, d.multipleScattering, d.ambientOcclusion, d.ambientPhase]).toEqual(["frame", "neural", true, "dipole"]);
+    expect(vdbFrameDipoleTargetsWanted(d, true)).toBe(false);
+    expect(vdbFrameDipoleTargetsWanted({ ...d, multipleScattering: false }, true)).toBe(true);
+    expect("ambientPhaseFrame" in d).toBe(false);
   });
 });
 

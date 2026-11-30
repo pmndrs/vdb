@@ -799,7 +799,7 @@ fn vdbFrameGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, jitter: 
 // His transmittance pass at one voxel: 4 targets (sky up total, sky down total (K7.15: 1 unmarched when nothing reads
 // them), slot 0, 1 total), (slots 2–5
 // total), (slots 0–3 direct), (slots 4–5 direct, K6.Q1 ambient V up, V down (1: off)); 1 where no extinction is within
-// half a voxel. K6.Q1d (ambientPhaseFrame 'dipole'): a fifth target, the pairs' dipole b (xyz; 0 where empty)
+// half a voxel. K6.Q1d (while a gather reads it, K6.Q1d-a): a fifth target, the pairs' dipole b (xyz; 0 where empty)
 @compute @workgroup_size(4, 4, 4)
 fn vdbFrameTransmittanceCs(@builtin(global_invocation_id) gid: vec3u) {
 ${GRID_CELL}
