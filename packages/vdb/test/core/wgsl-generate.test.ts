@@ -50,9 +50,10 @@ describe("vdbModuleWgsl: every variant", () => {
   it("covers the K1.4a + K1.4b matrix (read/sample/march x 8 type sets (K7.H: + half, float+half) x slot/buffer x isActive, + nearest / outside zero) + K1.7a helpers + K3.2 nodeAverage + K3.7 levelSet + P1 majorant and lean", () => {
     const p1 = (v: (typeof VARIANTS)[number]) => v.options.profile === "majorant" || v.options.reader === "lean";
     expect(VARIANTS.filter((v) => !p1(v) && v.options.helpers === undefined)).toHaveLength(176);
-    expect(VARIANTS.filter((v) => v.options.helpers !== undefined)).toHaveLength(96);
-    // P1.3/P1.4: 7 majorant variants, P1.5: 2 lean read + 3 lean sample, each x 8 type sets x slot/buffer.
-    expect(VARIANTS.filter((v) => v.options.profile === "majorant")).toHaveLength(7 * 16);
+    expect(VARIANTS.filter((v) => !p1(v) && v.options.helpers !== undefined)).toHaveLength(96);
+    // P1.3/P1.4: 7 majorant variants, EX1f-b: 3 with the profile's helpers; P1.5: 2 lean read + 3 lean sample, each x 8 type sets x slot/buffer.
+    expect(VARIANTS.filter((v) => v.options.profile === "majorant")).toHaveLength(10 * 16);
+    expect(VARIANTS.filter((v) => v.options.profile === "majorant" && v.options.helpers !== undefined)).toHaveLength(3 * 16);
     expect(VARIANTS.filter((v) => v.options.profile !== "majorant" && v.options.reader === "lean")).toHaveLength(5 * 16);
   });
 

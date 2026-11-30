@@ -194,10 +194,12 @@ after the list describe them.
   `VDBSequencePoolLike`, `VDBSequenceRange`, `VDBSequenceLoopMode`, `VDBSequenceStats`), `VDBBoxPyramid`,
   `VDBBoxPyramidOptions` and `VDBBrickMajorantOptions`.
 - `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbLevelSetMeshDecimate`, `vdbTreeNodes`, `vdbBrickMajorant`, `vdbBrickAtlas`,
-  `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
+  `vdbValueRange`, `vdbMajorantWalk`, `vdbDeltaTrack`, `vdbRatioTrack`, `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
   `wvdbDensePartialVolume`, `wvdbDenseResolve` and the five renamed `…Cpu` readers. Types `VDBLevelSetMesh`,
   `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBLevelSetMeshDecimateOptions`, `VDBTreeNode`, `VDBTreeNodesOptions`, `VDBBrickMajorant`,
-  `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBPointRenderAttribute`,
+  `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBValueRange`, `VDBValueRangeOptions`,
+  `VDBMajorantSegment`, `VDBMajorantWalkOptions`, `VDBCollision`, `VDBTransmittance`, `VDBDeltaTrackOptions`,
+  `VDBRatioTrackOptions`, `VDBPointRenderAttribute`,
   `VDBPointRenderDataProgress`, `ParseVdbOptions`, `VdbGridDescriptor`, `WvdbDenseFill`, `WvdbDensePartialFill`,
   `WvdbDensePartialOptions`.
 - `@pmndrs/vdb/three`: `VDBLevelSetPhysicalMaterial` (`VDBLevelSetPhysicalMaterialParameters`, `VDBLevelSetBackdrop`),
@@ -292,6 +294,20 @@ after the list describe them.
   shader samples inside the grid's support box, for `pool.setValueMax`. The default bound counts the root background,
   which a fog volume converted from a level set stores as 3 while its field never passes 1: three times the tentative
   collisions of a tracker on the global bound.
+- `@pmndrs/vdb` (EX1f-b): four opt-in helpers for the `majorant` WGSL profile, so a path-tracing host stops copying
+  the tracking loops. `helpers: ['majorantWorld']` gives `vdbMajorantInitWorld(g, o, d, tMin, tMax)` (a world-space
+  ray); `'majorantGlobal'` gives `vdbMajorantInitGlobal(…)`, the one-segment walk on the global bound whatever brick
+  bounds the grid has (bricks or the global bound per ray, at run time, in one module); `'deltaTrack'` gives
+  `vdbDeltaTrack(&it, &acc, sigma, maxLookups) -> VdbCollision` and `'ratioTrack'` gives
+  `vdbRatioTrack(&it, &acc, sigma: vec3f, cutoff, maxLookups) -> VdbTransmittance` (per-channel transmittance under one
+  shared majorant, with Russian roulette). The trackers call the host's random function by name: the new module option
+  `random: '<name>'` (a `fn <name>() -> f32` in the same shader). Every walk (`'brick'`, `'global'`, `'nodeMax'`) and the
+  lean reader take them; modules without them are byte-identical to before (about 1.9 KiB for all four).
+- `@pmndrs/vdb/tools` (EX1f-b): the profile's CPU twins are public: `vdbMajorantWalk(image, majorant, origin,
+  direction, options)` (the segments of `vdbMajorantInit` / `vdbMajorantNext`; `worldToIndex` for the world init,
+  `mode: 'global'` for the global one), `vdbDeltaTrack` and `vdbRatioTrack` (same draws in the same order as the WGSL
+  helpers, f32 in the shader's evaluation order), with `VDBMajorantSegment`, `VDBMajorantWalkOptions`, `VDBCollision`,
+  `VDBTransmittance`, `VDBDeltaTrackOptions` and `VDBRatioTrackOptions`.
 - `@pmndrs/vdb/tools` (P1.12): `vdbBrickAtlas(image, { resolution })` builds pmndrs/pathtracer's V3.2 sparse brick atlas
   and indirection from a grid's leaves and tiles, bit-identical to its `buildBrickAtlas` on the same field.
 - `@pmndrs/vdb` (P1.5): `reader: 'lean'` module option, a compact reader with the same API and values: `read` for Float

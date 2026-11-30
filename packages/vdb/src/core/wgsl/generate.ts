@@ -63,7 +63,16 @@ const HELPERS: Readonly<Record<VDBModuleHelper, { readonly rank: number }>> = {
   nodeAverage: { rank: 2 },
   rayClipSupport: { rank: 1 },
   fastTrilinear: { rank: 1 },
+  // EX1f-b, the majorant profile's helpers (appended: the canonical order of the older ones is unchanged).
+  majorantWorld: { rank: 3 },
+  majorantGlobal: { rank: 3 },
+  deltaTrack: { rank: 3 },
+  ratioTrack: { rank: 3 },
 };
+/** Helpers that never touch the vendored accessor (the lean reader takes them). */
+const LEAN_HELPERS: readonly VDBModuleHelper[] = ["rayClipSupport", "majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack"];
+const TRACK_HELPERS: readonly VDBModuleHelper[] = ["deltaTrack", "ratioTrack"];
+const WGSL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HELPER_NAMES = Object.keys(HELPERS) as VDBModuleHelper[];
 
 const IDENTIFIER = /[A-Za-z_][A-Za-z0-9_]*/g;
@@ -125,8 +134,11 @@ function normalizeHelpers(
       const also = profileRank === 3 ? " (profile 'majorant' has the march layer only with majorant: 'nodeMax')" : "";
       throw bad(`${where}: helper '${h}' needs profile '${PROFILES[need]}' or above, got '${profile}'${also}.`);
     }
-    if (reader === "lean" && h !== "rayClipSupport") {
-      throw bad(`${where}: helper '${h}' reads the vendored accessor; reader 'lean' takes only 'rayClipSupport'.`);
+    if (reader === "lean" && !LEAN_HELPERS.includes(h as VDBModuleHelper)) {
+      throw bad(`${where}: helper '${h}' reads the vendored accessor; reader 'lean' takes only ${LEAN_HELPERS.map((n) => `'${n}'`).join(", ")}.`);
+    }
+    if (h === "majorantGlobal" && majorant === "nodeMax") {
+      throw bad(`${where}: helper 'majorantGlobal' needs majorant 'brick' or 'global' (the 'nodeMax' iterator has no one-segment mode).`);
     }
     seen.add(h);
   }
@@ -207,6 +219,25 @@ function normalize(options: VDBModuleOptions, where: string): NormalizedOptions 
     );
   }
 
+  // EX1f-b: the trackers call the host's random function by name.
+  const helperNames = normalizeHelpers(options.helpers, options.profile, profileRank, majorant, reader, where);
+  const tracking = helperNames.some((h) => TRACK_HELPERS.includes(h));
+  const random: unknown = options.random;
+  if (random !== undefined) {
+    if (!tracking) throw bad(`${where}: random applies to the helpers 'deltaTrack' and 'ratioTrack' only.`);
+    if (typeof random !== "string" || !WGSL_IDENTIFIER.test(random)) {
+      throw bad(`${where}: random must be the name of a WGSL function \`fn name() -> f32\` (an identifier), got ${JSON.stringify(random)}.`);
+    }
+    if (random.startsWith("__") || random === "_" || WGSL_RESERVED_WORDS.has(random) || WGSL_KEYWORDS.has(random)) {
+      throw bad(`${where}: random '${random}' is not a name WGSL allows for a function. Rename the host's function.`);
+    }
+    if (/^vdb/i.test(random)) throw bad(`${where}: random '${random}' starts with 'vdb', the module's own prefix. Rename the host's function.`);
+  } else if (tracking) {
+    throw bad(
+      `${where}: helpers 'deltaTrack' / 'ratioTrack' need random: '<name>', a function \`fn <name>() -> f32\` in your shader that returns uniform numbers in [0, 1).`,
+    );
+  }
+
   const sampler = options.sampler ?? "trilinear";
   if (sampler !== "trilinear" && sampler !== "nearest") {
     throw bad(`${where}: sampler must be 'trilinear' or 'nearest', got ${JSON.stringify(sampler)}.`);
@@ -231,14 +262,11 @@ function normalize(options: VDBModuleOptions, where: string): NormalizedOptions 
     isActive,
     sampler: sampleOnly ? sampler : "trilinear",
     outside: sampleOnly ? outside : "background",
-    helpers: checkHelperSampler(
-      normalizeHelpers(options.helpers, options.profile, profileRank, majorant, reader, where),
-      sampleOnly ? sampler : "trilinear",
-      where,
-    ),
+    helpers: checkHelperSampler(helperNames, sampleOnly ? sampler : "trilinear", where),
     reader,
     majorant,
     minima,
+    random: (random as string | undefined) ?? null,
   };
 }
 

@@ -19,10 +19,11 @@ const VARIANTS: { id: string; options: VDBModuleOptions }[] = variantMatrix();
 /** The §3.6 row for a variant (see `rule` in size-budgets.json), in bytes. */
 function budgetBytes(options: VDBModuleOptions): number {
   const helpers = [...(options.helpers ?? [])];
+  const track = options.profile === "majorant" && helpers.length > 0 ? "+track" : "";
   const key = options.reader === "lean"
-    ? `${options.profile}.lean`
+    ? `${options.profile}.lean${track}`
     : options.profile === "majorant"
-    ? options.majorant === "nodeMax" ? "majorant.nodeMax" : "majorant"
+    ? `${options.majorant === "nodeMax" ? "majorant.nodeMax" : "majorant"}${track}`
     : helpers.includes("levelSet")
     ? `${options.profile}+levelSet`
     : helpers.includes("nodeAverage")

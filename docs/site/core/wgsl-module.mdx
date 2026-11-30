@@ -52,7 +52,7 @@ Each profile includes the one before it.
 | `read` | `vdbAccessorInit`, `vdbReadValue`, `vdbIsActive`, `vdbGridCount`, `vdbGridType`, `vdbIndexMin`, `vdbIndexMax` |
 | `sample` | `vdbSample` (trilinear, or `nearest` with `sampler`), `vdbWorldToIndex`, `vdbWorldToIndexDir`, `vdbIndexToWorld`, `vdbIndexToWorldDir`, `vdbRayClip` |
 | `march` | the HDDA (`vdbHddaInit`, `vdbHddaUpdate`, `vdbHddaStep`), `vdbGetDim`, `vdbHasStats`, `vdbValueMax`, `vdbNodeMax` |
-| `majorant` | `sample` plus `vdbMajorantInit`, `vdbMajorantNext`, `vdbMajorantGlobal` (and `vdbMajorantMinimum` with `minima`); `march` too with `majorant: 'nodeMax'` |
+| `majorant` | `sample` plus `vdbMajorantInit`, `vdbMajorantNext`, `vdbMajorantGlobal` (and `vdbMajorantMinimum` with `minima`); `march` too with `majorant: 'nodeMax'`. Opt-in: world and global inits, delta and ratio tracking ([below](#tracking-helpers)) |
 
 Other options: `sampler` (`'trilinear'` default, or `'nearest'`), `isActive: false` to drop `vdbIsActive`,
 `outside`: `'background'` (default, the tree's background value) or `'zero'` (the field is 0 outside the index bbox),
@@ -140,6 +140,109 @@ general, because node statistics cover active values only. An image without stat
 such a grid on its global bound (`'global'`, `'brick'` without brick bounds, `'nodeMax'`), since a shader cannot step
 with an infinite bound.
 
+### Tracking helpers
+
+Every path-tracing host writes the same two loops over `vdbMajorantNext`. Four opt-in helpers of the `majorant`
+profile carry them (none is emitted unless listed, so a module without them keeps its bytes):
+
+| Helper | Function |
+| --- | --- |
+| `majorantWorld` | `vdbMajorantInitWorld(g, o, d, tMin, tMax)`: `vdbMajorantInit` for a world-space ray. `d` is not renormalized, so `t` stays your world parameter |
+| `majorantGlobal` | `vdbMajorantInitGlobal(g, o, d, tMin, tMax)`: the one-segment walk on the grid's global bound, whatever brick bounds it has. Pick bricks or the global bound per ray at run time, in one module (`'brick'` and `'global'`; index space) |
+| `deltaTrack` | `vdbDeltaTrack(&it, &acc, sigma, maxLookups) -> VdbCollision`: delta (Woodcock) tracking over the rest of a walk. The next real collision of the medium whose extinction is `sigma * vdbSample` |
+| `ratioTrack` | `vdbRatioTrack(&it, &acc, sigma, cutoff, maxLookups) -> VdbTransmittance`: ratio tracking over the rest of a walk. An unbiased transmittance per channel for the extinctions `sigma.rgb * vdbSample`, under the majorant of the largest channel; below `cutoff` the estimate plays Russian roulette (0 turns it off) |
+
+```wgsl
+struct VdbCollision {
+    t: f32,            // the collision's ray parameter; without a hit, where the walk ended
+    density: f32,      // the grid's value at the collision
+    hit: bool,
+    truncated: bool,   // maxLookups was reached first
+    steps: u32,        // majorant segments walked
+    lookups: u32,      // vdbSample calls
+}
+struct VdbTransmittance {
+    value: vec3f,      // the estimate per channel (pass vec3f(s) and read .x for one extinction)
+    truncated: bool,
+    steps: u32,
+    lookups: u32,
+}
+```
+
+The trackers need random numbers, and the module has no random state of its own. Name your generator in the
+`random` option: a function `fn <name>() -> f32` anywhere in the same shader, uniform in [0, 1). Per tentative
+collision a tracker draws one number for the distance, then one for the accept test (delta) or one when the roulette
+plays (ratio). With a tracker listed, the walk's iterator keeps the ray, so a tracker takes only the iterator and an
+accessor:
+
+{/* snippet: tracking-module */}
+```ts
+import { vdbCheckModule, vdbModuleWgsl, type VDBGridPool, type VDBSlotModuleOptions } from '@pmndrs/vdb';
+
+const options: VDBSlotModuleOptions = {
+    slot: { group: 0, firstBinding: 0 },
+    types: ['float', 'fp8'],
+    profile: 'majorant',
+    outside: 'zero',
+    reader: 'lean',
+    // World-space init, a global-bound init for a run-time choice, and the two trackers.
+    helpers: ['majorantWorld', 'majorantGlobal', 'deltaTrack', 'ratioTrack'],
+    // The trackers call YOUR random function by this name: fn rand() -> f32, uniform in [0, 1).
+    random: 'rand',
+};
+vdbCheckModule(pool, options); // types, layout, and a finite global bound for every grid it would need one for
+
+const kernel = /* wgsl */ `
+    var<private> seed: u32;
+    fn rand() -> f32 {
+        seed = seed * 747796405u + 2891336453u;
+        let w = ((seed >> ((seed >> 28u) + 4u)) ^ seed) * 277803737u;
+        return f32(((w >> 22u) ^ w) >> 8u) * (1.0 / 16777216.0);
+    }
+
+    // Radiance scattered toward the camera by one bounce off a sun in direction toSun (world space).
+    fn singleScatter(grid: u32, o: vec3f, d: vec3f, toSun: vec3f, sigma: vec3f) -> vec3f {
+        var acc = vdbAccessorInit(grid);
+        var walk = vdbMajorantInitWorld(grid, o, d, 0.0, 1e30);
+        let hit = vdbDeltaTrack(&walk, &acc, sigma.x, 4096u);     // the next real collision
+        if !hit.hit {
+            return vec3f(0.0);
+        }
+        var toLight = vdbMajorantInitWorld(grid, o + d * hit.t, toSun, 0.0, 1e30);
+        let through = vdbRatioTrack(&toLight, &acc, sigma, 0.02, 4096u); // per-channel transmittance
+        return through.value / (4.0 * 3.14159265);
+    }`;
+return vdbModuleWgsl(options) + kernel;
+```
+
+A spectral medium whose channels share one density grid needs one walk: `vdbRatioTrack` takes the three
+extinctions, and for the bounces you can run `vdbDeltaTrack` on the largest one and treat a collision as real for
+channel c with probability `sigma[c] / sigmaMax` (demo 18 does). `maxLookups` is a guard, not a quality setting: a
+truncated track is biased, so count them.
+
+`@pmndrs/vdb/tools` has the CPU twins: `vdbMajorantWalk` (the segments `vdbMajorantInit` / `vdbMajorantNext` return;
+`worldToIndex` for the world init, `mode: 'global'` for the global one), `vdbDeltaTrack` and `vdbRatioTrack`. They
+compute in f32 in the shader's order and draw from your `random` in the same order, so with your generator on both
+sides a CPU track follows a GPU one draw for draw: every discrete outcome equal, `t` and the values to float
+tolerance (`e2e/p1-track.spec.ts` holds the package to that on four modules).
+
+{/* snippet: tracking-twins */}
+```ts
+import { vdbBrickMajorant, vdbDeltaTrack, vdbMajorantWalk, vdbRatioTrack } from '@pmndrs/vdb/tools';
+
+const bricks = vdbBrickMajorant(image, { outside: 'zero' });
+const random = Math.random; // or your shader's generator, to follow one GPU path draw for draw
+
+// vdbMajorantInit + vdbMajorantNext until the walk ends: [{ t0, t1, max, min, lookups }, …]
+const segments = vdbMajorantWalk(image, bricks, [0, 0, -50], [0, 0, 1], { outside: 'zero' });
+
+// vdbMajorantInitWorld + vdbDeltaTrack: the next collision along a world-space ray.
+const hit = vdbDeltaTrack(image, bricks, [0, 1, -3], [0, 0, 1], { outside: 'zero', worldToIndex, sigma: 8, random });
+
+// vdbRatioTrack: the transmittance per channel, three extinctions under one majorant.
+const through = vdbRatioTrack(image, bricks, [0, 1, -3], [0, 0, 1], { outside: 'zero', worldToIndex, sigma: [8, 6, 3], cutoff: 0.02, random });
+```
+
 Live: [path-traced cloud](https://pmndrs.github.io/vdb/examples/src/demos/18-path-traced-cloud/index.html) (demo 18, source in `examples/src/demos/18-path-traced-cloud`) is a complete delta / ratio tracker on this profile.
 
 ## The lean reader
@@ -147,8 +250,8 @@ Live: [path-traced cloud](https://pmndrs.github.io/vdb/examples/src/demos/18-pat
 `reader: 'lean'` swaps the audited PNanoVDB accessor for a compact descent with a one-leaf cache: `read` for Float is
 3.1 KiB instead of 17.1, `sample` 5.1 KiB instead of 19.7. The functions and the values are the same (every scalar
 type, both `outside` modes). It covers `read`, `sample` and `majorant` with `'brick'` or `'global'`; it has no march
-layer, so no `march` profile, no `nodeMax`, and of the helpers only `rayClipSupport`. Use it when a kernel is near a
-compiler's size limit.
+layer, so no `march` profile, no `nodeMax`, and of the helpers only `rayClipSupport` and the majorant profile's four.
+Use it when a kernel is near a compiler's size limit.
 
 ## Helpers
 
@@ -160,6 +263,7 @@ Opt-in, and none is emitted unless listed:
 | `hddaCellEnd` | `march` | `vdbHddaCellEnd(&h)`: the ray `t` where the HDDA's current cell ends |
 | `nodeAverage` | `march` | `vdbNodeAverage(acc, ijk, dim)`: the box mean of the aligned cell, from the node's stored average |
 | `rayClipSupport` | `sample`+ | `vdbRayClipSupport(g, o, d, t)`: `vdbRayClip` against the sampler's support box |
+| `majorantWorld`, `majorantGlobal`, `deltaTrack`, `ratioTrack` | `majorant` | the walk's world and global inits and the two trackers ([Tracking helpers](#tracking-helpers)) |
 
 When you skip empty cells with a bound, use `cellBoundTrilinear`, not `vdbNodeMax` alone. A trilinear tap reads one
 voxel past its base voxel, into the neighbour cells.
@@ -188,5 +292,6 @@ of 1024):
 | `sample`, `reader: 'lean'` | 5.5 | 6 | 6.5 |
 | `majorant`, `reader: 'lean'` | 8.75 | 9 | 9.25 |
 
-Helpers add 1 KiB to the profile's budget, and `nodeAverage` adds 1.5 KiB. The budgets exist because a path tracer's
+Helpers add 1 KiB to the profile's budget, and `nodeAverage` adds 1.5 KiB. The majorant profile's four helpers are
+about 1.9 KiB together and add 2 KiB to its row (a lean tracking module for Float is 9.9 KiB). The budgets exist because a path tracer's
 kernels are already 41 to 55 KB of WGSL and compile time is on watch.
