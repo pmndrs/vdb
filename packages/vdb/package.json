@@ -1,6 +1,6 @@
 {
   "name": "@pmndrs/vdb",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Sparse NanoVDB volumes on WebGPU: engine-free WGSL core, pure-TS CPU tools, three.js adapter",
   "license": "MIT",
   "homepage": "https://pmndrs.github.io/vdb/",

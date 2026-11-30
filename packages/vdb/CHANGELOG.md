@@ -6,7 +6,9 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ## [Unreleased]
 
-0.2.0. The froxel renderer moves into the engine-free core (WGSL compute kernels; `@pmndrs/vdb/three` becomes a thin
+## [0.2.0] - 2026-11-30
+
+The froxel renderer moves into the engine-free core (WGSL compute kernels; `@pmndrs/vdb/three` becomes a thin
 adapter), the core gains level-set and point passes, majorants and a lean reader, and the tools gain Half grids, Blosc
 writing, a level-set mesher and partial `.wvdb` streaming. Upgrade guide:
 [Migrating from 0.1 to 0.2](https://pmndrs.github.io/vdb/reference/migrating-0-2).
