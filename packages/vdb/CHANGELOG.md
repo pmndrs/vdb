@@ -244,6 +244,16 @@ after the list describe them.
   antialiasing of the traced normal (Tokuyoshi and Kaplanyan), so low-roughness highlights and clearcoats on sharp
   creases spread over the pixel instead of hitting a few pixels with extreme values. The materials set `roughnessNode`
   (and `clearcoatRoughnessNode`) for it.
+- `@pmndrs/vdb/three` (G13c-a1b, D42 (3)): new export `VDBLevelSetVelocityNode`, the velocity of a traced level set's
+  hit for temporal antialiasing and upscalers. three's `velocity` gives the proxy box's motion, which makes a temporal
+  resolve worse than no antialiasing (ACES error on the teapot lid 0.0110, the plain frame 0.0084, with the hit's
+  velocity 0.0048). Put one node in the scene pass's (or the renderer's) MRT as `velocity`: it writes
+  `ndc(current) − ndc(previous)` of the hit for `VDBLevelSetMaterial` and `VDBLevelSetPhysicalMaterial`, and three's
+  own `velocity` for every other material. It tracks the previous view-projection per camera and each grid's placement
+  (`pool.setTransform`: a moving level set gets its own motion), reads three's TRAA's unjittered projection or one
+  given with `setProjectionMatrix`, and `reset()` drops the previous frame at a cut or a resize. The package gains no
+  dependency: the node serves three's TRAA, `@pmndrs/upscaler` or a pass of your own. Docs: "Temporal antialiasing
+  and upscalers" on the level-sets page. Demo 13's demo-local node is gone (it uses this one).
 - `@pmndrs/vdb/three`, core level-set pass and helper (G13c-a): `normalStep: 0` shades with the exact gradient of the
   trilinear cell the trace hits (the surface the trace found; it never faces away from the ray, but it jumps across
   cell faces). Opt-in; the default stays the central difference at 1 voxel. The `'levelSet'` helper's module grows by

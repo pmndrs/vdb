@@ -16,7 +16,9 @@
       "three": ["examples/node_modules/@types/three"],
       "three/webgpu": ["examples/node_modules/@types/three/build/three.webgpu.d.ts"],
       "three/tsl": ["examples/node_modules/@types/three/build/three.tsl.d.ts"],
-      "three/addons/*": ["examples/node_modules/@types/three/examples/jsm/*"]
+      "three/addons/*": ["examples/node_modules/@types/three/examples/jsm/*"],
+      // G13c-a1b: the worked upscaler example (a dependency of the examples workspace only, never of the package).
+      "@pmndrs/upscaler": ["examples/node_modules/@pmndrs/upscaler/dist/index.d.ts"]
     }
   },
   "include": ["**/*.ts"]

@@ -56,6 +56,8 @@ export type { VDBLevelSetMaterialParameters } from "./level-set-material.js";
 // G13a: the same trace on three's physical material (glass, clearcoat).
 export { VDBLevelSetPhysicalMaterial } from "./level-set-physical-material.js";
 export type { VDBLevelSetBackdrop, VDBLevelSetPhysicalMaterialParameters } from "./level-set-physical-material.js";
+// G13c-a1b (D42 (3)): the traced hit's velocity for temporal antialiasing and upscalers (an MRT `velocity` output).
+export { VDBLevelSetVelocityNode } from "./level-set-velocity.js";
 export { VDBPoints } from "./points.js";
 export type { VDBPointsData, VDBPointsOptions } from "./points.js";
 

@@ -15,7 +15,7 @@
  * jittered over a 4×4 sub-pixel grid (`JitterAccumulator`): the converged frame is the 4×4 supersampled one.
  *
  * In motion (G13c-a1a, #54): `@pmndrs/upscaler` at ratio 1 (FSR 2/3-style temporal antialiasing) with the traced HIT's
- * motion vectors (`HitVelocityUpscaler`; three's own velocity is the proxy box's, which is what made stock TRAA blur the
+ * motion vectors (the library's `VDBLevelSetVelocityNode`, wired by `HitVelocityUpscaler`; three's own velocity is the proxy box's, which is what made stock TRAA blur the
  * groove). By default it runs while the camera sways by itself (slow motion: the lid's specks go, the groove stays) and
  * the plain frame shows while the visitor drags the view (fast motion, where a temporal resolve only softens the frame).
  * `?aa=upscaler`: on every moving frame. `?aa=rest`: never (the plain frame in motion, as before G13c-a1a). `?aa=0`: no

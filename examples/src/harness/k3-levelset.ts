@@ -38,6 +38,8 @@
  * G13c-a1 arms: `j4` / `j16` (demo 13's jittered rest accumulation), `t<n>` (three's TRAA after n frames).
  * G13c-a1a arms: `u<n>` (`@pmndrs/upscaler` at ratio 1 with the hit's velocity; `_p` the proxy's, `_r<pct>` RCAS), and
  * `_m<c>` on `t` / `u` arms (the camera orbits c/100 degrees per frame into the still pose: a frame in motion).
+ * G13c-a1b: the `u` arms and `&velocity=1` (`velocityCheck`: the MRT velocity against its CPU twin per pixel) use the library's
+ * `VDBLevelSetVelocityNode`; `_v` on a `t` arm feeds three's TRAA with it.
  * Results: `window.__VDB_K3_LEVELSET__` (e2e/k3-levelset.spec.ts writes PNGs to artifacts/k3/ours-step7/).
  */
 import * as THREE from "three";
@@ -46,8 +48,8 @@ import { HitVelocityUpscaler } from "../demos/hit-velocity-upscaler.js";
 import { Mesh, PhysicalLightingModel, PMREMGenerator, RenderPipeline, WebGPURenderer } from "three/webgpu";
 import * as TSL from "three/tsl";
 import { VDBGridPool } from "@pmndrs/vdb";
-import { VDBGridNode, VDBLevelSetMaterial, VDBLevelSetPhysicalMaterial, VDBPoints, vdbProxyGeometry, type VDBTslNode } from "@pmndrs/vdb/three";
-import { vdbLevelSetShadowTint, type VDBLevelSetShadowTintInputs } from "../../../packages/vdb/src/three/internal.js";
+import { VDBGridNode, VDBLevelSetMaterial, VDBLevelSetPhysicalMaterial, VDBLevelSetVelocityNode, VDBPoints, vdbProxyGeometry, type VDBTslNode } from "@pmndrs/vdb/three";
+import { vdbLevelSetShadowTint, vdbLevelSetVelocityCpu, type VDBLevelSetShadowTintInputs } from "../../../packages/vdb/src/three/internal.js";
 import {
   buildFromVdb,
   levelSetHit,
@@ -134,6 +136,8 @@ interface Result {
   refraction?: { pixels: number; meanPx: number; p99Px: number; maxPx: number };
   /** G13a `&vsStandard=1`: physical (transmission on) vs standard material, same emissive, a plane cutting the surface. */
   vsStandard?: { pixels: number; differing: number; maxDiff: number; planePixels: number };
+  /** G13c-a1b `&velocity=1`: VDBLevelSetVelocityNode in an MRT vs its CPU twin, per frame of a camera / object path. */
+  velocity?: { frames: VelocityFrameStats[] };
   /** K3.7b `&shadow=1`: a directional light's shadow of the level set on a ground plane vs the CPU twin's shadow rays. */
   shadow?: { planePixels: number; gpuShadow: number; cpuShadow: number; iou: number; mismatched: number; offEdge: number };
   /**
@@ -513,6 +517,7 @@ async function levelSetScene(renderer: WebGPURenderer, device: GPUDevice): Promi
     if (params.get("refraction") === "1") result.refraction = await refractionCheck(renderer, grids, id, geometry, camera);
   }
   if (params.get("vsStandard") === "1") result.vsStandard = await vsStandardCheck(renderer, grids, id, geometry, camera, info);
+  if (params.get("velocity") === "1") result.velocity = await velocityCheck(renderer, pool, grids, id, image, camera, objectToWorld, shaded.sdfToIndex.value);
   if (params.get("shadow") === "1") {
     const { stats, picture, tint } = await shadowCheck(renderer, grids, id, geometry, camera, image, info, params.get("glass") === "1");
     result.shadow = stats;
@@ -549,6 +554,223 @@ async function levelSetScene(renderer: WebGPURenderer, device: GPUDevice): Promi
     result.timing = { frames: TIMING, medianMs: times[times.length >> 1]!, minMs: times[0]!, note: `${W}x${H} shaded frame, submit to onSubmittedWorkDone; provisional (D25)` };
   }
   return display;
+}
+
+interface VelocityFrameStats {
+  name: string;
+  /** Interior pixels compared, per object: the still level set, the moving one, the plain mesh. */
+  pixels: { still: number; moving: number; mesh: number };
+  /** Pixels where the GPU's coverage disagrees with the twin's (interior pixels only). */
+  maskMismatch: number;
+  /** Mean length of the twin's velocity, in pixels, per object. */
+  motionPx: { still: number; moving: number; mesh: number };
+  /** |GPU − twin|, in pixels, over the level sets' pixels. */
+  maxErrPx: number;
+  meanErrPx: number;
+  /** The same over the plain mesh (three's own `velocity`). */
+  meshMaxErrPx: number;
+}
+
+/**
+ * G13c-a1b `&velocity=1`: `VDBLevelSetVelocityNode` in the renderer's MRT against its CPU twin, per pixel. The scene
+ * holds two level sets of one image (the second is smaller, beside the first, and is the one that moves) and a plain
+ * quad (three's own `velocity`). Frames: the first (no previous: zero), a camera move, an object move (the camera
+ * still), both, both under a sub-pixel jitter (the node gets the clean projection), and a cut after `reset()` (zero).
+ * The twin traces each pixel on the CPU (the nearest of the two grids and the quad), then reprojects the hit with
+ * matrices this function keeps itself (three's `Matrix4`, not the node's bookkeeping).
+ *
+ * Mutations: `velocity-proxy` (three's `velocity` for every material), `velocity-no-motion` (the grid's placement is
+ * not tracked: the node's `gridMotion` stays identity), `velocity-jitter` (the node is not given the clean projection).
+ */
+async function velocityCheck(
+  renderer: WebGPURenderer,
+  pool: VDBGridPool,
+  grids: VDBGridNode,
+  id: number,
+  image: Uint32Array,
+  camera: THREE.PerspectiveCamera,
+  objectToWorld: THREE.Matrix4,
+  sdfToIndex: number,
+): Promise<{ frames: VelocityFrameStats[] }> {
+  const { mrt, output, velocity } = TSL as unknown as Record<string, VDBTslNode>;
+  const maxSamples = Number(params.get("maxSamples") ?? 512);
+  const forward = camera.getWorldDirection(new THREE.Vector3());
+  const right = new THREE.Vector3().crossVectors(forward, camera.up).normalize();
+  // The moving grid: half size, to the right of the first, turned and shifted per placement.
+  const placement = (k: number): THREE.Matrix4 =>
+    new THREE.Matrix4()
+      .makeTranslation(right.x * 85 + k * 2.5, right.y * 85 + k * 1.5, right.z * 85 - k * 2)
+      .multiply(new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(0.3, 1, 0.2).normalize(), 0.03 * k))
+      .multiply(new THREE.Matrix4().makeScale(0.5, 0.5, 0.5))
+      .multiply(objectToWorld);
+  const moving = pool.add(image);
+  pool.setTransform(moving, placement(0).elements);
+  pool.flush();
+  grids.update();
+
+  const scene = new THREE.Scene();
+  const still = new Mesh(vdbProxyGeometry(pool.info(id), { pad: 1 }), new VDBLevelSetMaterial(renderer, grids, id, { color: 0xffffff, roughness: 0.5 }));
+  const mover = new Mesh(vdbProxyGeometry(pool.info(moving), { pad: 1 }), new VDBLevelSetPhysicalMaterial(renderer, grids, moving, { color: 0xffcc88, roughness: 0.4, clearcoat: 1 }));
+  // A plain quad facing the camera, to the left: three's own velocity.
+  const QUAD = 40;
+  const quadCentre = right.clone().multiplyScalar(-85);
+  const quad = new Mesh(new THREE.PlaneGeometry(QUAD, QUAD), new THREE.MeshStandardMaterial({ color: 0x88ccff, side: THREE.DoubleSide }));
+  quad.position.copy(quadCentre);
+  quad.quaternion.copy(camera.quaternion);
+  quad.updateMatrixWorld(true);
+  const quadNormal = forward.clone();
+  const quadU = new THREE.Vector3(1, 0, 0).applyQuaternion(quad.quaternion);
+  const quadV = new THREE.Vector3(0, 1, 0).applyQuaternion(quad.quaternion);
+  scene.add(still, mover, quad, new THREE.HemisphereLight(0xffffff, 0x444444, 2));
+
+  const node = new VDBLevelSetVelocityNode();
+  if (MUTATE === "velocity-no-motion") node.gridMotion.value = new Proxy(node.gridMotion.value, { get: (t, k) => (k === "copy" || k === "fromArray" ? () => t.identity() : Reflect.get(t, k)) });
+  const mrtNode = mrt({ output, velocity: MUTATE === "velocity-proxy" ? velocity : node });
+  const rt = new THREE.RenderTarget(W, H, { count: 2, type: THREE.HalfFloatType, depthBuffer: true, samples: 0 });
+  rt.textures[0]!.name = "output";
+  rt.textures[1]!.name = "velocity";
+  const readAttachment = async (index: number): Promise<Float32Array> => {
+    const raw = (await (renderer.readRenderTargetPixelsAsync as (...a: unknown[]) => Promise<unknown>)(rt, 0, 0, W, H, index)) as Uint16Array;
+    const rows = tightRows(raw, W, H, 4);
+    const out = new Float32Array(rows.length);
+    for (let i = 0; i < rows.length; i++) out[i] = THREE.DataUtils.fromHalfFloat(rows[i]!);
+    return out;
+  };
+
+  const home = camera.position.clone();
+  const cleanProjection = camera.projectionMatrix.clone();
+  const steps: { name: string; azimuth: number; lift: number; place: number; jitter?: [number, number]; reset?: boolean }[] = [
+    { name: "first", azimuth: 0, lift: 0, place: 0 },
+    { name: "camera", azimuth: 3, lift: 4, place: 0 },
+    { name: "object", azimuth: 3, lift: 4, place: 1 },
+    { name: "both", azimuth: 5.5, lift: -2, place: 2 },
+    { name: "jitter", azimuth: 8, lift: 3, place: 3, jitter: [0.37, -0.21] },
+    { name: "cut", azimuth: -12, lift: 12, place: 5, reset: true },
+  ];
+  const frames: VelocityFrameStats[] = [];
+  let previousViewProjection: THREE.Matrix4 | null = null;
+  let previousPlacement: THREE.Matrix4 | null = null;
+  const nodeFrame = (renderer as unknown as { _nodes: { nodeFrame: { update(): void } } })._nodes.nodeFrame;
+  renderer.setClearColor(0x000000, 0);
+  for (const step of steps) {
+    camera.position.copy(home).applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(step.azimuth));
+    camera.position.y += step.lift;
+    camera.lookAt(0, 0, 0);
+    camera.clearViewOffset();
+    if (step.jitter) {
+      camera.setViewOffset(W, H, step.jitter[0], step.jitter[1], W, H);
+      if (MUTATE !== "velocity-jitter") node.setProjectionMatrix(cleanProjection);
+    } else {
+      node.setProjectionMatrix(null);
+    }
+    camera.updateMatrixWorld(true);
+    const placed = placement(step.place);
+    pool.setTransform(moving, placed.elements);
+    pool.flush();
+    grids.update();
+    mover.geometry.dispose();
+    mover.geometry = vdbProxyGeometry(pool.info(moving), { pad: 1 });
+    if (step.reset) node.reset();
+
+    // three's own velocity advances with the renderer's frame id (its animation loop); these renders run back to back.
+    nodeFrame.update();
+    renderer.setMRT(mrtNode as never);
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    renderer.setMRT(null);
+    const gpuColor = await readAttachment(0);
+    const gpuVelocity = await readAttachment(1);
+
+    // The twin: jitter-free matrices kept here; no previous frame at the first frame and after a reset.
+    const viewProjection = new THREE.Matrix4().multiplyMatrices(cleanProjection, camera.matrixWorldInverse);
+    const fresh = previousViewProjection === null || step.reset === true;
+    const before = fresh ? viewProjection : previousViewProjection!;
+    const motion = fresh ? new THREE.Matrix4() : previousPlacement!.clone().multiply(placed.clone().invert());
+    const infos = [pool.info(id), pool.info(moving)];
+    const object = new Uint8Array(W * H);
+    const expected = new Float32Array(W * H * 2);
+    const meshBefore = previousViewProjection ?? viewProjection;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const { o, d } = pixelRay(camera, x, y);
+        let best = Infinity;
+        let which = 0;
+        for (let g = 0; g < 2; g++) {
+          const w2i = infos[g]!.worldToIndex;
+          const h = levelSetHit(image, affine(w2i, o, 1), affine(w2i, d, 0), [0, 1e30], { sdfToIndex, maxSamples });
+          if (h.hit && h.t < best) {
+            best = h.t;
+            which = g + 1;
+          }
+        }
+        const denominator = d[0] * quadNormal.x + d[1] * quadNormal.y + d[2] * quadNormal.z;
+        const t = ((quadCentre.x - o[0]) * quadNormal.x + (quadCentre.y - o[1]) * quadNormal.y + (quadCentre.z - o[2]) * quadNormal.z) / denominator;
+        if (t > 0 && t < best) {
+          const q = new THREE.Vector3(o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t).sub(quadCentre);
+          if (Math.abs(q.dot(quadU)) < QUAD / 2 && Math.abs(q.dot(quadV)) < QUAD / 2) {
+            best = t;
+            which = 3;
+          }
+        }
+        const i = y * W + x;
+        object[i] = which;
+        if (which === 0) continue;
+        const hit = [o[0] + d[0] * best, o[1] + d[1] * best, o[2] + d[2] * best];
+        const v =
+          which === 3
+            ? vdbLevelSetVelocityCpu(hit, viewProjection.elements, meshBefore.elements)
+            : vdbLevelSetVelocityCpu(hit, viewProjection.elements, before.elements, which === 2 ? motion.elements : undefined);
+        expected.set(v, i * 2);
+      }
+    }
+    const stats: VelocityFrameStats = {
+      name: step.name,
+      pixels: { still: 0, moving: 0, mesh: 0 },
+      maskMismatch: 0,
+      motionPx: { still: 0, moving: 0, mesh: 0 },
+      maxErrPx: 0,
+      meanErrPx: 0,
+      meshMaxErrPx: 0,
+    };
+    const keys = ["still", "moving", "mesh"] as const;
+    let sum = 0;
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        const which = object[i]!;
+        // Interior pixels: the 3x3 block sees one object (or none).
+        let interior = true;
+        for (let dy = -1; dy <= 1 && interior; dy++) for (let dx = -1; dx <= 1; dx++) interior &&= object[i + dy * W + dx] === which;
+        if (!interior) continue;
+        const covered = gpuColor[i * 4 + 3]! > 0.5;
+        if (covered !== which > 0) stats.maskMismatch++;
+        if (which === 0 || !covered) continue;
+        const key = keys[which - 1]!;
+        // NDC to pixels; y up in NDC.
+        const ex = (expected[i * 2]! * W) / 2;
+        const ey = (expected[i * 2 + 1]! * H) / 2;
+        const err = Math.hypot((gpuVelocity[i * 4]! * W) / 2 - ex, (gpuVelocity[i * 4 + 1]! * H) / 2 - ey);
+        stats.pixels[key]++;
+        stats.motionPx[key] += Math.hypot(ex, ey);
+        if (which === 3) {
+          stats.meshMaxErrPx = Math.max(stats.meshMaxErrPx, err);
+        } else {
+          stats.maxErrPx = Math.max(stats.maxErrPx, err);
+          sum += err;
+        }
+      }
+    }
+    for (const key of keys) stats.motionPx[key] /= Math.max(1, stats.pixels[key]);
+    stats.meanErrPx = sum / Math.max(1, stats.pixels.still + stats.pixels.moving);
+    frames.push(stats);
+    previousViewProjection = viewProjection;
+    previousPlacement = placed;
+  }
+  camera.clearViewOffset();
+  node.setProjectionMatrix(null);
+  rt.dispose();
+  return { frames };
 }
 
 /** three's probe (world normal, world hit) of the same grid, for `&vsThree=1` (the current path on the same device). */
@@ -1274,6 +1496,8 @@ interface SparkleArmSpec {
   upscale: number;
   /** `p` (with `u<n>`): three's velocity (the proxy box's) instead of the hit's. */
   proxyVelocity: boolean;
+  /** `v` (with `t<n>`, G13c-a1b): three's TRAA fed with the library's `VDBLevelSetVelocityNode` instead of three's velocity. */
+  hitVelocity: boolean;
   /** `r<pct>` (with `u<n>`): RCAS sharpness in percent (default 0). */
   sharpness: number;
   /**
@@ -1285,10 +1509,10 @@ interface SparkleArmSpec {
 
 /**
  * Arm names are tokens joined by `_` (not `+`: URLSearchParams decodes it as a space): `base`, `aa`, `h<x>`, `s<n>`, `x<k>`,
- * `j<n>`, `t<n>`, `u<n>`, `p`, `r<pct>`, `m<c>`.
+ * `j<n>`, `t<n>`, `u<n>`, `p`, `v`, `r<pct>`, `m<c>`.
  */
 function parseSparkleArm(name: string): SparkleArmSpec {
-  const spec: SparkleArmSpec = { name, aa: false, normalStep: 1, maxSamples: 512, scale: 1, accumulate: 0, traa: 0, upscale: 0, proxyVelocity: false, sharpness: 0, motion: 0 };
+  const spec: SparkleArmSpec = { name, aa: false, normalStep: 1, maxSamples: 512, scale: 1, accumulate: 0, traa: 0, upscale: 0, proxyVelocity: false, hitVelocity: false, sharpness: 0, motion: 0 };
   for (const token of name.split("_")) {
     if (token === "base") continue;
     else if (token === "aa") spec.aa = true;
@@ -1299,9 +1523,10 @@ function parseSparkleArm(name: string): SparkleArmSpec {
     else if (/^t[0-9]+$/.test(token)) spec.traa = Number(token.slice(1));
     else if (/^u[0-9]+$/.test(token)) spec.upscale = Number(token.slice(1));
     else if (token === "p") spec.proxyVelocity = true;
+    else if (token === "v") spec.hitVelocity = true;
     else if (/^r[0-9]+$/.test(token)) spec.sharpness = Number(token.slice(1)) / 100;
     else if (/^m[0-9]+$/.test(token)) spec.motion = Number(token.slice(1)) / 100;
-    else throw new Error(`?sparkleArms: unknown token '${token}' in '${name}' (base, aa, h<x>, s<n>, x<k>, j<n>, t<n>, u<n>, p, r<pct>, m<c>)`);
+    else throw new Error(`?sparkleArms: unknown token '${token}' in '${name}' (base, aa, h<x>, s<n>, x<k>, j<n>, t<n>, u<n>, p, v, r<pct>, m<c>)`);
   }
   if ([spec.scale > 1, spec.accumulate > 0, spec.traa > 0, spec.upscale > 0].filter(Boolean).length > 1) throw new Error(`?sparkleArms: '${name}' combines x, j, t and u`);
   if (spec.motion > 0 && spec.traa === 0 && spec.upscale === 0) throw new Error(`?sparkleArms: '${name}': m<c> needs t<n> or u<n>`);
@@ -1569,7 +1794,8 @@ async function sparkleArmsCheck(
     } else {
       const { pass, mrt, output, velocity } = TSL as unknown as Record<string, VDBTslNode>;
       const scenePass = pass(scene, camera, { samples: 0 });
-      scenePass.setMRT(mrt({ output, velocity }));
+      // `v` (G13c-a1b): the hit's velocity. TRAA hands its unjittered projection to three's `velocity`; the node reads it.
+      scenePass.setMRT(mrt({ output, velocity: spec.hitVelocity && MUTATE !== "velocity-proxy" ? new VDBLevelSetVelocityNode() : velocity }));
       const node = traa(scenePass.getTextureNode("output"), scenePass.getTextureNode("depth"), scenePass.getTextureNode("velocity"), camera) as unknown as {
         setViewOffset(w: number, h: number): void;
         dispose(): void;

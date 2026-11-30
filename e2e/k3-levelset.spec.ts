@@ -353,15 +353,18 @@ test("G13c-a1 jitter accumulation: 16 jittered frames are the 4x4 supersampled f
 });
 
 // G13c-a1a (#54): demo 13's antialiasing in motion: `@pmndrs/upscaler` at ratio 1 with the traced hit's velocity
-// (examples/src/demos/hit-velocity-upscaler.ts). The camera orbits the lid by 0.1 degrees per frame (2.5x the demo's
+// (the library's `VDBLevelSetVelocityNode` since G13c-a1b; the upscaler's wiring is
+// examples/src/demos/hit-velocity-upscaler.ts). The camera orbits the lid by 0.1 degrees per frame (2.5x the demo's
 // sway) and the 16th frame, at the still pose, is compared with the 4x4 supersampled frame of that pose: with the hit's
 // velocity it is closer than the plain frame; with three's velocity (the proxy box's: what stock TRAA sees) the history
 // lands on the wrong surface point and it is far worse. `K3_LS_MUTATE=velocity-proxy` (the `u` arm takes three's
 // velocity) fails it. Metal (2026-11-30): base 0.0206, hit 0.0142, proxy 0.0494; dark specks 95 / 30 / 17 (ref 37).
+// G13c-a1b: the same node feeds three's own TRAA (`t16_v_m10`; `t16_m10` is stock TRAA on three's velocity): the hit's
+// velocity must not be worse there either.
 test("G13c-a1a upscaler in motion: the hit's velocity keeps a moving frame closer to the supersampled one than the plain frame, the proxy's does not", async ({ page }) => {
   test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
   test.setTimeout(1_800_000);
-  const r = await run(page, `?scene=teapot&sparkle=4&sparkleArms=base,u16_m10,u16_p_m10&sparkleOffsets=1${MUTATE_QUERY}`, 1_700_000);
+  const r = await run(page, `?scene=teapot&sparkle=4&sparkleArms=base,u16_m10,u16_p_m10,t16_m10,t16_v_m10&sparkleOffsets=1${MUTATE_QUERY}`, 1_700_000);
   const detail = detailOf({ ...r, sparkleImages: undefined });
   expect(r.error, detail).toBeUndefined();
   expect(r.uncaptured, detail).toEqual([]);
@@ -370,11 +373,56 @@ test("G13c-a1a upscaler in motion: the hit's velocity keeps a moving frame close
   const arm = (name: string) => k.arms.find((a) => a.name === name)!;
   const [base, hit, proxy] = ["base", "u16_m10", "u16_p_m10"].map(arm) as [Arm, Arm, Arm];
   const line = (a: Arm) => `${a.name} rmsLin ${a.rmsLinear.toFixed(4)} rmsA ${a.rmsAces.toFixed(5)} dots/dark ${a.dotsAces}/${a.darkDotsAces}`;
-  console.log(`[k3-levelset] G13c-a1a upscaler in motion (${r.adapter}), ${k.pixels} px; ref dots/dark ${k.ref.dotsAces}/${k.ref.darkDotsAces}\n${[base, hit, proxy].map(line).join("\n")}`);
+  const [traaStock, traaHit] = ["t16_m10", "t16_v_m10"].map(arm) as [Arm, Arm];
+  console.log(`[k3-levelset] G13c-a1a upscaler in motion (${r.adapter}), ${k.pixels} px; ref dots/dark ${k.ref.dotsAces}/${k.ref.darkDotsAces}\n${[base, hit, proxy, traaStock, traaHit].map(line).join("\n")}`);
   expect(k.pixels, detail).toBeGreaterThan(2_000);
   expect(hit.rmsAces, detail).toBeLessThan(0.8 * base.rmsAces);
   expect(hit.darkDotsAces, detail).toBeLessThan(0.6 * base.darkDotsAces);
   expect(proxy.rmsAces, detail).toBeGreaterThan(2 * hit.rmsAces);
+  // SwiftShader (2026-11-30): stock TRAA 0.0309, TRAA with the hit's velocity 0.0125.
+  expect(traaHit.rmsAces, detail).toBeLessThan(0.6 * traaStock.rmsAces);
+});
+
+// G13c-a1b (D42 (3)): the library's `VDBLevelSetVelocityNode` in the renderer's MRT against its CPU twin, per pixel
+// (`&velocity=1`: two level sets of the sphere, one of them moving, and a plain quad on three's own velocity). Frames:
+// the first (zero), a camera move, an object move with the camera still, both, both under a sub-pixel jitter with the
+// clean projection given to the node, a cut after `reset()` (zero). Fail-before: `K3_LS_MUTATE=velocity-proxy` (three's
+// velocity for every material), `velocity-no-motion` (the grid's placement not tracked), `velocity-jitter` (the node
+// not given the clean projection).
+// SwiftShader (2026-11-30): at most 0.0014 px on the level sets and 0.0023 px on the mesh, over motions of 1 to 2.6 px.
+const VELOCITY_MAX_PX = 0.01;
+test("G13c-a1b hit velocity: the MRT velocity of traced level sets equals its CPU twin for a camera move, an object move, under jitter and after a reset", async ({ page }) => {
+  test.skip(!has("vdb-samples/sphere.vdb"), "fixtures/vdb-samples/sphere.vdb missing (pnpm fixtures:vdb-samples)");
+  test.setTimeout(900_000);
+  const r = await run(page, `?scene=sphere&velocity=1&w=192&h=108${MUTATE_QUERY}`, 850_000);
+  const detail = detailOf(r);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  type Per = { still: number; moving: number; mesh: number };
+  type Frame = { name: string; pixels: Per; maskMismatch: number; motionPx: Per; maxErrPx: number; meanErrPx: number; meshMaxErrPx: number };
+  const frames = (r.velocity as { frames: Frame[] }).frames;
+  const px = (p: Per) => `${p.still.toFixed(2)}/${p.moving.toFixed(2)}/${p.mesh.toFixed(2)}`;
+  console.log(
+    `[k3-levelset] G13c-a1b hit velocity (${r.adapter}); per frame: pixels still/moving/mesh, twin motion px, |GPU - twin| px max (mean), mesh max\n` +
+      frames
+        .map((f) => `${f.name}: ${f.pixels.still}/${f.pixels.moving}/${f.pixels.mesh}, ${px(f.motionPx)}, ${f.maxErrPx.toFixed(4)} (${f.meanErrPx.toFixed(5)}), ${f.meshMaxErrPx.toFixed(4)}; mask ${f.maskMismatch}`)
+        .join("\n"),
+  );
+  const frame = (name: string) => frames.find((f) => f.name === name)!;
+  for (const f of frames) {
+    expect(f.pixels.still, `${f.name} ${detail}`).toBeGreaterThan(1_000);
+    expect(f.pixels.moving, `${f.name} ${detail}`).toBeGreaterThan(200);
+    expect(f.pixels.mesh, `${f.name} ${detail}`).toBeGreaterThan(100);
+    expect(f.maskMismatch, `${f.name} ${detail}`).toBeLessThanOrEqual(2);
+    expect(f.maxErrPx, `${f.name} ${detail}`).toBeLessThan(VELOCITY_MAX_PX);
+    // three's own velocity on the plain mesh (not reset by the node's `reset()`: the cut frame is skipped).
+    if (f.name !== "cut") expect(f.meshMaxErrPx, `${f.name} ${detail}`).toBeLessThan(VELOCITY_MAX_PX);
+  }
+  // The paths move enough for a wrong velocity to show: several pixels of camera motion, and the object's own.
+  for (const name of ["first", "cut"]) for (const k of ["still", "moving"] as const) expect(frame(name).motionPx[k], detail).toBe(0);
+  for (const name of ["camera", "both", "jitter"]) expect(frame(name).motionPx.still, detail).toBeGreaterThan(1);
+  expect(frame("object").motionPx.still, detail).toBe(0);
+  for (const name of ["object", "both", "jitter"]) expect(frame(name).motionPx.moving, detail).toBeGreaterThan(0.5);
 });
 
 test("K3.7b points: a .wvdb points grid streamed LOD by LOD into VDBPoints draws as the whole list at each count", async ({ page }) => {

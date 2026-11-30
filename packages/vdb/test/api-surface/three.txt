@@ -33,6 +33,7 @@ value VDBLevelSetMaterial
 type VDBLevelSetMaterialParameters
 value VDBLevelSetPhysicalMaterial
 type VDBLevelSetPhysicalMaterialParameters
+value VDBLevelSetVelocityNode
 value VDBPoints
 type VDBPointsData
 type VDBPointsOptions

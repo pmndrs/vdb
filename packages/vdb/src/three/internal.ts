@@ -25,6 +25,8 @@ export { vdbApplyLevelSetTrace, vdbLevelSetLightingPosition, vdbLevelSetTrace } 
 export type { VDBLevelSetTrace, VDBLevelSetTraceParameters } from "./level-set-material.js";
 export { VDBLevelSetPhysicalLightingModel, vdbLevelSetShadowTint } from "./level-set-physical-material.js";
 export type { VDBLevelSetShadowTintInputs } from "./level-set-physical-material.js";
+// G13c-a1b: the CPU twins of VDBLevelSetVelocityNode's reprojection and of its grid motion.
+export { vdbLevelSetGridMotion, vdbLevelSetVelocityCpu } from "./level-set-velocity.js";
 export { vdbLevelSetSpecularAa, vdbLevelSetSpecularAaCpu, VDB_SPECULAR_AA_CLAMP, VDB_SPECULAR_AA_VARIANCE } from "./level-set-material.js";
 export {
   VDBFrameCoreIntegrateMaterial,
