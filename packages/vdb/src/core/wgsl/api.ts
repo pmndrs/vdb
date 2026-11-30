@@ -25,7 +25,7 @@
 import type { VDBGridTypeName } from "../types.js";
 import { leanReadLayer, leanSampleFunctions } from "./lean.js";
 import { levelSetWgsl } from "./level-set.js";
-import { majorantWgsl, type VDBMajorantMode } from "./majorant.js";
+import { majorantHelpersWgsl, majorantWgsl, type VDBMajorantMode } from "./majorant.js";
 import type { VDBModuleHelper } from "./types.js";
 
 /** Options the API layer depends on (normalized by the generator). */
@@ -42,6 +42,8 @@ export interface ApiOptions {
   readonly majorant: VDBMajorantMode;
   /** `majorant` profile only (else false): emit `vdbMajorantMinimum`. */
   readonly minima: boolean;
+  /** EX1f-b: the host's random function the tracking helpers call (a WGSL identifier), else null. */
+  readonly random: string | null;
 }
 
 /** Whether the module has the march layer: `march`, or `majorant` with `'nodeMax'`. */
@@ -496,6 +498,8 @@ function helperFunctions(o: ApiOptions): string[] {
   }
   // K3.7: the level-set zero-crossing finder and normal (./level-set.ts).
   if (o.helpers.includes("levelSet")) out.push(...levelSetWgsl());
+  // EX1f-b: the majorant profile's helpers (world and global inits, the two trackers; ./majorant.ts).
+  out.push(...majorantHelpersWgsl(o));
   return out;
 }
 

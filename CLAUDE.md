@@ -1096,6 +1096,21 @@ From v1; details in docs/archive/handoffs/.
   24 saddle edges, a dumbbell neck) are what catch a dropped link condition without the teapot fixture.
 - A fail-before mutation script that patches an UNTRACKED source file has no `git checkout` to fall back on: keep a
   copy in the scratchpad before the first run (a killed run leaves the file mutated).
+- K3.7c-b2: the decimator's cost is first-time checks, not repeats: a cache of triangle checks hits 1.5 % on a sphere
+  (22 % on a box) and 95 % of the field samples are the lattices of triangles that pass. Count with
+  `vdbLevelSetMeshDecimateStats` (tools internal; `cache: false` for the before count) before assuming a cache helps.
+- K3.7c-b2: the sampled bound reads up to 9 % over its setting on a 0.05-voxel lattice (box edges; Fp8 torus 7 %); the
+  K3.7c-b tests' `SLACK` 1.06 holds on their 0.2 lattice only. A check of `bound: 'hard'` must measure the triangles the
+  run MADE (`madeTriangles` in `mesh-decimate-options.test.ts`): untouched input triangles can be farther than `error`.
+- A `buildLevelSet` test grid ends at its box: there the field jumps to the background, the gradient is huge and the
+  first-order distance accepts anything. Clip the mesh well inside the grid (`bbox`) when a test relies on the field
+  rejecting (the K3.7c-b2 cap test saw 191 field-accepted collapses at the border of a mesh half a voxel off).
+- `repair`'s vertex copies share positions: `weld` (or any merge by position) puts a split saddle edge back. Count
+  non-manifold edges on the indexed mesh. Both ways of pairing a saddle edge's four triangles give a manifold; only a
+  shape of known topology tells them apart (two boxes meeting along the middle of a cell column: apart → two closed
+  surfaces, overlapping → one).
+- Long mutation runs: patch a `git archive` copy of the tree (symlink the worktree's `node_modules` and `fixtures`
+  into it), so the worktree's sources stay clean for other runs and a killed run leaves nothing mutated.
 - DIVERGES ids: parallel agents each take "the next" id and collide at merge. Take one well past the last row (K3.7c-b
   took V290 with V276 the last).
 - Examples home (`examples/index.html`): one card per demo (`ul.demos > li` with `a.demo`, a relative link, and `a.src`,
@@ -1120,8 +1135,8 @@ From v1; details in docs/archive/handoffs/.
   cannot symlink them whole: link the main checkout's `.nvdb` files into them one by one (`ln -sf`), or a demo fails with
   `fetch /fixtures/primitives/…: 404`, which reads like a missing bake.
 - The pool's default `valueMax` is `max(root max, background)`: on the fog primitives (background 3) the `'global'`
-  majorant is 3× the largest value a module with `outside: 'zero'` can read. For a fair bricks-vs-global comparison add
-  the grid with `valueMax: info.rootMax` (demo 18 adds, reads `info`, removes and adds again: there is no setter).
+  majorant is 3× the largest value a module can read near the grid. For a fair bricks-vs-global comparison set the
+  exact bound: `pool.setValueMax(id, vdbValueRange(image, { outside }).max)` (EX1f-a; demo 18 does).
 - Ratio tracking with a tight bound is a coin inside uniform fog (density = majorant, so one tentative collision
   zeroes the weight): its per-pixel variance estimated from 16 samples is 0 wherever no ray got through, and a k·σ
   gate on it flags 15 % of pixels. Gate both trackers with the binomial bound `T (1 − T) / n` (demo 18 `checks.ts`).
@@ -1200,3 +1215,35 @@ From v1; details in docs/archive/handoffs/.
 - K7.4d: `pnpm test` at load 60+ fails `points-hostile.test.ts` (200 ms budgets), `compute.test.ts`, the Lorenz-Mie
   table, `resample.test.ts`, `wvdb-k413.test.ts` and `vdb-samples-k42.test.ts` on timeouts with no code change (27
   failures in 6 files). Rerun those files alone on a quieter machine before reading anything into them.
+- EX1f-a: the pool's default `valueMax`, `max(root max, background)`, is loose in BOTH `outside` modes on the fog
+  primitives (their root background 3 is held by no voxel near the grid; the field never passes 1). The root max alone
+  is not a bound (statistics cover active values; inactive in-bbox voxels at a background above it break it). The exact
+  one is `vdbValueRange(image, { outside }).max` (tools, one tree walk) through `pool.setValueMax(id, v)`; a grid without
+  statistics has `valueMax = Infinity` and `vdbCheckModule` throws `VDB_NO_STATS` for a majorant module that would walk it.
+- A WGSL mutation that names a layout constant the module does not already reference fails to COMPILE (the generator
+  keeps only the `const` lines the body uses), and a harness that skips a module with compile errors then shows the row
+  missing, not failed. Mutate with arithmetic on a constant that is there (`VDB_REC_VALUE_MAX - 4u`, p1-parity
+  `wgsl-global-bound`).
+- EX1f-b ratio tracking, three ways a GPU track and its CPU twin part although both are right: (1) a roulette survivor
+  rescaled by `cutoff / w` can land one ulp under `cutoff` and play again at the next zero-density collision on one side
+  only (the helper ASSIGNS `cutoff` to the largest channel); (2) where the density equals the cell's bound, `1 - v / m` is
+  0 on one side and 1e-7 on the other: one estimate stops, the other walks on with nothing (compare values, not lookups,
+  when both are ~0); (3) a world-space ray goes to index space through an f32 affine whose sum order is the GPU's: origins
+  sit a few 1e-5 apart at coordinate 100, so world rows take 1e-4 on `t` and 5e-5 on a sampled density (index rows 1e-5).
+- EX1f-b: a tracker mutation leaves every track that never meets a tentative collision in agreement (rays through empty
+  bricks): gate a mutated track row at "over a tenth diverge", not "most diverge" (p1-track: a halved step length still
+  left 59 % of the grey ratio tracks equal).
+- EX1f-b: with `deltaTrack` / `ratioTrack` listed, `VdbMajorantIter` has two more fields (`o`, `d`: the index-space
+  ray, set by every init). Host WGSL must get its iterator from an init function, never build the struct by hand.
+- EX1f-b naming: the tools twins of WGSL-only functions take NO `Cpu` suffix (`vdbMajorantWalk`, `vdbDeltaTrack`,
+  `vdbRatioTrack`): D36 and `api-surface.test.ts` keep `Cpu` for functions whose unsuffixed name is a JS export of core
+  or `./three`.
+- Demo 18 (EX1f-c): `?mutate=majorant` patches the LIBRARY's generated text (`let m = s.z * sigma;`, `let m = s.z * top;`
+  in the trackers); rewording those lines in `core/wgsl/majorant.ts` needs the patch in `main.ts` updated (it throws when
+  nothing matches). Its 'ray' check passes `forward` as the ray: keep it a unit vector, or `t` is not a world distance and
+  the medium looks |forward| times thinner on both sides (the twins still agree; only 4 of 384 tracks collided).
+- Sizing a test medium by the grid's PEAK value leaves a smoke plume nearly transparent (mean transmittance 0.99: the
+  peak is an outlier), and a Beer-Lambert check then has nothing to see. Size it from the rays' own density integrals
+  (demo 18 `runTrackerChecks`: optical depth 1.5 on the mean ray that meets the volume).
+- `scripts/check-wgsl-variants.mjs --only <text>` on the vendored-reader variants takes minutes per dozen on SwiftShader
+  at load 30: run it in the background, and do not wait on it before other work.

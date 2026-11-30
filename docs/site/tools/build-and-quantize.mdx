@@ -110,6 +110,9 @@ return vdbTransform(baked.image, { voxelSize: 0.05, worldOrigin: [0, 0, 0] });
 
 `vdbBrickMajorant(image, options)` builds the brick-majorant bounds the core's `majorant` WGSL profile walks (see
 [the WGSL module](/core/wgsl-module)); the pool builds the same bounds on the GPU with `pool.buildMajorant(id, options)`.
+`vdbValueRange(image, { outside })` is the exact range of the sampled field, for `pool.setValueMax`. The profile's CPU
+twins are here too: `vdbMajorantWalk` (the walk's segments), `vdbDeltaTrack` and `vdbRatioTrack` (the tracking helpers),
+in f32 in the shader's order, to check a kernel of your own or to tune brick sizes without a GPU.
 
 `vdbBrickAtlas(image, { resolution })` builds pmndrs/pathtracer's sparse brick atlas (its `volumes.gridLayout: 'atlas'`):
 occupied 8³ bricks stored as 9³ texels (each brick plus its trilinear apron) in a near-cubic block, and an indirection

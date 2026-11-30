@@ -50,9 +50,10 @@ describe("vdbModuleWgsl: every variant", () => {
   it("covers the K1.4a + K1.4b matrix (read/sample/march x 8 type sets (K7.H: + half, float+half) x slot/buffer x isActive, + nearest / outside zero) + K1.7a helpers + K3.2 nodeAverage + K3.7 levelSet + P1 majorant and lean", () => {
     const p1 = (v: (typeof VARIANTS)[number]) => v.options.profile === "majorant" || v.options.reader === "lean";
     expect(VARIANTS.filter((v) => !p1(v) && v.options.helpers === undefined)).toHaveLength(176);
-    expect(VARIANTS.filter((v) => v.options.helpers !== undefined)).toHaveLength(96);
-    // P1.3/P1.4: 7 majorant variants, P1.5: 2 lean read + 3 lean sample, each x 8 type sets x slot/buffer.
-    expect(VARIANTS.filter((v) => v.options.profile === "majorant")).toHaveLength(7 * 16);
+    expect(VARIANTS.filter((v) => !p1(v) && v.options.helpers !== undefined)).toHaveLength(96);
+    // P1.3/P1.4: 7 majorant variants, EX1f-b: 3 with the profile's helpers; P1.5: 2 lean read + 3 lean sample, each x 8 type sets x slot/buffer.
+    expect(VARIANTS.filter((v) => v.options.profile === "majorant")).toHaveLength(10 * 16);
+    expect(VARIANTS.filter((v) => v.options.profile === "majorant" && v.options.helpers !== undefined)).toHaveLength(3 * 16);
     expect(VARIANTS.filter((v) => v.options.profile !== "majorant" && v.options.reader === "lean")).toHaveLength(5 * 16);
   });
 
@@ -506,6 +507,28 @@ describe("vdbCheckModule", () => {
     expect(() => vdbCheckModule({ types: ["fpn"], layoutVersion: 1 }, options)).toThrow(/every type the host may add/);
     expect(() => vdbCheckModule({ types: ["fpn"], layoutVersion: 1 }, options)).toThrow(/VDB_ALL_SCALAR_TYPES/);
     expect(() => vdbCheckModule({ types: ["fpn"], layoutVersion: 1 }, options)).toThrow(/rebuild the pipeline/);
+  });
+
+  it("EX1f-a: throws VDB_NO_STATS when a majorant module would walk a grid with an infinite global bound", () => {
+    const pool = (unboundedGrids: { id: number; hasStats: boolean; hasBrickMajorant: boolean }[]) => ({ types: ["float"] as const, layoutVersion: 1, unboundedGrids });
+    const m = (majorant: "brick" | "global" | "nodeMax") => ({ slot: CHECK_SLOT, types: ["float"], profile: "majorant", majorant } as const);
+    const bare = [{ id: 3, hasStats: false, hasBrickMajorant: false }];
+    const bricks = [{ id: 3, hasStats: false, hasBrickMajorant: true }];
+    for (const mode of ["brick", "global", "nodeMax"] as const) {
+      expect(() => vdbCheckModule(pool([]), m(mode))).not.toThrow();
+      expectCode(() => vdbCheckModule(pool(bare), m(mode)), "VDB_NO_STATS");
+    }
+    // Brick bounds cover the walk: only the global walk and nodeMax (stats or the global bound) still need one.
+    expect(() => vdbCheckModule(pool(bricks), m("brick"))).not.toThrow();
+    expectCode(() => vdbCheckModule(pool(bricks), m("global")), "VDB_NO_STATS");
+    expectCode(() => vdbCheckModule(pool(bricks), m("nodeMax")), "VDB_NO_STATS");
+    // A host bound of Infinity on a grid with stats: nodeMax walks on the stats.
+    expect(() => vdbCheckModule(pool([{ id: 1, hasStats: true, hasBrickMajorant: false }]), m("nodeMax"))).not.toThrow();
+    expect(() => vdbCheckModule(pool(bare), m("global"))).toThrow(/grid 3.*setValueMax.*vdbValueRange/s);
+    // Other profiles never walk a majorant; a pool-like object without the list is not checked.
+    expect(() => vdbCheckModule(pool(bare), { slot: CHECK_SLOT, types: ["float"], profile: "march" })).not.toThrow();
+    expect(() => vdbCheckModule(pool(bare), { types: ["float"] })).not.toThrow();
+    expect(() => vdbCheckModule({ types: ["float"], layoutVersion: 1 }, m("global"))).not.toThrow();
   });
 
   it("throws VDB_LAYOUT_MISMATCH on another layout version", () => {

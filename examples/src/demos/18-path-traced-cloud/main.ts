@@ -5,27 +5,30 @@
  *
  *   - one `VDBGridPool` holds the volumes (one storage buffer in the kernel, a grid id per volume);
  *   - `pool.buildMajorant(id, …)` builds, on the GPU, an upper bound of the density per brick of voxels;
- *   - a generated WGSL module with `profile: 'majorant'` gives the kernel `vdbMajorantInit` / `vdbMajorantNext`
- *     (segments of a ray, each with its bound) and `vdbSample` (the density at a point);
- *   - the kernel (shader.ts) does delta tracking for the bounces and ratio tracking for the shadow rays on them.
+ *   - a generated WGSL module with `profile: 'majorant'` and its tracking helpers gives the kernel a walk along a
+ *     ray (segments, each with its bound: `vdbMajorantInitWorld`) and the two trackers on it: `vdbDeltaTrack` for
+ *     the bounces and `vdbRatioTrack` for the shadow rays (shader.ts is what is left for the host to write).
  *
- * The "bounds" control swaps the bricks for the grid's one global bound (`pool.setMajorant(id, null)`: the same
- * module then walks a single segment). The image stays the same; the lookups per path do not, and the heat-map
- * views and the counters in the caption show it.
+ * The "bounds" control swaps the bricks for the grid's one global bound (`vdbMajorantInitGlobal`: the same module,
+ * the same pool, a flag in a uniform). The image stays the same; the lookups per path do not, and the heat-map
+ * views and the counters in the caption show it. "Colours" gives each colour channel its own extinction: the
+ * channels share one walk and one bound, the largest channel's.
  *
  * Files: shader.ts (the WGSL), tracer.ts (pipelines, bind groups, the per-frame recording), presenter.ts (canvas or
- * readback), checks.ts (`?test=1`: Beer-Lambert against the CPU sampler, a white furnace, bricks vs global).
+ * readback), checks.ts (`?test=1`: the trackers against the tools' CPU twins and against Beer-Lambert, a white
+ * furnace, the phase function, bricks vs global).
  *
  * Query: `?asset=wdas|smoke|sphere|bunny`, `?bounds=global|4|8|16|32|64`, `?view=image|steps|lookups|nulls`,
- * `?presentation=readback` (+ `?spp=N` samples before it shows, `?size=WxH`), `?still=1`, `?panel=0`,
- * `?test=1` (runs the checks into `__DEMO18__.info.checks`; `?mutate=majorant` breaks the kernel on purpose).
+ * `?phase=dual|hg`, `?tint=grey|warm|cool`, `?presentation=readback` (+ `?spp=N` samples before it shows,
+ * `?size=WxH`), `?still=1`, `?panel=0`, `?test=1` (runs the checks into `__DEMO18__.info.checks`, on `?asset=`
+ * and then on each of `?also=smoke,wdas`; `?mutate=majorant` breaks the trackers on purpose).
  */
 import "../webgpu-gate.js";
 import { fixtureUrl, HOSTED } from "../assets.js";
 import { VDBGridPool, vdbCheckModule, type VDBGridInfo } from "@pmndrs/vdb";
-import { NvdbFile, buildFromVdb, parseVdb } from "@pmndrs/vdb/tools";
+import { NvdbFile, buildFromVdb, parseVdb, vdbValueRange } from "@pmndrs/vdb/tools";
 import { MiB, PRESENTATION, STILL, fetchWithProgress, mountShowcase, params, probe, snapshotOf, type Control } from "../showcase-ui.js";
-import { runChecks } from "./checks.js";
+import { runChecks, runTrackerChecks, type TrackerChecks } from "./checks.js";
 import { createPresenter } from "./presenter.js";
 import { MAX_LOOKUPS, VIEWS, type View } from "./shader.js";
 import { MODULE_OPTIONS, PathTracer, type PathCounters, type TraceInput, type Vec3 } from "./tracer.js";
@@ -34,7 +37,7 @@ const ui = mountShowcase({
   number: "18",
   title: "Path-traced cloud",
   blurb:
-    "A small path tracer follows light through the cloud, bounce by bounce, and the picture clears up as samples add up. The library tells it how dense each brick of the cloud can be at most, so it steps over empty space and reads the cloud only where it has to. Set <b>bounds</b> to one global limit and watch the lookups per path climb.",
+    "A small path tracer follows light through the cloud, bounce by bounce, and the picture clears up as samples add up. The library tells it how dense each brick of the cloud can be at most, so it steps over empty space and reads the cloud only where it has to. Set <b>bounds</b> to one global limit and watch the lookups per path climb. <b>Colours</b> lets the cloud dim blue or red light more than the rest.",
   stateKey: "__DEMO18__",
 });
 const state = ui.state;
@@ -75,6 +78,16 @@ const BOUNDS: { value: Bounds; label: string; query: string }[] = [
   { value: "global", label: "one global limit", query: "global" },
 ];
 
+/** The phase function: two Henyey-Greenstein lobes (the froxel renderer's default: 0.8 forward, -0.3 back at a share of 0.2), or one. */
+const PHASES = { dual: { gBack: -0.3, back: 0.2 }, hg: { gBack: 0, back: 0 } } as const;
+type Phase = keyof typeof PHASES;
+/** Extinction per colour channel, relative to the densest one. */
+const TINTS: Record<string, { label: string; rgb: Vec3 }> = {
+  grey: { label: "all alike (white cloud)", rgb: [1, 1, 1] },
+  warm: { label: "blue dimmed most (warm shadows)", rgb: [0.45, 0.7, 1] },
+  cool: { label: "red dimmed most (cool shadows)", rgb: [1, 0.7, 0.45] },
+};
+
 /** A volume in the pool, with what the page needs to frame and scale it. */
 interface Volume {
   asset: Asset;
@@ -82,8 +95,8 @@ interface Volume {
   /** The NanoVDB image (kept for the CPU twin of `?test=1`). */
   image: Uint32Array;
   info: VDBGridInfo;
-  /** The bounds its majorant range holds now (`null`: not set yet). */
-  bounds: Bounds | null;
+  /** log2 of the brick size its majorant range holds now (`null`: no bricks built yet). */
+  bricks: number | null;
   center: Vec3;
   /** Its world box's longest side and diagonal. */
   side: number;
@@ -105,7 +118,10 @@ const look = {
   /** Optical depth through the volume's longest side at its peak density. */
   density: numberParam("density", 0), // 0: the volume's own default
   albedo: numberParam("albedo", 1),
-  anisotropy: numberParam("g", 0.7),
+  phase: (params.get("phase") === "hg" ? "hg" : "dual") as Phase,
+  /** Anisotropy of the (forward) lobe. */
+  anisotropy: numberParam("g", 0.8),
+  tint: params.get("tint") && TINTS[params.get("tint")!] ? params.get("tint")! : "grey",
   sunElevation: 38,
   sunAzimuth: 140,
   bounces: numberParam("bounces", 128),
@@ -155,16 +171,12 @@ async function main(): Promise<void> {
       image = buildFromVdb(grid);
     }
     // add() stages the image; the next pool.update(encoder) uploads it (and may grow the buffer).
-    let id = pool.add(image, { label: asset.key });
-    let info = pool.info(id);
-    if (!info.hasStats) throw new Error(`${asset.label}: the grid has no min/max statistics, so it has no global bound.`);
-    if (info.valueMax > Math.max(info.rootMax, 0)) {
-      // The pool's default global bound covers the tree's background too. The kernel's module reads 0 outside the
-      // grid's box (outside: 'zero'), so the largest stored value is enough, and a fair "one global limit".
-      pool.remove(id);
-      id = pool.add(image, { label: asset.key, valueMax: Math.max(info.rootMax, 0) });
-      info = pool.info(id);
-    }
+    const id = pool.add(image, { label: asset.key });
+    // The grid's one global bound. The pool's default, max(root max, background), is safe but can be loose (the fog
+    // sphere stores a background of 3 that no voxel holds); vdbValueRange reads the exact one for the field the
+    // kernel samples (0 outside the grid's box). It is a fair "one global limit" to compare the bricks with.
+    pool.setValueMax(id, vdbValueRange(image, { outside: "zero" }).max);
+    const info = pool.info(id);
     vdbCheckModule(pool, MODULE_OPTIONS); // throws if the kernel's module cannot decode this grid's type
     const { min, max } = info.worldBBox;
     const sides = [0, 1, 2].map((k) => max[k]! - min[k]!);
@@ -173,7 +185,7 @@ async function main(): Promise<void> {
       id,
       image,
       info,
-      bounds: null,
+      bricks: null,
       center: [0, 1, 2].map((k) => (min[k]! + max[k]!) / 2) as Vec3,
       side: Math.max(...sides),
       diagonal: Math.hypot(...sides),
@@ -184,14 +196,15 @@ async function main(): Promise<void> {
   }
 
   /**
-   * The bounds the walk uses. Bricks are built on the GPU by the next `pool.update(encoder)`, for the same
-   * `outside` as the module. Without a brick range the same module walks one segment with the grid's global bound.
+   * The bricks the walk uses, built on the GPU by the next `pool.update(encoder)` for the same `outside` as the
+   * module. "One global limit" changes nothing in the pool (the bricks stay as they are): the kernel starts that
+   * walk with `vdbMajorantInitGlobal`, which does not read them.
    */
   function applyBounds(volume: Volume, bounds: Bounds): void {
-    if (volume.bounds === bounds) return;
-    if (bounds === "global") pool.setMajorant(volume.id, null);
-    else pool.buildMajorant(volume.id, { brickLog2: Number(bounds), outside: "zero" });
-    volume.bounds = bounds;
+    const bricks = bounds === "global" ? (volume.bricks ?? 3) : Number(bounds);
+    if (volume.bricks === bricks) return;
+    pool.buildMajorant(volume.id, { brickLog2: bricks, outside: "zero" });
+    volume.bricks = bricks;
     volume.info = pool.info(volume.id);
   }
 
@@ -228,8 +241,9 @@ async function main(): Promise<void> {
       grid: volume.id,
       camera: { eye, right, up, forward, tanHalfFov: Math.tan(FOV / 2) },
       // "density" is an optical depth, so the same number looks alike on every volume, whatever its units
-      sigma: look.density / (volume.side * volume.peak),
-      anisotropy: look.anisotropy,
+      sigma: TINTS[look.tint]!.rgb.map((c) => (c * look.density) / (volume.side * volume.peak)) as Vec3,
+      phase: { g: look.anisotropy, ...PHASES[look.phase] },
+      bounds: look.bounds === "global" ? "global" : "bricks",
       albedo: look.albedo,
       toSun: [Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)],
       sun: SUN_COLOR.map((c) => c * SUN_STRENGTH) as Vec3,
@@ -281,14 +295,16 @@ async function main(): Promise<void> {
   function describe(): void {
     const info = volume.info;
     const dims = info.majorantDims;
-    const side = volume.bounds && volume.bounds !== "global" ? 2 ** Number(volume.bounds) : 0;
-    const bounds = dims && side ? `bricks of ${side}³ voxels, ${dims.join(" × ")} of them, built on the GPU` : "one global limit (no bricks)";
+    const side = 2 ** (volume.bricks ?? 0);
+    const bounds = look.bounds === "global" ? `one global limit (${info.valueMax.toPrecision(3)}; the bricks are not read)` : `bricks of ${side}³ voxels, ${dims?.join(" × ")} of them, built on the GPU`;
     const c = counters;
     state.info = {
       ...state.info,
       asset: volume.asset.key,
       gridType: info.type,
-      bounds: volume.bounds,
+      bounds: look.bounds,
+      phase: look.phase,
+      tint: look.tint,
       hasBrickMajorant: info.hasBrickMajorant,
       majorantBuilt: info.majorantBuilt,
       majorantDims: dims,
@@ -298,6 +314,7 @@ async function main(): Promise<void> {
       counters: c,
       poolBytes: pool.byteLength,
       poolVersion: pool.version,
+      poolRevision: pool.revision,
     };
     const scale = look.view === "image" ? "" : `\nheat map: black is 0, white is ${HEAT_MAX} or more per path (log scale)`;
     ui.stats(
@@ -342,6 +359,23 @@ async function main(): Promise<void> {
     );
     densityControl = ui.range("density", "density", 2, 400, 1, look.density, (v) => ((look.density = v), changed()));
     ui.range("albedo", "albedo", 0.5, 1, 0.01, look.albedo, (v) => ((look.albedo = v), changed()));
+    ui.select(
+      "tint",
+      "colours",
+      Object.entries(TINTS).map(([value, t]) => ({ value, label: t.label })),
+      look.tint,
+      (v) => ((look.tint = v), changed()),
+    );
+    ui.select<Phase>(
+      "phase",
+      "scattering",
+      [
+        { value: "dual", label: "two lobes (forward, and a little back)" },
+        { value: "hg", label: "one lobe (Henyey-Greenstein)" },
+      ],
+      look.phase,
+      (v) => ((look.phase = v), changed()),
+    );
     ui.range("anisotropy", "anisotropy", -0.5, 0.95, 0.01, look.anisotropy, (v) => ((look.anisotropy = v), changed()));
     ui.range("elevation", "sun elevation", -10, 90, 1, look.sunElevation, (v) => ((look.sunElevation = v), changed()), (v) => `${v}°`);
     ui.range("azimuth", "sun azimuth", -180, 180, 1, look.sunAzimuth, (v) => ((look.sunAzimuth = v), changed()), (v) => `${v}°`);
@@ -413,25 +447,38 @@ async function main(): Promise<void> {
 
   if (TEST) {
     //* `?test=1`: the correctness checks (checks.ts), then one more image for the screenshot.
-    const checks = await runChecks({
-      tracer,
-      volume,
-      base: traceInput(),
-      samples: numberParam("checkSpp", 16),
-      setBounds: (bounds) => applyBounds(volume, bounds === "bricks" ? "3" : "global"),
-      // one sample per submit: each sample's uniforms are written to the queue
-      sample: async (input) => {
-        const encoder = device.createCommandEncoder({ label: "demo-18 check" });
-        pool.update(encoder);
-        tracer.trace(encoder, input);
-        device.queue.submit([encoder.finish()]);
-        return (await tracer.counters())!;
-      },
-    });
+    // one sample per submit: each sample's uniforms are written to the queue
+    const sample = async (input: TraceInput): Promise<PathCounters> => {
+      const encoder = device.createCommandEncoder({ label: "demo-18 check" });
+      pool.update(encoder);
+      tracer.trace(encoder, input);
+      device.queue.submit([encoder.finish()]);
+      return (await tracer.counters())!;
+    };
+    const samples = numberParam("checkSpp", 16);
+    const only = params.get("checks") === "trackers";
+    const checks = only ? null : await runChecks({ tracer, volume, base: traceInput(), samples, sample });
+    // The trackers on every volume asked for (one kernel, one pool: the other volumes are just more grid ids).
+    const trackers: Record<string, TrackerChecks> = {};
+    for (const key of [volume.asset.key, ...(params.get("also") ?? "").split(",").filter(Boolean)]) {
+      const asset = ASSETS.find((a) => a.key === key);
+      if (!asset || trackers[key] || !(await probe(asset.url))) continue;
+      const v = await loadVolume(asset);
+      applyBounds(v, "3");
+      frameVolume(v);
+      orbit.distance = 0.8 * v.diagonal;
+      const saved = volume;
+      volume = v;
+      trackers[key] = await runTrackerChecks({ tracer, volume: v, base: traceInput(), samples, sample });
+      volume = saved;
+    }
+    frameVolume(volume);
+    orbit.distance = 0.8 * volume.diagonal;
+    ui.status("");
     restart = true;
     for (let i = 0; i < numberParam("spp", 8); i++) await renderFrame({ present: false });
     await renderFrame({ sample: false });
-    state.info = { ...state.info, checks, snapshot: presenter.last ? snapshotOf(presenter.last, canvas.width, canvas.height) : null };
+    state.info = { ...state.info, checks, trackers, snapshot: presenter.last ? snapshotOf(presenter.last, canvas.width, canvas.height) : null };
     (state as unknown as { done: boolean }).done = true;
   } else if (PRESENTATION === "direct" && !STILL) {
     // Progressive: one sample per pixel per animation frame, until the image is done.
@@ -471,15 +518,16 @@ async function main(): Promise<void> {
 }
 
 /**
- * `?test=1&mutate=majorant`: halves the bound the trackers use, so tentative collisions miss real density. The
- * e2e runs it to prove the checks can fail (delta tracking is biased by any bound that is too small).
+ * `?test=1&mutate=majorant`: halves the bound the library's trackers use (a patch of the generated module's text),
+ * so tentative collisions miss real density. The e2e runs it to prove the checks can fail: delta tracking is biased
+ * by any bound that is too small, and neither tracker follows its CPU twin any more.
  */
 function mutation(): ((wgsl: string) => string) | undefined {
   const name = params.get("mutate");
   if (!name) return undefined;
   if (name !== "majorant") throw new Error(`unknown ?mutate=${name}`);
   return (wgsl) => {
-    const patched = wgsl.replaceAll("let majorant = segment.z * sigma;", "let majorant = segment.z * sigma * 0.5;");
+    const patched = wgsl.replaceAll("let m = s.z * sigma;", "let m = s.z * sigma * 0.5;").replaceAll("let m = s.z * top;", "let m = s.z * top * 0.5;");
     if (patched === wgsl) throw new Error("?mutate=majorant matched nothing in the kernel");
     return patched;
   };

@@ -44,6 +44,9 @@ export type {
   TreeRegion,
   Vec3,
 } from "./cpu/march.js";
+// K3.7c-b2: the decimator with its operation counts (and the triangle cache switch, for before / after counts).
+export { vdbLevelSetMeshDecimateStats, vdbLevelSetMeshHardBound } from "./cpu/mesh-decimate.js";
+export type { VDBLevelSetMeshDecimateStats } from "./cpu/mesh-decimate.js";
 // P1.3 / P1.4: twin of the majorant WGSL profile.
 export { brickMajorantLayout, majorantWalk } from "./cpu/majorant.js";
 export type { BrickMajorantLayout, MajorantSegment, MajorantWalkOptions } from "./cpu/majorant.js";

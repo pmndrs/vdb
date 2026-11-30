@@ -25,8 +25,12 @@
  * `vdbMajorantMinimum(&it)` is the lower bound of the segment the last `vdbMajorantNext` returned: the
  * brick minimum when the range carries minima, else 0 (a minorant of a non-negative field).
  *
- * CPU twin: `tools` `majorantWalk` (internal). Axis-parallel rays: a direction component below 1e-20 in
+ * CPU twin: `tools` `vdbMajorantWalk`. Axis-parallel rays: a direction component below 1e-20 in
  * magnitude never divides (WGSL may assume no infinities; CLAUDE.md Traps).
+ *
+ * Opt-in helpers (EX1f-b, {@link majorantHelpersWgsl}): `vdbMajorantInitWorld`, `vdbMajorantInitGlobal`,
+ * `vdbDeltaTrack`, `vdbRatioTrack`. With a tracker the iterator also keeps the ray (`o`, `d`), so a
+ * tracker takes only the iterator and an accessor.
  */
 import type { ApiOptions } from "./api.js";
 
@@ -50,12 +54,27 @@ const CLIP = `fn vdb_maj_clip(lo: vec3f, hi: vec3f, o: vec3f, d: vec3f, t0: f32,
     return t;
 }`;
 
+/** Whether a tracking helper is listed: the iterator then keeps the index-space ray. */
+function tracks(o: ApiOptions): boolean {
+  return o.helpers.includes("deltaTrack") || o.helpers.includes("ratioTrack");
+}
+
+/** The record's global bound and the sampler's support clip, as WGSL expressions of `g`, `o`, `d`, `tMin`, `tMax`. */
+function globalParts(o: ApiOptions): { vmax: string; support: string } {
+  const pad = o.sampler === "nearest" ? "0.5" : "1.0";
+  return {
+    vmax: o.outside === "zero" ? "max(bitcast<f32>(vdb_rec(g, VDB_REC_VALUE_MAX)), 0.0)" : "bitcast<f32>(vdb_rec(g, VDB_REC_VALUE_MAX))",
+    support: `vdb_maj_clip(vec3f(vdbIndexMin(g)) - vec3f(${pad}), vec3f(vdbIndexMax(g)) + vec3f(${pad}), o, d, tMin, tMax)`,
+  };
+}
+
 /** The majorant layer for the normalized options (`o.majorant`, `o.minima`, `o.sampler`, `o.outside`). */
 export function majorantWgsl(o: ApiOptions): string {
   const zero = o.outside === "zero";
-  const pad = o.sampler === "nearest" ? "0.5" : "1.0";
-  const vmax = zero ? "max(bitcast<f32>(vdb_rec(g, VDB_REC_VALUE_MAX)), 0.0)" : "bitcast<f32>(vdb_rec(g, VDB_REC_VALUE_MAX))";
-  const support = `vdb_maj_clip(vec3f(vdbIndexMin(g)) - vec3f(${pad}), vec3f(vdbIndexMax(g)) + vec3f(${pad}), o, d, tMin, tMax)`;
+  const { vmax, support } = globalParts(o);
+  // EX1f-b: with a tracker the brick / global iterator keeps the ray (the nodeMax one always has it).
+  const ray = tracks(o) ? "\n    o: vec3f,\n    d: vec3f," : "";
+  const setRay = tracks(o) ? "\n    it.o = o;\n    it.d = d;" : "";
   const parts = [
     CLIP,
     `fn vdbMajorantGlobal(g: u32) -> f32 {
@@ -155,7 +174,7 @@ export function majorantWgsl(o: ApiOptions): string {
     parts.push(`struct VdbMajorantIter {
     t: f32,
     te: f32,
-    vmax: f32,${fields}${lo}
+    vmax: f32,${fields}${ray}${lo}
 }`);
     const brickInit = brick
       ? `
@@ -197,7 +216,7 @@ export function majorantWgsl(o: ApiOptions): string {
     if !vdb_live(g) {
         return it;
     }
-    it.vmax = ${vmax};${brickInit}
+    it.vmax = ${vmax};${setRay}${brickInit}
     let c = ${support};${brick ? "\n    it.mode = 1u;" : ""}
     it.t = c.x;
     it.te = c.y;
@@ -263,4 +282,161 @@ export function majorantWgsl(o: ApiOptions): string {
 }`);
   }
   return parts.join("\n");
+}
+
+/**
+ * The `majorant` profile's opt-in helpers (EX1f-b), emitted after the layer in this order. None is emitted unless
+ * listed, so a module without them keeps its bytes.
+ *
+ * - `'majorantWorld'`: `vdbMajorantInitWorld(g, o, d, tMin, tMax)`, `vdbMajorantInit` for a world-space ray (the
+ *   record's world-to-index affine; `d` is not renormalized, so `t` stays the caller's world parameter).
+ * - `'majorantGlobal'` (`'brick'` and `'global'`): `vdbMajorantInitGlobal(g, o, d, tMin, tMax)`, the one-segment walk
+ *   on the grid's global bound whatever brick bounds it has: bricks or the global bound picked per ray at run time
+ *   in one module.
+ * - `'deltaTrack'`: `vdbDeltaTrack(it, acc, sigma, maxLookups) -> VdbCollision`, delta (Woodcock) tracking over the
+ *   rest of the walk: the next real collision of the medium with extinction `sigma * vdbSample`.
+ * - `'ratioTrack'`: `vdbRatioTrack(it, acc, sigma, cutoff, maxLookups) -> VdbTransmittance`, ratio tracking over the
+ *   rest of the walk: an unbiased transmittance per channel for the extinctions `sigma.rgb * vdbSample`, with the
+ *   majorant of the largest channel; below `cutoff` (its largest channel) the estimate plays Russian roulette: it
+ *   survives with probability `w / cutoff` and is scaled so that its largest channel is exactly `cutoff` (assigned,
+ *   not multiplied: a product one ulp under `cutoff` would play again at the next collision on some GPUs only).
+ *
+ * The trackers draw uniform numbers in [0, 1) from the host's function `o.random` (the module option `random`: the
+ * name of a `fn name() -> f32` the host declares in the same shader), in this order: per tentative collision one for
+ * the distance, then (delta) one for the accept test, or (ratio) one when the roulette plays. CPU twins: `tools`
+ * `vdbDeltaTrack` / `vdbRatioTrack` (same draws, f32 in this evaluation order).
+ */
+export function majorantHelpersWgsl(o: ApiOptions): string[] {
+  const out: string[] = [];
+  const has = (h: ApiOptions["helpers"][number]): boolean => o.helpers.includes(h);
+  if (has("majorantWorld")) {
+    out.push(`fn vdbMajorantInitWorld(g: u32, o: vec3f, d: vec3f, tMin: f32, tMax: f32) -> VdbMajorantIter {
+    return vdbMajorantInit(g, vdbWorldToIndex(g, o), vdbWorldToIndexDir(g, d), tMin, tMax);
+}`);
+  }
+  if (has("majorantGlobal")) {
+    const { vmax, support } = globalParts(o);
+    out.push(
+      o.majorant === "brick"
+        ? `fn vdbMajorantInitGlobal(g: u32, o: vec3f, d: vec3f, tMin: f32, tMax: f32) -> VdbMajorantIter {
+    var it: VdbMajorantIter;
+    it.t = tMin;
+    it.te = tMin;
+    if !vdb_live(g) {
+        return it;
+    }
+    it.vmax = ${vmax};${tracks(o) ? "\n    it.o = o;\n    it.d = d;" : ""}
+    let c = ${support};
+    it.mode = 1u;
+    it.t = c.x;
+    it.te = c.y;
+    return it;
+}`
+        : `fn vdbMajorantInitGlobal(g: u32, o: vec3f, d: vec3f, tMin: f32, tMax: f32) -> VdbMajorantIter {
+    return vdbMajorantInit(g, o, d, tMin, tMax);
+}`,
+    );
+  }
+  const rand = `${o.random ?? "vdbRandomMissing"}()`;
+  if (has("deltaTrack")) {
+    out.push(
+      `struct VdbCollision {
+    t: f32,
+    density: f32,
+    hit: bool,
+    truncated: bool,
+    steps: u32,
+    lookups: u32,
+}`,
+      `fn vdbDeltaTrack(it: ptr<function, VdbMajorantIter>, acc: ptr<function, VdbAccessor>, sigma: f32, maxLookups: u32) -> VdbCollision {
+    var r = VdbCollision((*it).t, 0.0, false, false, 0u, 0u);
+    let o = (*it).o;
+    let d = (*it).d;
+    loop {
+        let s = vdbMajorantNext(it);
+        if s.y <= s.x {
+            break;
+        }
+        r.steps += 1u;
+        r.t = s.y;
+        let m = s.z * sigma;
+        if m <= 0.0 {
+            continue;
+        }
+        var t = s.x;
+        loop {
+            t -= log(1.0 - ${rand}) / m;
+            if t >= s.y {
+                break;
+            }
+            if r.lookups >= maxLookups {
+                r.t = t;
+                r.truncated = true;
+                return r;
+            }
+            r.lookups += 1u;
+            let v = vdbSample(acc, o + d * t);
+            if ${rand} * m < v * sigma {
+                r.t = t;
+                r.density = v;
+                r.hit = true;
+                return r;
+            }
+        }
+    }
+    return r;
+}`,
+    );
+  }
+  if (has("ratioTrack")) {
+    out.push(
+      `struct VdbTransmittance {
+    value: vec3f,
+    truncated: bool,
+    steps: u32,
+    lookups: u32,
+}`,
+      `fn vdbRatioTrack(it: ptr<function, VdbMajorantIter>, acc: ptr<function, VdbAccessor>, sigma: vec3f, cutoff: f32, maxLookups: u32) -> VdbTransmittance {
+    var r = VdbTransmittance(vec3f(1.0), false, 0u, 0u);
+    let o = (*it).o;
+    let d = (*it).d;
+    let top = max(sigma.x, max(sigma.y, sigma.z));
+    loop {
+        let s = vdbMajorantNext(it);
+        if s.y <= s.x {
+            break;
+        }
+        r.steps += 1u;
+        let m = s.z * top;
+        if m <= 0.0 {
+            continue;
+        }
+        var t = s.x;
+        loop {
+            t -= log(1.0 - ${rand}) / m;
+            if t >= s.y {
+                break;
+            }
+            if r.lookups >= maxLookups {
+                r.truncated = true;
+                return r;
+            }
+            r.lookups += 1u;
+            let v = vdbSample(acc, o + d * t);
+            r.value *= vec3f(1.0) - sigma * (v / m);
+            let w = max(r.value.x, max(r.value.y, r.value.z));
+            if w < cutoff || w <= 0.0 {
+                if ${rand} * cutoff >= w {
+                    r.value = vec3f(0.0);
+                    return r;
+                }
+                r.value = select(r.value * (cutoff / w), vec3f(cutoff), r.value >= vec3f(w));
+            }
+        }
+    }
+    return r;
+}`,
+    );
+  }
+  return out;
 }

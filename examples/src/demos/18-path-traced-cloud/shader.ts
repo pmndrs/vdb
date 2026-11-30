@@ -1,22 +1,26 @@
 /**
  * Demo 18's own WGSL: a volumetric path tracer in one compute kernel, and the pass that shows its accumulation.
- * The `@pmndrs/vdb` module (`vdbModuleWgsl`, profile `majorant`) is prepended to `TRACE_WGSL` by tracer.ts; everything
- * the kernel knows about the grid goes through six of its functions:
+ * The `@pmndrs/vdb` module (`vdbModuleWgsl`, profile `majorant` with its tracking helpers) is prepended to
+ * `TRACE_WGSL` by tracer.ts. Everything the kernel knows about the grid goes through five of its functions:
  *
- *   vdbWorldToIndex / vdbWorldToIndexDir   the ray in the grid's index space
- *   vdbMajorantInit / vdbMajorantNext      segments of the ray with an upper bound of the density on each
- *   vdbAccessorInit / vdbSample            the trilinear density at a point
+ *   vdbAccessorInit                               a reader of one grid (it remembers the last leaf it touched)
+ *   vdbMajorantInitWorld / vdbMajorantInitGlobal  a walk along a ray: segments with an upper bound of the density on
+ *                                                 each, from the grid's bricks or from its one global bound
+ *   vdbDeltaTrack                                 where does the ray collide next?
+ *   vdbRatioTrack                                 how much light gets through, per colour channel?
  *
- * Delta tracking (where does the path collide next?) and ratio tracking (how much light gets through?) both walk the
- * majorant segments and look the density up only at tentative collisions. A tight bound means few wasted lookups:
- * the kernel counts them so the page can show brick majorants against one global bound.
+ * The trackers look the density up only at tentative collisions, and a tight bound means few wasted lookups: they
+ * report their steps and lookups, so the page can show brick bounds against the global one. They draw their random
+ * numbers from this kernel's own `rand()` (the module option `random: 'rand'`).
  *
  * The methods are the textbook ones: delta (Woodcock) tracking, ratio tracking (Novák et al., "Residual ratio
- * tracking", 2014) and Henyey-Greenstein sampling as in "Physically Based Rendering" (4th edition, chapter 11).
+ * tracking", 2014), spectral tracking with one majorant for all channels (Kutz et al., 2017, in the simple form a
+ * shared density grid allows) and Henyey-Greenstein sampling as in "Physically Based Rendering" (4th edition,
+ * chapter 11).
  */
 
-/** Bytes of the `Frame` uniform (11 vec4s). */
-export const FRAME_BYTES = 176;
+/** Bytes of the `Frame` uniform (13 vec4s). */
+export const FRAME_BYTES = 208;
 /** Floats per pixel in the accumulation buffer: the radiance sum (+ luminance squared), then four counters. */
 export const PIXEL_FLOATS = 8;
 /** The frame's counter totals: 16 buckets (rows by `y & 15`) of 4 u32 sums, so no sum can pass 2^32. */
@@ -24,20 +28,27 @@ export const TOTAL_BUCKETS = 16;
 export const TOTALS_BYTES = TOTAL_BUCKETS * 4 * 4;
 /** A path stops after this many density lookups (a guard against a frame that never ends; counted as truncated). */
 export const MAX_LOOKUPS = 32768;
+/** Shadow rays play Russian roulette once less than this share of the light is left. */
+export const SHADOW_CUTOFF = 0.02;
+/** What the kernel computes per pixel: a path, or one of the checks of `?test=1` (checks.ts). */
+export const MODES = ["path", "transmittance", "phase", "ray"] as const;
+export type Mode = (typeof MODES)[number];
 
 export const TRACE_WGSL = /* wgsl */ `
 struct Frame {
-    eye: vec4f,      // xyz: camera position; w: tan(fov / 2)
-    right: vec4f,    // xyz: camera right; w: aspect (width / height)
-    up: vec4f,       // xyz: camera up; w: extinction per world unit at grid value 1
-    forward: vec4f,  // xyz: camera forward; w: Henyey-Greenstein anisotropy g
-    toSun: vec4f,    // xyz: unit vector toward the sun; w: single-scattering albedo
-    sun: vec4f,      // rgb: the sun's irradiance
-    zenith: vec4f,   // rgb: sky radiance straight up
-    horizon: vec4f,  // rgb: sky radiance at the horizon
-    ground: vec4f,   // rgb: radiance from below the horizon
-    size: vec4u,     // x, y: image size; z: index of this sample; w: seed
-    opts: vec4u,     // x: grid id in the pool; y: most scattering events per path; z: 1 = transmittance check; w: 1 = jitter
+    eye: vec4f,         // xyz: camera position; w: tan(fov / 2)
+    right: vec4f,       // xyz: camera right; w: aspect (width / height)
+    up: vec4f,          // xyz: camera up; w: single-scattering albedo
+    forward: vec4f,     // xyz: camera forward
+    toSun: vec4f,       // xyz: unit vector toward the sun
+    sun: vec4f,         // rgb: the sun's irradiance
+    zenith: vec4f,      // rgb: sky radiance straight up
+    horizon: vec4f,     // rgb: sky radiance at the horizon
+    ground: vec4f,      // rgb: radiance from below the horizon
+    extinction: vec4f,  // rgb: extinction per world unit at grid value 1, per colour channel
+    phase: vec4f,       // x: g of the forward lobe; y: g of the back lobe; z: the back lobe's share (0: one lobe)
+    size: vec4u,        // x, y: image size; z: index of this sample; w: seed
+    opts: vec4u,        // x: grid id in the pool; y: most scattering events per path; z: mode; w: bit 0 jitter, bit 1 global bound
 }
 
 struct Pixel {
@@ -55,8 +66,8 @@ struct Totals {
 
 const PI = 3.14159265358979;
 const FAR = 1e30;
-const ESCAPED = -1.0;
 const MAX_LOOKUPS = ${MAX_LOOKUPS}u;
+const SHADOW_CUTOFF = ${SHADOW_CUTOFF};
 
 // What this path cost, for the debug views.
 var<private> majorantSteps: u32;
@@ -78,115 +89,80 @@ fn seedRandom(pixel: u32, sampleIndex: u32, seed: u32) {
     rngState = pcg(pixel + pcg(sampleIndex + pcg(seed)));
 }
 
-// Uniform in [0, 1).
+// Uniform in [0, 1). The library's trackers call it too (module option random: 'rand').
 fn rand() -> f32 {
     rngState = rngState * 747796405u + 2891336453u;
     let w = ((rngState >> ((rngState >> 28u) + 4u)) ^ rngState) * 277803737u;
     return f32(((w >> 22u) ^ w) >> 8u) * (1.0 / 16777216.0);
 }
 
-// ---------------------------------------------------------------------------------------------- tracking
+// ---------------------------------------------------------------------------------------------- the two trackers
 
-// Delta tracking: the distance along the world ray (o, d) to the next real collision, or ESCAPED.
-fn nextCollision(o: vec3f, d: vec3f) -> f32 {
-    let grid = frame.opts.x;
-    let sigma = frame.up.w;
-    // The walk and the samples are in index space. d is not renormalized, so t stays a world distance.
-    let oIndex = vdbWorldToIndex(grid, o);
-    let dIndex = vdbWorldToIndexDir(grid, d);
-    var accessor = vdbAccessorInit(grid);
-    var walk = vdbMajorantInit(grid, oIndex, dIndex, 0.0, FAR);
-    loop {
-        let segment = vdbMajorantNext(&walk);      // (t0, t1, bound): every sample on [t0, t1) is <= bound
-        if segment.y <= segment.x {
-            break;                                 // the ray left the grid
-        }
-        majorantSteps += 1u;
-        let majorant = segment.z * sigma;
-        if majorant <= 0.0 {
-            continue;                              // an empty brick: crossed without a single lookup
-        }
-        var t = segment.x;
-        loop {
-            t -= log(1.0 - rand()) / majorant;     // a tentative collision of the bounding medium
-            if t >= segment.y {
-                break;                             // it fell past this segment: go on with the next bound
-            }
-            if densityLookups >= MAX_LOOKUPS {
-                truncated = 1u;
-                return ESCAPED;
-            }
-            densityLookups += 1u;
-            let density = vdbSample(&accessor, oIndex + dIndex * t) * sigma;
-            if rand() * majorant < density {
-                return t;                          // a real collision
-            }
-            // otherwise a null collision: nothing happened, keep going
-        }
-    }
-    return ESCAPED;
+fn largest(v: vec3f) -> f32 {
+    return max(v.x, max(v.y, v.z));
 }
 
-// Ratio tracking: an unbiased estimate of the transmittance along the world ray (o, d) to infinity.
-fn transmittance(o: vec3f, d: vec3f) -> f32 {
+// The walk along the world ray (o, d): the grid's bricks, or its one global bound when the page asks for it. The
+// direction is not renormalized in the grid's index space, so the walk's t stays a world distance.
+fn startWalk(o: vec3f, d: vec3f) -> VdbMajorantIter {
     let grid = frame.opts.x;
-    let sigma = frame.up.w;
-    let oIndex = vdbWorldToIndex(grid, o);
-    let dIndex = vdbWorldToIndexDir(grid, d);
-    var accessor = vdbAccessorInit(grid);
-    var walk = vdbMajorantInit(grid, oIndex, dIndex, 0.0, FAR);
-    var through = 1.0;
-    loop {
-        let segment = vdbMajorantNext(&walk);
-        if segment.y <= segment.x {
-            break;
-        }
-        majorantSteps += 1u;
-        let majorant = segment.z * sigma;
-        if majorant <= 0.0 {
-            continue;
-        }
-        var t = segment.x;
-        loop {
-            t -= log(1.0 - rand()) / majorant;
-            if t >= segment.y {
-                break;
-            }
-            if densityLookups >= MAX_LOOKUPS {
-                truncated = 1u;
-                return through;
-            }
-            densityLookups += 1u;
-            let density = vdbSample(&accessor, oIndex + dIndex * t) * sigma;
-            through *= 1.0 - density / majorant;   // the share of this tentative collision that is null
-            if through < 0.02 {
-                // Russian roulette: stop most rays that carry almost nothing, without bias.
-                if rand() * 0.02 >= through {
-                    return 0.0;
-                }
-                through = 0.02;
-            }
-        }
+    if (frame.opts.w & 2u) != 0u {
+        return vdbMajorantInitGlobal(grid, vdbWorldToIndex(grid, o), vdbWorldToIndexDir(grid, d), 0.0, FAR);
     }
-    return through;
+    return vdbMajorantInitWorld(grid, o, d, 0.0, FAR);
+}
+
+fn count(steps: u32, lookups: u32, cut: bool) {
+    majorantSteps += steps;
+    densityLookups += lookups;
+    truncated |= u32(cut);
+}
+
+// Delta tracking: the next collision of the ray with the medium of the densest colour channel.
+fn nextCollision(acc: ptr<function, VdbAccessor>, o: vec3f, d: vec3f) -> VdbCollision {
+    var walk = startWalk(o, d);
+    let hit = vdbDeltaTrack(&walk, acc, largest(frame.extinction.rgb), MAX_LOOKUPS - min(densityLookups, MAX_LOOKUPS));
+    count(hit.steps, hit.lookups, hit.truncated);
+    return hit;
+}
+
+// Ratio tracking: an unbiased estimate of how much light gets through along the ray to infinity, per channel.
+fn transmittance(acc: ptr<function, VdbAccessor>, o: vec3f, d: vec3f) -> vec3f {
+    var walk = startWalk(o, d);
+    let through = vdbRatioTrack(&walk, acc, frame.extinction.rgb, SHADOW_CUTOFF, MAX_LOOKUPS - min(densityLookups, MAX_LOOKUPS));
+    count(through.steps, through.lookups, through.truncated);
+    return through.value;
 }
 
 // ---------------------------------------------------------------------------------------------- phase function, sky
 
-// Henyey-Greenstein; cosTheta is between the direction of travel before and after the scattering.
-fn phase(cosTheta: f32, g: f32) -> f32 {
+fn henyeyGreenstein(cosTheta: f32, g: f32) -> f32 {
     let k = 1.0 + g * g - 2.0 * g * cosTheta;
     return (1.0 - g * g) / (4.0 * PI * k * sqrt(k));
 }
 
-// A new direction of travel drawn from the phase function around the old one, w.
-fn samplePhase(w: vec3f, g: f32) -> vec3f {
-    let u = rand();
-    var cosTheta = 1.0 - 2.0 * u;
-    if abs(g) > 1e-3 {
-        let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
-        cosTheta = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+// One or two Henyey-Greenstein lobes; cosTheta is between the direction of travel before and after the scattering.
+fn phase(cosTheta: f32) -> f32 {
+    return mix(henyeyGreenstein(cosTheta, frame.phase.x), henyeyGreenstein(cosTheta, frame.phase.y), frame.phase.z);
+}
+
+// The cosine of a scattering angle drawn from the phase function: pick a lobe, then invert its distribution.
+fn samplePhaseCosine() -> f32 {
+    var g = frame.phase.x;
+    if rand() < frame.phase.z {
+        g = frame.phase.y;
     }
+    let u = rand();
+    if abs(g) < 1e-3 {
+        return 1.0 - 2.0 * u;
+    }
+    let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+    return clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+}
+
+// A new direction of travel around the old one, w.
+fn samplePhase(w: vec3f) -> vec3f {
+    let cosTheta = samplePhaseCosine();
     let sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
     let phi = 2.0 * PI * rand();
     let helper = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(w.x) > 0.9);
@@ -206,39 +182,55 @@ fn sky(d: vec3f) -> vec3f {
 // ---------------------------------------------------------------------------------------------- one path
 
 fn tracePath(origin: vec3f, direction: vec3f) -> vec3f {
-    let g = frame.forward.w;
-    let albedo = frame.toSun.w;
+    let albedo = frame.up.w;
     let toSun = frame.toSun.xyz;
+    // The channels share the density grid, so one walk serves all three: collisions are found for the densest
+    // channel, and each is a real one for channel c with this probability (1 for a grey medium).
+    let real = frame.extinction.rgb / largest(frame.extinction.rgb);
+    var acc = vdbAccessorInit(frame.opts.x);
     var o = origin;
     var d = direction;
     var radiance = vec3f(0.0);
-    var throughput = 1.0;
+    var throughput = vec3f(1.0);
     loop {
-        let t = nextCollision(o, d);
-        if t == ESCAPED {
+        let hit = nextCollision(&acc, o, d);
+        if !hit.hit {
             if truncated == 0u {
                 radiance += throughput * sky(d);   // the path left the cloud: it sees the sky
             }
             break;
         }
+        o += d * hit.t;
+        // Scatter, or pass through (a null collision for the thinner channels)? One choice for the whole path,
+        // weighted so that every channel keeps its own expectation.
+        let scattered = throughput * real * albedo;
+        let passed = throughput * (vec3f(1.0) - real);
+        if largest(scattered) + largest(passed) <= 0.0 {
+            break;                                 // nothing left to carry (albedo 0)
+        }
+        let chance = largest(scattered) / (largest(scattered) + largest(passed));
+        if chance < 1.0 && rand() >= chance {
+            throughput = passed / (1.0 - chance);
+            continue;
+        }
+        throughput = scattered / chance;
         if scatterEvents >= frame.opts.y {
             truncated = 1u;                        // the bounce limit: the light this path would still gather is lost
             break;
         }
         scatterEvents += 1u;
-        o += d * t;
-        throughput *= albedo;
         // Sunlight scattered toward us here, dimmed by the cloud between this point and the sun.
         if any(frame.sun.rgb > vec3f(0.0)) {
-            radiance += throughput * phase(dot(d, toSun), g) * transmittance(o, toSun) * frame.sun.rgb;
+            radiance += throughput * phase(dot(d, toSun)) * transmittance(&acc, o, toSun) * frame.sun.rgb;
         }
-        d = samplePhase(d, g);
+        d = samplePhase(d);
         // Russian roulette on absorbing media, once the path is long.
-        if scatterEvents > 8u && throughput < 0.25 {
-            if rand() >= throughput * 4.0 {
+        let weight = largest(throughput);
+        if scatterEvents > 8u && weight < 0.25 {
+            if rand() * 0.25 >= weight {
                 break;
             }
-            throughput = 0.25;
+            throughput *= 0.25 / weight;
         }
     }
     return radiance;
@@ -259,7 +251,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
 
     // The camera ray through a random point of the pixel.
     var inPixel = vec2f(0.5);
-    if frame.opts.w != 0u {
+    if (frame.opts.w & 1u) != 0u {
         inPixel = vec2f(rand(), rand());
     }
     let ndc = (vec2f(id.xy) + inPixel) / vec2f(size) * 2.0 - 1.0;
@@ -267,16 +259,33 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     let d = normalize(frame.forward.xyz + frame.right.xyz * (ndc.x * tanHalf * frame.right.w) - frame.up.xyz * (ndc.y * tanHalf));
 
     var value: vec4f;
-    if frame.opts.z == 1u {
-        // The check of ?test=1: both trackers on the camera ray. r: ratio tracking; g: 1 when delta tracking
-        // finds no collision (a coin whose chance of heads is that same transmittance).
-        let ratio = transmittance(frame.eye.xyz, d);
-        let free = f32(nextCollision(frame.eye.xyz, d) == ESCAPED);
-        value = vec4f(ratio, free, 0.0, 0.0);
-    } else {
+    let mode = frame.opts.z;
+    if mode == 0u {
         let radiance = tracePath(frame.eye.xyz, d);
         let luminance = dot(radiance, vec3f(0.2126, 0.7152, 0.0722));
         value = vec4f(radiance, luminance * luminance);
+    } else if mode == 2u {
+        // Check of the phase function: the sampled cosine and its square, and the density's integral and mean
+        // cosine by uniform sampling of the sphere (checks.ts knows what each must average to).
+        let c = samplePhaseCosine();
+        let u = 1.0 - 2.0 * rand();
+        value = vec4f(c, c * c, 4.0 * PI * phase(u), 4.0 * PI * phase(u) * u);
+    } else {
+        // Checks of the trackers: both on the camera ray (mode 1), or on the one ray (eye, forward) with a
+        // different random stream per pixel (mode 3, which checks.ts repeats on the CPU draw for draw).
+        // rgb: ratio tracking; a: delta tracking, 1 when it finds no collision (a coin whose chance of heads is the
+        // transmittance), or in mode 3 the collision's distance (-1: none).
+        var ray = d;
+        if mode == 3u {
+            ray = frame.forward.xyz;
+        }
+        var acc = vdbAccessorInit(frame.opts.x);
+        let through = transmittance(&acc, frame.eye.xyz, ray);
+        let hit = nextCollision(&acc, frame.eye.xyz, ray);
+        value = vec4f(through, f32(!hit.hit));
+        if mode == 3u {
+            value.a = select(-1.0, hit.t, hit.hit);
+        }
     }
 
     let counts = vec4u(majorantSteps, densityLookups, scatterEvents, truncated);
@@ -298,7 +307,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
 export const DISPLAY_BYTES = 32;
 
 /** What the present pass shows: the image, or one of the per-path counters as a heat map. */
-export const VIEWS = ["image", "steps", "lookups", "nulls", "transmittance"] as const;
+export const VIEWS = ["image", "steps", "lookups", "nulls"] as const;
 export type View = (typeof VIEWS)[number];
 
 export const PRESENT_WGSL = /* wgsl */ `
@@ -309,7 +318,7 @@ struct Pixel {
 
 struct Display {
     size: vec2u,     // the accumulation's size
-    view: u32,       // 0 image, 1 majorant steps, 2 density lookups, 3 null collisions, 4 transmittance check
+    view: u32,       // 0 image, 1 majorant steps, 2 density lookups, 3 null collisions
     pad: u32,
     samples: f32,    // samples accumulated per pixel
     exposure: f32,
@@ -356,9 +365,6 @@ fn fs(in: VertexOut) -> @location(0) vec4f {
     let n = max(display.samples, 1.0);
     if display.view == 0u {
         return vec4f(toneMap(pixel.sum.rgb / n * display.exposure), 1.0);
-    }
-    if display.view == 4u {
-        return vec4f(vec3f(pixel.sum.r / n), 1.0);
     }
     var count = pixel.counts.x;                        // majorant steps
     if display.view == 2u {

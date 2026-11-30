@@ -2,6 +2,10 @@
 import { VDBGridPool, vdbModuleEntries, vdbModuleWgsl, type VDBSlotModuleOptions } from '@pmndrs/vdb';
 import { vdbBrickMajorant } from '@pmndrs/vdb/tools';
 // #endregion
+// #region majorant-value-max
+import { vdbCheckModule } from '@pmndrs/vdb';
+import { vdbValueRange } from '@pmndrs/vdb/tools';
+// #endregion
 
 export async function majorantHost(device: GPUDevice, smoke: Uint32Array, cloud: Uint32Array, fire: Uint32Array) {
     // #region majorant-host
@@ -22,6 +26,15 @@ export async function majorantHost(device: GPUDevice, smoke: Uint32Array, cloud:
     };
     const module = vdbModuleWgsl(options);
     const layout = device.createBindGroupLayout({ entries: vdbModuleEntries(slot) });
+    // #endregion
+
+    // #region majorant-value-max
+    // The exact bound of the field the module samples (here: 0 outside the grid's bbox). One tree walk.
+    pool.setValueMax(id, vdbValueRange(smoke, { outside: 'zero' }).max);
+    pool.setValueMax(id, null); // back to the default, max(root max, background)
+
+    // Throws VDB_NO_STATS if a grid this module would walk on its global bound has none.
+    vdbCheckModule(pool, options);
     // #endregion
 
     // #region multi-grid

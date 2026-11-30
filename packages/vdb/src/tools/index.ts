@@ -155,6 +155,26 @@ export type { VDBLevelSetMeshDecimateOptions } from "./cpu/mesh-decimate.js";
  */
 export { vdbBrickMajorant } from "./cpu/majorant.js";
 export type { VDBBrickMajorant, VDBBrickMajorantOptions } from "./cpu/majorant.js";
+/**
+ * The exact range of a grid's sampled field (EX1f-a), per `outside` mode: its `max` is the tightest global
+ * majorant, for `pool.setValueMax(id, …)`.
+ */
+export { vdbValueRange } from "./cpu/majorant.js";
+export type { VDBValueRange, VDBValueRangeOptions } from "./cpu/majorant.js";
+/**
+ * CPU twins of the `majorant` WGSL profile (EX1f-b): the walk (`vdbMajorantInit` / `vdbMajorantNext`, and the
+ * `majorantWorld` / `majorantGlobal` helpers) and the two trackers (`deltaTrack`, `ratioTrack`), in f32 in the
+ * shader's evaluation order. A host checks its own kernel against them, or tunes brick sizes without a GPU.
+ */
+export { vdbDeltaTrack, vdbMajorantWalk, vdbRatioTrack } from "./cpu/majorant.js";
+export type {
+  VDBCollision,
+  VDBDeltaTrackOptions,
+  VDBMajorantSegment,
+  VDBMajorantWalkOptions,
+  VDBRatioTrackOptions,
+  VDBTransmittance,
+} from "./cpu/majorant.js";
 
 /**
  * pmndrs/pathtracer's V3.2 sparse brick atlas + indirection, built from a NanoVDB grid's leaves (P1.12, the

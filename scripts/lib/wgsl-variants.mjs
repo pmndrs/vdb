@@ -36,6 +36,11 @@ export const LEAN_EXTRAS = {
   read: [{ reader: "lean" }, { reader: "lean", isActive: false }],
   sample: [{ reader: "lean" }, { reader: "lean", outside: "zero" }, { reader: "lean", outside: "zero", sampler: "nearest" }],
 };
+/** EX1f-b: the majorant profile's helpers (world and global inits, delta and ratio tracking); nodeMax has no global init. */
+export const MAJORANT_HELPERS = ["majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack"];
+export const MAJORANT_NODE_MAX_HELPERS = ["majorantWorld", "deltaTrack", "ratioTrack"];
+/** The random function the check kernel declares for the trackers (the module option `random`). */
+export const CHECK_RANDOM = "checkRand";
 /** P1.3 / P1.4: the majorant profile's variants (a profile of its own, appended after march). */
 export const MAJORANT_EXTRAS = [
   { majorant: "brick" },
@@ -45,6 +50,11 @@ export const MAJORANT_EXTRAS = [
   { majorant: "brick", minima: true, outside: "zero" },
   { majorant: "brick", minima: true, outside: "zero", reader: "lean" },
   { majorant: "global", outside: "zero", reader: "lean" },
+  // EX1f-b: the profile's opt-in helpers (appended, so the ids above keep their bytes). The trackers call the
+  // check kernel's own random function by name.
+  { majorant: "brick", outside: "zero", helpers: MAJORANT_HELPERS, random: CHECK_RANDOM },
+  { majorant: "brick", outside: "zero", reader: "lean", helpers: MAJORANT_HELPERS, random: CHECK_RANDOM },
+  { majorant: "nodeMax", helpers: MAJORANT_NODE_MAX_HELPERS, random: CHECK_RANDOM },
 ];
 
 export function variantMatrix() {
@@ -109,6 +119,28 @@ export function checkKernel(module, options) {
     helpers.has("hddaCellEnd") ? "    s += vdbHddaCellEnd(&h);\n" : "",
     helpers.has("nodeAverage") ? "    s += vdbNodeAverage(&a, ijk, 8u) + vdbNodeAverage(&a, ijk, 128u);\n" : "",
     helpers.has("fastTrilinear") ? "    s += vdbSampleFast(&a, p);\n" : "",
+    helpers.has("majorantWorld")
+      ? `    var iw = vdbMajorantInitWorld(g, vec3f(0.5, 1.5, f32(gid.z)), vec3f(0.0, 0.0, 1.0), 0.0, 1.0e30);
+    s += vdbMajorantNext(&iw).z;
+`
+      : "",
+    helpers.has("majorantGlobal")
+      ? `    var ig = vdbMajorantInitGlobal(g, p, d, 0.0, 1.0e30);
+    s += vdbMajorantNext(&ig).z;
+`
+      : "",
+    helpers.has("deltaTrack")
+      ? `    var id = vdbMajorantInit(g, p, d, 0.0, 1.0e30);
+    let hit = vdbDeltaTrack(&id, &a, 1.0, 64u);
+    s += hit.t + hit.density + f32(hit.steps + hit.lookups) + f32(hit.hit) + f32(hit.truncated);
+`
+      : "",
+    helpers.has("ratioTrack")
+      ? `    var ir = vdbMajorantInit(g, p, d, 0.0, 1.0e30);
+    let through = vdbRatioTrack(&ir, &a, vec3f(1.0, 0.5, 0.25), 0.02, 64u);
+    s += through.value.x + through.value.y + through.value.z + f32(through.steps + through.lookups) + f32(through.truncated);
+`
+      : "",
     helpers.has("levelSet")
       ? `    var tl = vec2f(0.0, 1.0e30);
     if vdbLevelSetHit(g, p, d, &tl, 1.0, 64u) {
@@ -120,7 +152,17 @@ export function checkKernel(module, options) {
   ].join("");
   return `${module}
 ${host}@group(0) @binding(0) var<storage, read_write> checkOut: array<f32>;
-
+${
+    options.random
+      ? `
+var<private> checkSeed: u32;
+fn ${options.random}() -> f32 {
+    checkSeed = checkSeed * 747796405u + 2891336453u;
+    return f32(checkSeed >> 8u) * (1.0 / 16777216.0);
+}
+`
+      : ""
+  }
 @compute @workgroup_size(1)
 fn checkMain(@builtin(global_invocation_id) gid: vec3u) {
     let g = gid.x;

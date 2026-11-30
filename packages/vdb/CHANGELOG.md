@@ -194,10 +194,12 @@ after the list describe them.
   `VDBSequencePoolLike`, `VDBSequenceRange`, `VDBSequenceLoopMode`, `VDBSequenceStats`), `VDBBoxPyramid`,
   `VDBBoxPyramidOptions` and `VDBBrickMajorantOptions`.
 - `@pmndrs/vdb/tools`: values `vdbLevelSetMesh`, `vdbLevelSetMeshChunks`, `vdbLevelSetMeshDecimate`, `vdbTreeNodes`, `vdbBrickMajorant`, `vdbBrickAtlas`,
-  `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
+  `vdbValueRange`, `vdbMajorantWalk`, `vdbDeltaTrack`, `vdbRatioTrack`, `vdbFloatToHalf`, `vdbHalfToFloat`, `vdbRoundToHalf`, `VDB_HALF_LEAF_CODEC`, `vdbPointRenderDataTransfer`,
   `wvdbDensePartialVolume`, `wvdbDenseResolve` and the five renamed `…Cpu` readers. Types `VDBLevelSetMesh`,
   `VDBLevelSetMeshOptions`, `VDBLevelSetMeshChunk`, `VDBLevelSetMeshChunkOptions`, `VDBLevelSetMeshDecimateOptions`, `VDBTreeNode`, `VDBTreeNodesOptions`, `VDBBrickMajorant`,
-  `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBPointRenderAttribute`,
+  `VDBBrickMajorantOptions`, `VDBBrickAtlas`, `VDBBrickAtlasOptions`, `VDBValueRange`, `VDBValueRangeOptions`,
+  `VDBMajorantSegment`, `VDBMajorantWalkOptions`, `VDBCollision`, `VDBTransmittance`, `VDBDeltaTrackOptions`,
+  `VDBRatioTrackOptions`, `VDBPointRenderAttribute`,
   `VDBPointRenderDataProgress`, `ParseVdbOptions`, `VdbGridDescriptor`, `WvdbDenseFill`, `WvdbDensePartialFill`,
   `WvdbDensePartialOptions`.
 - `@pmndrs/vdb/three`: `VDBLevelSetPhysicalMaterial` (`VDBLevelSetPhysicalMaterialParameters`, `VDBLevelSetBackdrop`),
@@ -261,9 +263,19 @@ after the list describe them.
   each accepted only while the changed triangles stay within `error` voxels (default 0.1) of the grid's trilinear iso
   surface, keep their side and are not needles (type `VDBLevelSetMeshDecimateOptions`). The result's vertices are a
   subset of the input's (positions and normals bit for bit); boundary and seam vertices are kept, so decimated chunks
-  still join. The bound is checked at sample points on each changed triangle; between them up to about 5 % more was
-  measured (5.3 % on an Fp8 torus). Sphere 17,424 → 1,874 triangles, whole teapot 3.37 M → 108 k at 0.1 voxel. No new
+  still join. The bound is checked at sample points on each changed triangle; between them up to 9 % more was
+  measured on a 0.05-voxel lattice (7 % on an Fp8 torus, 9 % beside a box's edges). Sphere 17,424 → 1,874 triangles, whole teapot 3.37 M → 108 k at 0.1 voxel. No new
   dependency (meshoptimizer is a devDependency of the comparison test only).
+- `@pmndrs/vdb/tools` (K3.7c-b2, #56): three options of `vdbLevelSetMeshDecimate`, all off by default (the default
+  result is the same bytes): `creases` (also accept a collapse that leaves the surface where it is, so vertices merge
+  inside flat faces and along straight creases: the test box goes to 6 % of its triangles instead of 23 %, no
+  farther from the level set than the input mesh was), `repair` (split the mesher's saddle edges into two sheets by
+  the field's side, adding copies of their vertices, and let collapses replace triangles that face against the
+  field: the clipped teapot's 11 saddle edges go, its inward-facing triangles drop from 16 to 4) and
+  `bound: 'hard'` (the bound holds at every point of each changed triangle, from per-cell gradient intervals of the
+  trilinear field; 7 to 63 % more triangles and about three times the field samples). The decimator also caches each
+  triangle's field check and samples a triangle from its middle outward: the same result for 6 to 25 % fewer field
+  samples.
 - `@pmndrs/vdb/tools` (EX1b, #58): `vdbTreeNodes(image, { leaves, tiles, internalNodes })` is a generator over a scalar
   grid image's tree: leaves (`origin`, `activeVoxelCount`), tiles (`level`, `origin`, `size`, `value`, `active`;
   `tiles: 'active' | 'all' | 'none'`) and, with `internalNodes`, the upper and lower nodes (types `VDBTreeNode`,
@@ -282,6 +294,30 @@ after the list describe them.
   the majorant range, equal to `vdbBrickMajorant` bit for bit; `replace` rebuilds it for the new image (sequences).
   `pool.info()` reports `majorantBuilt` (true for a majorant the pool builds, false for one set from data); core re-exports `VDBBrickMajorantOptions`. Both builders now store a bound of
   -0 as +0.
+- `@pmndrs/vdb` (EX1f-a): `pool.setValueMax(id, valueMax | null)` sets a grid's global value bound (what
+  `vdbMajorantGlobal(g)` returns and the `'global'` majorant walk uses) after `add`, or returns to the default; only the
+  record is written. `pool.unboundedGrids` lists the grids with no finite bound (an image without statistics and no
+  `valueMax`), and `vdbCheckModule(pool, options)` now throws `VDB_NO_STATS` when a `majorant` module would walk one of
+  them on its global bound (`'global'`, `'brick'` without brick bounds, `'nodeMax'` without statistics): a shader cannot
+  step with an infinite bound. The default bound is unchanged (`max(root max, background)`).
+- `@pmndrs/vdb/tools` (EX1f-a): `vdbValueRange(image, { outside })` returns the exact `{ min, max }` of the field a
+  shader samples inside the grid's support box, for `pool.setValueMax`. The default bound counts the root background,
+  which a fog volume converted from a level set stores as 3 while its field never passes 1: three times the tentative
+  collisions of a tracker on the global bound.
+- `@pmndrs/vdb` (EX1f-b): four opt-in helpers for the `majorant` WGSL profile, so a path-tracing host stops copying
+  the tracking loops. `helpers: ['majorantWorld']` gives `vdbMajorantInitWorld(g, o, d, tMin, tMax)` (a world-space
+  ray); `'majorantGlobal'` gives `vdbMajorantInitGlobal(…)`, the one-segment walk on the global bound whatever brick
+  bounds the grid has (bricks or the global bound per ray, at run time, in one module); `'deltaTrack'` gives
+  `vdbDeltaTrack(&it, &acc, sigma, maxLookups) -> VdbCollision` and `'ratioTrack'` gives
+  `vdbRatioTrack(&it, &acc, sigma: vec3f, cutoff, maxLookups) -> VdbTransmittance` (per-channel transmittance under one
+  shared majorant, with Russian roulette). The trackers call the host's random function by name: the new module option
+  `random: '<name>'` (a `fn <name>() -> f32` in the same shader). Every walk (`'brick'`, `'global'`, `'nodeMax'`) and the
+  lean reader take them; modules without them are byte-identical to before (about 1.9 KiB for all four).
+- `@pmndrs/vdb/tools` (EX1f-b): the profile's CPU twins are public: `vdbMajorantWalk(image, majorant, origin,
+  direction, options)` (the segments of `vdbMajorantInit` / `vdbMajorantNext`; `worldToIndex` for the world init,
+  `mode: 'global'` for the global one), `vdbDeltaTrack` and `vdbRatioTrack` (same draws in the same order as the WGSL
+  helpers, f32 in the shader's evaluation order), with `VDBMajorantSegment`, `VDBMajorantWalkOptions`, `VDBCollision`,
+  `VDBTransmittance`, `VDBDeltaTrackOptions` and `VDBRatioTrackOptions`.
 - `@pmndrs/vdb/tools` (P1.12): `vdbBrickAtlas(image, { resolution })` builds pmndrs/pathtracer's V3.2 sparse brick atlas
   and indirection from a grid's leaves and tiles, bit-identical to its `buildBrickAtlas` on the same field.
 - `@pmndrs/vdb` (P1.5): `reader: 'lean'` module option, a compact reader with the same API and values: `read` for Float

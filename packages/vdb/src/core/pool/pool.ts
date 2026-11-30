@@ -95,7 +95,11 @@ export interface VDBAddOptions {
   transform?: VDBTransformInput;
   /** Brick-majorant bounds for this grid (see {@link VDBGridPool.setMajorant}). */
   majorant?: VDBBrickMajorant;
-  /** Global density bound (record word 35); default `max(root max, background)` when the image has stats. */
+  /**
+   * Global bound of the grid's values (record word 35): what `vdbMajorantGlobal(g)` returns and the `'global'`
+   * majorant walk uses. Default `max(root max, background)` when the image has statistics, else +Infinity
+   * (see {@link VDBGridPool.setValueMax}, which also changes it later).
+   */
   valueMax?: number;
   /** Free-form label, reported by `info`. */
   label?: string;
@@ -152,7 +156,10 @@ export interface VDBGridInfo {
   instanceTransform: boolean;
   /** The tree's background value. */
   background: number;
-  /** Global density bound that marchers use (record word 35). */
+  /**
+   * Global bound of the grid's values (record word 35): the host's (`add`'s `valueMax`, `setValueMax`), else
+   * `max(rootMax, background)`, else +Infinity for an image without statistics.
+   */
   valueMax: number;
   /**
    * The root node's min/max statistics as stored in the image (f32). Meaningful
@@ -373,9 +380,9 @@ function write(queue: GPUQueue, buffer: GPUBuffer, offset: number, data: Uint32A
   queue.writeBuffer(buffer, offset, data as Uint32Array<ArrayBuffer>);
 }
 
-function checkValueMax(v: number | undefined): number | undefined {
+function checkValueMax(v: number | undefined, what = "valueMax must be a number"): number | undefined {
   if (v === undefined) return undefined;
-  if (typeof v !== "number" || Number.isNaN(v)) badOption(`valueMax must be a number, got ${String(v)}.`);
+  if (typeof v !== "number" || Number.isNaN(v)) badOption(`${what}, got ${String(v)}.`);
   return v;
 }
 
@@ -529,7 +536,7 @@ export class VDBGridPool {
     return this.#version;
   }
 
-  /** +1 on every content change (add, replace, remove, setTransform, setMajorant). */
+  /** +1 on every content change (add, replace, remove, setTransform, setValueMax, setMajorant, buildMajorant). */
   get revision(): number {
     return this.#revision;
   }
@@ -766,6 +773,46 @@ export class VDBGridPool {
     const grid = this.#grid(id);
     this.#installMajorant(grid, gpuMajorant(options, grid.header));
     this.#touch(id);
+  }
+
+  /**
+   * Sets grid `id`'s global value bound (record word 35; EX1f-a), or with `null` returns to the default. Only
+   * the record changes: the next `update` writes 160 bytes, and `version` does not move. The bound is kept
+   * across `replace`, as `add`'s `valueMax` is, so set it again (or pass `null`) when the new image needs another.
+   *
+   * It is what `vdbMajorantGlobal(g)` returns and what the `'global'` majorant walk uses (a `'brick'` module
+   * walks a grid without brick bounds the same way), so every sample of the grid must be at or under it.
+   *
+   * The default, `max(root max, background)`, costs nothing and holds whenever the inactive values are the
+   * background, but it counts a root background that no voxel near the grid may hold: 3 against 1 on a fog
+   * volume converted from a level set, and with `outside: 'zero'` a background the field never takes outside
+   * the bbox. `vdbValueRange(image, { outside }).max` (`@pmndrs/vdb/tools`) is the exact bound over the box the
+   * walks cover; for a fog volume whose inactive voxels are 0, `Math.max(pool.info(id).rootMax, 0)` is the
+   * same number without the tree walk. An image without statistics has no default (+Infinity): give it a
+   * bound here (`vdbCheckModule` throws `VDB_NO_STATS` for a majorant module that would walk it).
+   *
+   * @param id The grid's pool id.
+   * @param valueMax The bound, or `null` for the default.
+   * @throws VDBError `VDB_BAD_OPTION` when `valueMax` is not a number, `VDB_UNKNOWN_GRID` for a dead id.
+   */
+  setValueMax(id: number, valueMax: number | null): void {
+    this.#checkAlive();
+    const grid = this.#grid(id);
+    grid.valueMaxOverride = valueMax === null ? undefined : checkValueMax(valueMax, "setValueMax: valueMax must be a number or null");
+    this.#touch(id);
+  }
+
+  /**
+   * The live grids whose global bound (`info(id).valueMax`) is not finite: images without statistics that the
+   * host gave no `valueMax`. A majorant walk that falls back on the global bound cannot use them;
+   * `vdbCheckModule(pool, options)` reads this list.
+   */
+  get unboundedGrids(): { id: number; hasStats: boolean; hasBrickMajorant: boolean }[] {
+    const out: { id: number; hasStats: boolean; hasBrickMajorant: boolean }[] = [];
+    this.#grids.forEach((g, id) => {
+      if (g && !Number.isFinite(this.#valueMax(g))) out.push({ id, hasStats: g.header.hasStats, hasBrickMajorant: g.majorant !== null });
+    });
+    return out;
   }
 
   /** Describes grid `id`. Throws `VDB_UNKNOWN_GRID` for a dead or out-of-range id. */

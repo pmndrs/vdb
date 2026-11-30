@@ -92,3 +92,79 @@ describe("P1.3 / P1.4 majorant profile", () => {
     expect(vdbModuleWgsl({ slot, types: ["float"], profile: "sample" })).not.toMatch(/Majorant|VDB_MAJ/);
   });
 });
+
+describe("EX1f-b majorant helpers (opt-in: world and global inits, the two trackers)", () => {
+  const base = { slot, types: ["float"], profile: "majorant" } as const;
+  const m = (o: Partial<VDBModuleOptions>) => vdbModuleWgsl({ ...base, ...o } as VDBModuleOptions);
+  const all = ["majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack"] as const;
+
+  it("none is emitted unless listed, and a module without them keeps its bytes", () => {
+    for (const majorant of ["brick", "global", "nodeMax"] as const) {
+      const plain = m({ majorant });
+      expect(plain).not.toMatch(/vdbMajorantInitWorld|vdbMajorantInitGlobal|vdbDeltaTrack|vdbRatioTrack|VdbCollision|VdbTransmittance/);
+    }
+    // The brick / global iterator has no ray fields without a tracker.
+    expect(m({})).not.toMatch(/\n    o: vec3f,\n    d: vec3f,/);
+    expect(m({ helpers: ["majorantWorld", "majorantGlobal"] })).not.toMatch(/\n    o: vec3f,\n    d: vec3f,/);
+    // Listing a helper only appends: the module without it is a prefix but for the iterator's ray fields.
+    expect(m({ helpers: ["majorantWorld"] }).startsWith(m({}))).toBe(true);
+    expect(m({ helpers: ["majorantGlobal"] }).startsWith(m({}))).toBe(true);
+  });
+
+  it("each helper emits its function; the trackers call the host's random function by name", () => {
+    const code = m({ helpers: all, random: "hostRand" });
+    expect(code).toContain("fn vdbMajorantInitWorld(g: u32, o: vec3f, d: vec3f, tMin: f32, tMax: f32) -> VdbMajorantIter {");
+    expect(code).toContain("return vdbMajorantInit(g, vdbWorldToIndex(g, o), vdbWorldToIndexDir(g, d), tMin, tMax);");
+    expect(code).toContain("fn vdbMajorantInitGlobal(g: u32, o: vec3f, d: vec3f, tMin: f32, tMax: f32) -> VdbMajorantIter {");
+    expect(code).toContain("fn vdbDeltaTrack(it: ptr<function, VdbMajorantIter>, acc: ptr<function, VdbAccessor>, sigma: f32, maxLookups: u32) -> VdbCollision {");
+    expect(code).toContain("fn vdbRatioTrack(it: ptr<function, VdbMajorantIter>, acc: ptr<function, VdbAccessor>, sigma: vec3f, cutoff: f32, maxLookups: u32) -> VdbTransmittance {");
+    // delta: a distance draw and an accept draw; ratio: a distance draw and a roulette draw
+    expect(code.match(/hostRand\(\)/g)).toHaveLength(4);
+    expect(code).not.toContain("fn hostRand"); // the host declares it
+    // the iterator keeps the ray, set by both inits
+    expect(code).toMatch(/struct VdbMajorantIter \{[^}]*\n    o: vec3f,\n    d: vec3f,/);
+    expect(code.match(/it\.o = o;\n    it\.d = d;/g)).toHaveLength(2);
+    // one tracker alone
+    const delta = m({ helpers: ["deltaTrack"], random: "rnd" });
+    expect(delta).toContain("fn vdbDeltaTrack(");
+    expect(delta).not.toContain("vdbRatioTrack");
+    expect(delta.match(/rnd\(\)/g)).toHaveLength(2);
+  });
+
+  it("vdbMajorantInitGlobal: its own one-segment init in a brick module, vdbMajorantInit in a global one", () => {
+    const brick = m({ majorant: "brick", helpers: ["majorantGlobal"] });
+    const body = brick.slice(brick.indexOf("fn vdbMajorantInitGlobal("));
+    expect(body).toContain("it.mode = 1u;");
+    expect(body).not.toContain("VDB_REC_FLAG_HAS_BRICK_MAJORANT");
+    const global = m({ majorant: "global", helpers: ["majorantGlobal"] });
+    expect(global.slice(global.indexOf("fn vdbMajorantInitGlobal("))).toContain("return vdbMajorantInit(g, o, d, tMin, tMax);");
+  });
+
+  it("every walk and the lean reader take them; nodeMax has no global init", () => {
+    for (const majorant of ["brick", "global"] as const) {
+      for (const reader of ["vendored", "lean"] as const) {
+        const code = m({ majorant, reader, minima: true, outside: "zero", helpers: all, random: "r" });
+        for (const fn of ["vdbMajorantInitWorld", "vdbMajorantInitGlobal", "vdbDeltaTrack", "vdbRatioTrack"]) expect(code, `${majorant}/${reader}`).toContain(`fn ${fn}(`);
+      }
+    }
+    const node = m({ majorant: "nodeMax", helpers: ["majorantWorld", "deltaTrack", "ratioTrack"], random: "r" });
+    expect(node).toContain("fn vdbDeltaTrack(");
+    expect(node.match(/\n    o: vec3f,\n    d: vec3f,/g)).toHaveLength(1); // its iterator already had the ray
+    expect(() => m({ majorant: "nodeMax", helpers: ["majorantGlobal"] })).toThrow(/'majorantGlobal' needs majorant 'brick' or 'global'/);
+  });
+
+  it("bad options: the profile, a missing or invalid random, random without a tracker", () => {
+    expect(() => vdbModuleWgsl({ slot, types: ["float"], profile: "sample", helpers: ["majorantWorld"] })).toThrow(/needs profile 'majorant'/);
+    expect(() => vdbModuleWgsl({ slot, types: ["float"], profile: "march", helpers: ["deltaTrack"], random: "r" })).toThrow(/needs profile 'majorant'/);
+    expect(() => m({ helpers: ["deltaTrack"] })).toThrow(/need random: '<name>'/);
+    expect(() => m({ helpers: ["ratioTrack"] })).toThrow(/need random: '<name>'/);
+    expect(() => m({ helpers: ["majorantWorld"], random: "r" })).toThrow(/random applies to the helpers/);
+    expect(() => m({ random: "r" })).toThrow(/random applies to the helpers/);
+    for (const bad of ["my rand", "rand()", "1rand", "", "fn", "__r", "_", "vdbRand", 7]) {
+      expect(() => m({ helpers: ["deltaTrack"], random: bad as string }), String(bad)).toThrow(/random/);
+    }
+    // random is part of the module: two names give two texts, the same name the same bytes
+    expect(m({ helpers: ["deltaTrack"], random: "a1" })).not.toBe(m({ helpers: ["deltaTrack"], random: "a2" }));
+    expect(m({ helpers: ["deltaTrack"], random: "a1" })).toBe(m({ helpers: new Set(["deltaTrack"] as const), random: "a1" }));
+  });
+});
