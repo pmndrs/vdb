@@ -1265,3 +1265,12 @@ From v1; details in docs/archive/handoffs/.
 - The upscaler's `velocity.setProjectionMatrix(...)` is global (three's `velocity` is a singleton): one
   `HitVelocityUpscaler` per renderer; `dispose()` clears it. Its jitter composes with an app view offset, so a harness
   offset (`camera.setViewOffset`) set before `render()` survives.
+- Thumbnails (EX1d): `node scripts/examples-thumbnails.mjs` encodes WebP in the browser (no image dependency) and
+  answers 404 for the assets the site does not ship, or demo 12's card shows the local `car.glb` the hosted page
+  never loads. Demo 18 with `still=1` takes only `?spp=` samples (8: grainy; the script passes 1024). A demo's canvas
+  screenshot includes the HUD drawn over it: hide `#panel` (demos 02–09) or pass `panel=0` (the shell's).
+- A second Vite server of the same worktree on another port is fine for read-only captures while an e2e run holds
+  the first, but neither may see a source edit: `examples/index.html` and `examples/src` are served live by both.
+- Home-page thumbnails are referenced from `examples/index.html` as `./thumbs/<dir>.webp`: Vite hashes them into
+  `assets/` and INLINES the ones under 4 KiB as data URLs (demos 02, 04, 07), so a check of "the file loads" must
+  accept a `data:image/webp` source. A new demo needs its thumbnail too (`--only=NN`), or the site spec fails.

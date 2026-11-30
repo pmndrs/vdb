@@ -37,6 +37,7 @@ const TYPES = {
   ".json": "application/json",
   ".jpg": "image/jpeg",
   ".png": "image/png",
+  ".webp": "image/webp",
   ".wasm": "application/wasm",
   ".glb": "model/gltf-binary",
   ".txt": "text/plain; charset=utf-8",

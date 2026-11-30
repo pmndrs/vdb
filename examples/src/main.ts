@@ -1,5 +1,13 @@
 import { NVDB_SUPPORTED_GRID_TYPES, WVDB_SUPPORTED_VERSIONS } from "@pmndrs/vdb/tools";
 
+// The cards' thumbnails (hardware captures, scripts/examples-thumbnails.mjs) are an extra: a card whose image fails
+// to load drops the picture and reads as it did without one.
+for (const img of document.querySelectorAll<HTMLImageElement>(".demos .thumb img")) {
+  const drop = (): void => img.closest(".thumb")?.remove();
+  if (img.complete && img.naturalWidth === 0) drop();
+  else img.addEventListener("error", drop, { once: true });
+}
+
 // The home page's WebGPU report: says whether this browser can run the demos (they need WebGPU), and proves the
 // workspace wiring (a TS import from the package) for the e2e smoke test. Headless CI often has no adapter.
 const report = document.querySelector<HTMLDivElement>("#webgpu-report");

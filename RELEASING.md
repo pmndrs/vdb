@@ -82,6 +82,17 @@ with `fixtureUrl("wdas/x.nvdb")` (`examples/src/demos/assets.ts`): Vite `BASE_UR
       built site. `pnpm examples:build && pnpm examples:smoke` serves the build under `/vdb/examples/` and runs
       `e2e/examples-site.spec.ts` (home and attribution links, all 16 demos reach their ready state without errors and
       request nothing outside `/vdb/`, no-WebGPU card). **[agent]**
+- [x] Home page thumbnails (EX1d, #60): one hardware capture per card, `examples/thumbs/<demo dir>.webp` (640 × 360
+      WebP, at most 60 KB each, committed: they are our own renders). Retake them all with one command on a machine
+      with a hardware GPU and the fixtures (`pnpm fixtures:bake`, `pnpm fixtures:vdb-samples`, the gallery assets):
+      ```sh
+      node scripts/examples-thumbnails.mjs            # installed Chrome headless; prints the adapter, refuses SwiftShader
+      node scripts/examples-thumbnails.mjs --only=13  # one card; --query= / --settle= try another state
+      ```
+      Retake a card when its demo's default look changes, and look at every image before committing (a demo that
+      fell back to a stand-in is listed under `notes`). The script answers 404 for the assets the site does not ship
+      (`car.glb`, the waterfall), so a thumbnail shows what a visitor sees. `e2e/examples-site.spec.ts` checks every
+      card's image loads from the built site. **[agent]**
 - [x] A clear message on browsers without WebGPU, instead of a blank canvas: `examples/src/demos/webgpu-gate.ts`,
       imported first by every demo (`e2e/no-webgpu.spec.ts`). **[agent]**
 - [x] Publish the asset tarball (the CI cannot fetch WDAS and friends), then run the workflow by hand. **[owner]**
