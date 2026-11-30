@@ -1328,3 +1328,11 @@ From v1; details in docs/archive/handoffs/.
 - The module option `keep` cuts the API text before the vendored closure: a check kernel that calls every public
   function (`scripts/lib/wgsl-variants.mjs` `checkKernel`) must call only the kept ones, and a harness kernel for a
   kept module needs its own entry points (`p1-parity.ts` `kernel`, the `kept` branch).
+- A demo's e2e state must describe the frame it was published with, not what the controls ask for: a control can
+  change while a frame is in flight (a `<select>` fires `input`, then `change`; a strip that listens to both starts a
+  frame on `input` that ends after `change`). Demo 18 published the new bounds beside the old image's samples and
+  bricks for one frame: 11 ms on a laptop, longer than a poll interval on CI (EX1f-c1). Snapshot the settings where
+  the frame reads them, and in the spec record every published state (a setter on `__DEMOxx__.info`) instead of
+  trusting a poll; `DEMO18_GPU_DELAY_MS=250` reproduces a slow runner (a delay on `queue.onSubmittedWorkDone`).
+- `expect.poll(...)` followed by a second `page.evaluate` returns a LATER state than the one that met the condition:
+  it can hide a stale state locally and show it on CI. Return the state the predicate saw.

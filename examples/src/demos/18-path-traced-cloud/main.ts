@@ -258,6 +258,12 @@ async function main(): Promise<void> {
   let redraw = true; // only the present pass needs to run again
   let inFlight = false;
   let counters: PathCounters | null = null;
+  /**
+   * What the accumulated image was traced with, and the view last drawn. The caption and `__DEMO18__.info` describe
+   * these, not `look`: a control can change `look` while a frame is in flight, and that frame (and its samples)
+   * still belong to the old settings. The new ones show with the first sample traced with them.
+   */
+  const shown = { bounds: look.bounds, phase: look.phase, tint: look.tint, view: look.view };
 
   /** Records and submits one frame: one more sample per pixel (unless `sample` is false), then the present pass. */
   async function renderFrame(o: { sample?: boolean; present?: boolean; input?: TraceInput } = {}): Promise<void> {
@@ -268,7 +274,10 @@ async function main(): Promise<void> {
       const height = fixedSize ? Number(fixedSize[2]) : Math.max(16, Math.round(size.height * look.scale));
       if (width !== tracer.width || height !== tracer.height) tracer.resize(width, height);
       applyBounds(volume, look.bounds);
-      if (restart) tracer.reset();
+      if (restart) {
+        tracer.reset();
+        Object.assign(shown, { bounds: look.bounds, phase: look.phase, tint: look.tint });
+      }
       restart = false;
       redraw = false;
 
@@ -277,6 +286,7 @@ async function main(): Promise<void> {
       const traced = (o.sample ?? true) && tracer.samples < MAX_SAMPLES;
       if (traced) tracer.trace(encoder, o.input ?? traceInput());
       if (o.present ?? true) {
+        shown.view = look.view;
         tracer.present(encoder, presenter.view(), { view: look.view, exposure: look.exposure, heatMax: HEAT_MAX });
         presenter.afterPass(encoder);
       }
@@ -296,27 +306,27 @@ async function main(): Promise<void> {
     const info = volume.info;
     const dims = info.majorantDims;
     const side = 2 ** (volume.bricks ?? 0);
-    const bounds = look.bounds === "global" ? `one global limit (${info.valueMax.toPrecision(3)}; the bricks are not read)` : `bricks of ${side}³ voxels, ${dims?.join(" × ")} of them, built on the GPU`;
+    const bounds = shown.bounds === "global" ? `one global limit (${info.valueMax.toPrecision(3)}; the bricks are not read)` : `bricks of ${side}³ voxels, ${dims?.join(" × ")} of them, built on the GPU`;
     const c = counters;
     state.info = {
       ...state.info,
       asset: volume.asset.key,
       gridType: info.type,
-      bounds: look.bounds,
-      phase: look.phase,
-      tint: look.tint,
+      bounds: shown.bounds,
+      phase: shown.phase,
+      tint: shown.tint,
       hasBrickMajorant: info.hasBrickMajorant,
       majorantBuilt: info.majorantBuilt,
       majorantDims: dims,
       size: [tracer.width, tracer.height],
       samples: tracer.samples,
-      view: look.view,
+      view: shown.view,
       counters: c,
       poolBytes: pool.byteLength,
       poolVersion: pool.version,
       poolRevision: pool.revision,
     };
-    const scale = look.view === "image" ? "" : `\nheat map: black is 0, white is ${HEAT_MAX} or more per path (log scale)`;
+    const scale = shown.view === "image" ? "" : `\nheat map: black is 0, white is ${HEAT_MAX} or more per path (log scale)`;
     ui.stats(
       `${state.adapter || "WebGPU"}\n` +
         `${volume.asset.label} · ${info.type} · ${MiB(pool.byteLength)} pool\n` +
@@ -395,6 +405,8 @@ async function main(): Promise<void> {
   }
 
   let switching = false;
+  /** Set by the still modes (nothing else draws there): draws what a finished switch asked for. */
+  let afterSwitch = (): void => {};
   async function switchVolume(asset: Asset): Promise<void> {
     switching = true;
     try {
@@ -408,6 +420,7 @@ async function main(): Promise<void> {
     } finally {
       switching = false;
     }
+    afterSwitch();
   }
 
   //* Orbit: drag to turn, wheel to zoom. A moved camera restarts the accumulation.
@@ -491,16 +504,20 @@ async function main(): Promise<void> {
     requestAnimationFrame(loop);
   } else {
     // A still (and readback without ?test): a few samples, shown once; again when a control changes.
+    // A control that changes while this runs sets `restart` or `redraw` again: the image then starts over (and still
+    // gets all its samples) or is drawn again before the loop ends.
+    const spp = Math.min(numberParam("spp", 8), MAX_SAMPLES);
     const still = async (): Promise<void> => {
       if (inFlight || switching) return;
-      const fresh = restart;
-      for (let i = fresh ? 0 : tracer.samples; i < numberParam("spp", 8); i++) await renderFrame({ present: false });
-      await renderFrame({ sample: false });
-      if (restart || redraw) await still();
+      do {
+        while (restart || tracer.samples < spp) await renderFrame({ present: false });
+        await renderFrame({ sample: false });
+      } while (restart || redraw);
     };
     await still();
     state.info = { ...state.info, snapshot: presenter.last ? snapshotOf(presenter.last, canvas.width, canvas.height) : null };
     const again = (): void => void still().catch((e) => ui.fail(e));
+    afterSwitch = again;
     ui.strip.addEventListener("input", again);
     ui.strip.addEventListener("change", again);
   }
