@@ -41,8 +41,30 @@ export type VDBModuleProfile = "read" | "sample" | "march" | "majorant";
  *   + secant), `vdbLevelSetGradient(acc, xyz, h) -> vec3f` (central differences,
  *   index space) and `vdbLevelSetNormal(g, xyz, h) -> vec3f` (world unit normal).
  *   CPU twins: `tools` `levelSetHit`, `levelSetGradient`, `levelSetNormal`.
+ * - `'majorantWorld'` (`majorant`, EX1f-b): `vdbMajorantInitWorld(g, o, d, tMin, tMax) -> VdbMajorantIter`,
+ *   `vdbMajorantInit` for a world-space ray. `d` is not renormalized, so `t` stays the caller's world parameter.
+ * - `'majorantGlobal'` (`majorant` with `'brick'` or `'global'`): `vdbMajorantInitGlobal(g, o, d, tMin, tMax)`, the
+ *   one-segment walk on the grid's global bound whatever brick bounds it has: pick bricks or the global bound per
+ *   ray at run time, in one module.
+ * - `'deltaTrack'` (`majorant`; needs the `random` option): `vdbDeltaTrack(it, acc, sigma, maxLookups) -> VdbCollision`
+ *   (`t`, `density`, `hit`, `truncated`, `steps`, `lookups`), delta tracking over the rest of a walk: the next real
+ *   collision of the medium whose extinction is `sigma * vdbSample`.
+ * - `'ratioTrack'` (`majorant`; needs `random`): `vdbRatioTrack(it, acc, sigma, cutoff, maxLookups) -> VdbTransmittance`
+ *   (`value`, `truncated`, `steps`, `lookups`), ratio tracking over the rest of a walk: an unbiased transmittance for
+ *   the per-channel extinctions `sigma.rgb * vdbSample` under one shared majorant; Russian roulette below `cutoff`.
+ *   CPU twins of the walk and the trackers: `tools` `vdbMajorantWalk`, `vdbDeltaTrack`, `vdbRatioTrack`.
  */
-export type VDBModuleHelper = "cellBoundTrilinear" | "hddaCellEnd" | "levelSet" | "nodeAverage" | "rayClipSupport" | "fastTrilinear";
+export type VDBModuleHelper =
+  | "cellBoundTrilinear"
+  | "hddaCellEnd"
+  | "levelSet"
+  | "nodeAverage"
+  | "rayClipSupport"
+  | "fastTrilinear"
+  | "majorantWorld"
+  | "majorantGlobal"
+  | "deltaTrack"
+  | "ratioTrack";
 
 /** Options every binding mode shares. */
 export interface VDBModuleCommonOptions {
@@ -90,9 +112,17 @@ export interface VDBModuleCommonOptions {
    * The voxel reader (P1.5): `'vendored'` (default; the audited PNanoVDB accessor) or `'lean'`, a
    * compact descent with a one-leaf cache, about a fifth of the size (`read` / Float ≤ 4 KiB), for kernels
    * near a compiler's size limit. Same public functions and values. Profiles `read`, `sample` and
-   * `majorant` with `'brick'` / `'global'`; no march layer, and of the helpers only `'rayClipSupport'`.
+   * `majorant` with `'brick'` / `'global'`; no march layer, and of the helpers only `'rayClipSupport'` and
+   * the majorant profile's (`'majorantWorld'`, `'majorantGlobal'`, `'deltaTrack'`, `'ratioTrack'`).
    */
   readonly reader?: "vendored" | "lean" | undefined;
+  /**
+   * Helpers `'deltaTrack'` / `'ratioTrack'` only (EX1f-b), and required by them: the name of the host's random
+   * function, `fn <name>() -> f32`, declared anywhere in the same shader, returning uniform numbers in [0, 1). The
+   * trackers call it by name; the module declares no random state of its own. A plain WGSL identifier that does
+   * not start with `vdb` (the module's own prefix).
+   */
+  readonly random?: string | undefined;
 }
 
 /** `slot` mode: the module declares `@group(g) @binding(b) var<storage, read> vdbPool: array<u32>;`. */
@@ -140,4 +170,9 @@ export interface VDBModulePoolLike {
   readonly types: Iterable<VDBGridTypeName>;
   /** The pool's layout version. */
   readonly layoutVersion: number;
+  /**
+   * Optional (`VDBGridPool` has it; EX1f-a): the live grids whose global value bound is not finite. With it,
+   * `vdbCheckModule` throws `VDB_NO_STATS` for a `majorant` module that would walk one of them on that bound.
+   */
+  readonly unboundedGrids?: Iterable<{ readonly id: number; readonly hasStats: boolean; readonly hasBrickMajorant: boolean }> | undefined;
 }

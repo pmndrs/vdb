@@ -11,7 +11,8 @@ frees only what it allocated.
 
 ## Lifecycle
 
-CPU calls (`add`, `replace`, `remove`, `setTransform`, `setMajorant`, `buildMajorant`) stage a change and return at once.
+CPU calls (`add`, `replace`, `remove`, `setTransform`, `setValueMax`, `setMajorant`, `buildMajorant`) stage a change and
+return at once.
 `update(encoder)` applies them. Growth and compaction happen only inside `update`, by a new buffer plus copies of the
 ranges that were resident before it.
 
@@ -55,7 +56,7 @@ pool.dispose(); // frees what the pool allocated; the device stays yours
 | Property | Changes when | What you do |
 | --- | --- | --- |
 | `version` | the pool's `buffer` becomes a different object (a growth, a compaction, or the rollback of a failed growth) | rebuild bind groups |
-| `revision` | any content changes: `add`, `replace`, `remove`, `setTransform`, `setMajorant`, `buildMajorant` | rebuild anything derived from the data |
+| `revision` | any content changes: `add`, `replace`, `remove`, `setTransform`, `setValueMax`, `setMajorant`, `buildMajorant` | rebuild anything derived from the data |
 
 Both only grow. `version` is the one that decides bind groups. `info(id).imageRevision` is the pool `revision` at that
 grid's last `add` or `replace`: it moves exactly when the image's contents may have (not on `setTransform` or
@@ -145,6 +146,8 @@ majorants are per grid too: `setMajorant(id, …)`.
 | `gridCount`, `gridCapacity` | Highest live id + 1, and the table's capacity (`maxGrids`, default 16, doubles through the growth path). |
 | `byteLength`, `usedBytes`, `retiredBytes` | The buffer's size, the allocation high-water mark, and bytes in replaced buffers still alive. |
 | `setTransform(id, matrix)` | A 4x4 column-major object-to-world matrix (three's `Matrix4.elements`), or `null` for the file's own map. Composed in f64, rounded to f32. |
+| `setValueMax(id, valueMax)` | The grid's global value bound (`info(id).valueMax`; `vdbMajorantGlobal(g)` in WGSL), or `null` for the default. Only the record is written again. The default is `max(root max, background)`; `vdbValueRange(image, { outside }).max` from `@pmndrs/vdb/tools` is the exact one (see [the WGSL module](/core/wgsl-module)). Kept across `replace`. |
+| `unboundedGrids` | The live grids with no finite `valueMax` (an image without statistics and no bound from you). `vdbCheckModule` throws `VDB_NO_STATS` when a `majorant` module would walk one on its global bound. |
 | `setMajorant(id, majorant)` | Brick-majorant bounds (`vdbBrickMajorant` from `@pmndrs/vdb/tools`) for the `majorant` profile, or `null` to drop them. `replace` drops them too. |
 | `buildMajorant(id, options)` | The same bounds built on the GPU: the next `update(encoder)` records a compute pass into your encoder that fills the majorant range (equal to `vdbBrickMajorant(image, options)` bit for bit; `brickLog2` up to 6). It follows the image: `replace` rebuilds it, so a sequence needs no CPU pass per frame. `info(id).majorantBuilt` tells the two apart (`true` for a majorant the pool builds). |
 

@@ -557,6 +557,57 @@ describe("alignment, bind entries, majorants", () => {
     expect([a, b, c].map((id) => recordAt(pool, id).valueMax)).toEqual([2, 9, Infinity]);
     expect(recordAt(pool, c).hasStats).toBe(false);
   });
+
+  it("setValueMax (EX1f-a): rewrites only the record, survives replace, and null restores the default", async () => {
+    const pool = await VDBGridPool.create(device.asGPU(), { initialBytes: 65536, maxGrids: 4 });
+    const a = pool.add(makeImage({ rootMax: 1, background: 3 })); // a fog primitive: the default covers the background
+    pool.flush();
+    expect(recordAt(pool, a).valueMax).toBe(3);
+    const version = pool.version;
+    const revision = pool.revision;
+
+    const mark = device.log.length;
+    pool.setValueMax(a, 1); // the host's bound for a module with outside: 'zero'
+    expect(pool.info(a).valueMax).toBe(1);
+    expect(pool.revision).toBe(revision + 1);
+    pool.flush();
+    expect(recordAt(pool, a).valueMax).toBe(1);
+    expect(pool.version).toBe(version);
+    // one record and the header: no image is written again
+    const w = writes(device.since(mark));
+    expect(w.map((o) => o.size).sort((x, y) => x - y)).toEqual([32, 160]);
+    expect(pool.info(a).resident).toBe(true);
+
+    pool.replace(a, makeImage({ rootMax: 5, background: 3, seed: 2 })); // the host's bound is kept (as add's valueMax)
+    pool.flush();
+    expect(recordAt(pool, a).valueMax).toBe(1);
+
+    pool.setValueMax(a, null); // back to the default, for the image the grid holds now
+    pool.flush();
+    expect(recordAt(pool, a).valueMax).toBe(5);
+
+    expect(code(() => pool.setValueMax(a, Number.NaN))).toBe("VDB_BAD_OPTION");
+    expect(code(() => pool.setValueMax(a, "1" as unknown as number))).toBe("VDB_BAD_OPTION");
+    expect(code(() => pool.setValueMax(9, 1))).toBe("VDB_UNKNOWN_GRID");
+    expect(recordAt(pool, a).valueMax).toBe(5);
+  });
+
+  it("unboundedGrids (EX1f-a): the grids whose global bound is not finite", async () => {
+    const pool = await VDBGridPool.create(device.asGPU(), { initialBytes: 65536, maxGrids: 4 });
+    const a = pool.add(makeImage({ rootMax: 2 }));
+    const b = pool.add(makeImage({ flags: 0 })); // no stats, no bound: +Infinity
+    const c = pool.add(makeImage({ flags: 0 }), { valueMax: 4 });
+    expect(pool.unboundedGrids).toEqual([{ id: b, hasStats: false, hasBrickMajorant: false }]);
+    pool.setMajorant(b, { brickLog2: 3, dims: [1, 1, 1], data: new Float32Array([1]) });
+    expect(pool.unboundedGrids).toEqual([{ id: b, hasStats: false, hasBrickMajorant: true }]);
+    pool.setValueMax(b, 7);
+    expect(pool.unboundedGrids).toEqual([]);
+    pool.setValueMax(c, null);
+    expect(pool.unboundedGrids.map((g) => g.id)).toEqual([c]);
+    pool.remove(c);
+    expect(pool.unboundedGrids).toEqual([]);
+    void a;
+  });
 });
 
 describe("transforms (f64 composition)", () => {

@@ -7,12 +7,14 @@
  * positions `[o + B c, o + B (c + 1))` (origin `o`, edge `B`) bounds the voxels `[o + B c, o + B c + B]`
  * (its "taps", `B + 1` per axis): leaf voxels active or not, tile values, and the background.
  *
- * {@link majorantWalk} is the CPU twin of `vdbMajorantInit` / `vdbMajorantNext` (all three modes),
- * in f32 in the WGSL's evaluation order. Like the other twins, GPU parity compares `t` with a
- * tolerance (a GPU may fuse a multiply-add or divide less exactly) and the bounds exactly.
+ * {@link vdbMajorantWalk} is the CPU twin of `vdbMajorantInit` / `vdbMajorantNext` (all three modes, and the
+ * `vdbMajorantInitWorld` / `vdbMajorantInitGlobal` helpers), in f32 in the WGSL's evaluation order. Like the other
+ * twins, GPU parity compares `t` with a tolerance (a GPU may fuse a multiply-add or divide less exactly) and the
+ * bounds exactly. {@link vdbDeltaTrack} and {@link vdbRatioTrack} (EX1f-b) are the twins of the tracking helpers.
  */
 import { VDBToolsError } from "../errors.js";
 import type { VDBVec3 } from "../vdb/types.js";
+import { vdbSampleNearestCpu, vdbSampleTrilinearCpu } from "./sample-trilinear.js";
 import {
   cellBoundTrilinear,
   defaultValueMax,
@@ -254,11 +256,103 @@ export function vdbBrickMajorant(image: Uint32Array, options: VDBBrickMajorantOp
   return out;
 }
 
+/** Options of {@link vdbValueRange}. */
+export interface VDBValueRangeOptions {
+  /**
+   * The field the range is for, as the module's `outside` option: `'background'` (default) reads the tree
+   * everywhere; `'zero'` is 0 outside the index bbox.
+   */
+  outside?: "background" | "zero";
+}
+
+/** The range of a grid's sampled field ({@link vdbValueRange}). */
+export interface VDBValueRange {
+  /** The smallest value a sample can take. */
+  min: number;
+  /** The largest value a sample can take: the grid's global majorant. */
+  max: number;
+}
+
+/**
+ * The exact range of the field a shader samples from a grid image inside its support box (EX1f-a): every
+ * trilinear or nearest sample at a point of `[min - 1, max + 1]` (the index bbox grown by one voxel, the box
+ * the majorant walks cover) lies in `[min, max]`. It reads every value a tap there can read: leaf voxels
+ * active or not, tiles, and the background where no root tile covers the box; with `outside: 'zero'` only
+ * the values inside the index bbox, and 0. Beyond the support box the field is 0 (`'zero'`) or whatever the
+ * tree holds there (`'background'`), which no walk visits.
+ *
+ * `max` is the tightest global majorant: `pool.setValueMax(id, vdbValueRange(image, { outside }).max)`.
+ * The pool's own default, `max(root max, background)`, costs nothing and holds when the inactive values are
+ * the background, but it counts a root background that no voxel near the grid may hold (3 against 1 on a fog
+ * volume converted from a level set). The root max alone is not a bound: node statistics cover active
+ * values only.
+ *
+ * It walks the whole tree (as {@link vdbBrickMajorant} does), so call it once per image, not per frame.
+ *
+ * @param image The grid image (little-endian u32 words, `GridData` at word 0).
+ * @param options The `outside` field.
+ * @throws VDBToolsError `VDB_BAD_OPTION` for an invalid `outside`.
+ */
+export function vdbValueRange(image: Uint32Array, options: VDBValueRangeOptions = {}): VDBValueRange {
+  if (typeof options !== "object" || options === null) {
+    throw new VDBToolsError("VDB_BAD_OPTION", `vdbValueRange: options must be an object, got ${JSON.stringify(options)}.`);
+  }
+  if (options.outside !== undefined && options.outside !== "background" && options.outside !== "zero") {
+    throw new VDBToolsError("VDB_BAD_OPTION", `vdbValueRange: outside must be 'background' or 'zero', got ${JSON.stringify(options.outside)}.`);
+  }
+  const zero = options.outside === "zero";
+  const { min, max } = indexBBox(image);
+  const empty = max[0] < min[0] || max[1] < min[1] || max[2] < min[2];
+  let lo = Infinity;
+  let hi = -Infinity;
+  const take = (v: number): void => {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  };
+  // The voxels whose tree values a tap in the support box reads: the bbox, grown by one voxel unless the
+  // field is 0 out there.
+  const pad = zero ? 0 : 1;
+  const a: Vec3 = [min[0] - pad, min[1] - pad, min[2] - pad];
+  const b: Vec3 = [max[0] + pad, max[1] + pad, max[2] + pad];
+  const { background, rootTiles } = forEachTreeRegion(image, (r) => {
+    const [ox, oy, oz] = r.origin;
+    const e = r.dim - 1;
+    if (empty || ox > b[0] || oy > b[1] || oz > b[2] || ox + e < a[0] || oy + e < a[1] || oz + e < a[2]) return;
+    if (r.level > 0) {
+      take(r.value);
+      return;
+    }
+    const { values } = leafVoxels(image, r.leaf);
+    const inside = ox >= a[0] && oy >= a[1] && oz >= a[2] && ox + e <= b[0] && oy + e <= b[1] && oz + e <= b[2];
+    for (let n = 0; n < 512; n++) {
+      if (!inside) {
+        const x = ox + (n >> 6), y = oy + ((n >> 3) & 7), z = oz + (n & 7);
+        if (x < a[0] || y < a[1] || z < a[2] || x > b[0] || y > b[1] || z > b[2]) continue;
+      }
+      take(values[n]!);
+    }
+  });
+  if (zero) take(0); // the support box always reaches a voxel outside the bbox
+  if (empty) {
+    if (!zero) take(background);
+  } else {
+    // A part of the box under no root tile reads the background.
+    const roots = new Set(rootTiles.map((o) => `${o[0]},${o[1]},${o[2]}`));
+    let covered = true;
+    for (let x = Math.floor(a[0] / 4096); covered && x <= Math.floor(b[0] / 4096); x++)
+      for (let y = Math.floor(a[1] / 4096); covered && y <= Math.floor(b[1] / 4096); y++)
+        for (let z = Math.floor(a[2] / 4096); covered && z <= Math.floor(b[2] / 4096); z++) covered = roots.has(`${x * 4096},${y * 4096},${z * 4096}`);
+    if (!covered) take(background);
+  }
+  // -0 as +0, as the brick bounds (V214).
+  return { min: lo === 0 ? 0 : lo, max: hi === 0 ? 0 : hi };
+}
+
 // ---------------------------------------------------------------------------
 // The walk (twin of the `majorant` WGSL profile)
 
-/** One segment of the majorant walk: every sample on `[t0, t1)` lies in `[min, max]`. */
-export interface MajorantSegment {
+/** One segment of the majorant walk ({@link vdbMajorantWalk}): every sample on `[t0, t1)` lies in `[min, max]`. */
+export interface VDBMajorantSegment {
   t0: number;
   t1: number;
   /** Upper bound of the sampled field on the segment. */
@@ -269,8 +363,11 @@ export interface MajorantSegment {
   lookups: number;
 }
 
-/** Options of {@link majorantWalk}. */
-export interface MajorantWalkOptions {
+/** The internal name of {@link VDBMajorantSegment} (tests and harnesses). */
+export type MajorantSegment = VDBMajorantSegment;
+
+/** Options of {@link vdbMajorantWalk}. */
+export interface VDBMajorantWalkOptions {
   /** The module's `majorant` option. `'brick'` with no brick majorant walks as `'global'`. Default `'brick'`. */
   mode?: "brick" | "global" | "nodeMax";
   /** Ray interval before clipping. Default `[0, 3.4e38]`. */
@@ -286,6 +383,27 @@ export interface MajorantWalkOptions {
   minima?: boolean;
   /** Safety cap on segments. Default 1 << 16. */
   maxSegments?: number;
+  /**
+   * Twin of `vdbMajorantInitWorld` (helper `'majorantWorld'`): the grid's world-to-index affine, 3x4 row-major
+   * (`pool.info(id).worldToIndex`). `origin` and `direction` are then a world-space ray; it is taken to index
+   * space as the shader does (f32 rows; the direction is not renormalized, so `t` stays a world parameter).
+   */
+  worldToIndex?: ArrayLike<number>;
+}
+
+/** The internal name of {@link VDBMajorantWalkOptions} (tests and harnesses). */
+export type MajorantWalkOptions = VDBMajorantWalkOptions;
+
+/** The ray of a walk in index space, f32: `origin` / `direction` themselves, or through `worldToIndex` as the WGSL does. */
+function indexRay(origin: Vec3, direction: Vec3, worldToIndex: ArrayLike<number> | undefined): { o: Vec3; d: Vec3 } {
+  const p = f3(origin);
+  const v = f3(direction);
+  if (worldToIndex === undefined) return { o: p, d: v };
+  if (worldToIndex.length !== 12) throw new VDBToolsError("VDB_BAD_OPTION", `vdbMajorantWalk: worldToIndex must have 12 numbers (3x4 row-major), got ${worldToIndex.length}.`);
+  const m = Array.from(worldToIndex, f);
+  // dot(row, vec4(p, w)), summed left to right as WGSL's dot is specified.
+  const row = (r: number, a: Vec3, w: number): number => f(f(f(f(m[4 * r]! * a[0]) + f(m[4 * r + 1]! * a[1])) + f(m[4 * r + 2]! * a[2])) + f(m[4 * r + 3]! * w));
+  return { o: [row(0, p, 1), row(1, p, 1), row(2, p, 1)], d: [row(0, v, 0), row(1, v, 0), row(2, v, 0)] };
 }
 
 /** f32 1e-20: below it a direction component counts as 0 (the pathtracer's DDA guard). */
@@ -328,18 +446,27 @@ const f3 = (v: readonly number[]): Vec3 => [f(v[0]!), f(v[1]!), f(v[2]!)];
  *   support box; a cell's bound is {@link cellBoundTrilinear} (the 2x2x2 block of `dim`-cells from the
  *   cell's corner: the "8-leaf support" of a leaf cell). Stats bound ACTIVE values, so this assumes every
  *   inactive leaf voxel is <= its leaf's max (fog). Without stats the bound is `valueMax`.
+ *
+ * `mode: 'global'` with a brick majorant is the twin of `vdbMajorantInitGlobal`; `worldToIndex` makes it the twin
+ * of `vdbMajorantInitWorld`.
+ *
+ * @param gridWords The grid image (little-endian u32 words, `GridData` at word 0).
+ * @param majorant The grid's brick bounds (`vdbBrickMajorant`), or `null`.
+ * @param origin The ray's origin, in index space (or world space with `worldToIndex`).
+ * @param direction The ray's direction, same space; not normalized by the walk.
+ * @param options The module's options and the ray interval.
+ * @throws VDBToolsError `VDB_BAD_OPTION` for a `worldToIndex` that is not 12 numbers.
  */
-export function majorantWalk(
+export function vdbMajorantWalk(
   gridWords: Uint32Array,
   majorant: VDBBrickMajorant | null,
-  origin: Vec3,
-  direction: Vec3,
-  options: MajorantWalkOptions = {},
-): MajorantSegment[] {
+  origin: VDBVec3,
+  direction: VDBVec3,
+  options: VDBMajorantWalkOptions = {},
+): VDBMajorantSegment[] {
   const mode = options.mode ?? "brick";
   const zero = options.outside === "zero";
-  const o = f3(origin);
-  const d = f3(direction);
+  const { o, d } = indexRay(origin, direction, options.worldToIndex);
   const tMin = f(options.tMin ?? 0);
   const tMax = f(options.tMax ?? 3.4e38);
   const maxSegments = options.maxSegments ?? 1 << 16;
@@ -421,4 +548,185 @@ export function majorantWalk(
     }
   }
   return out;
+}
+
+/** The internal name of {@link vdbMajorantWalk} (tests, harnesses and scripts written before EX1f-b published it). */
+export const majorantWalk = vdbMajorantWalk;
+
+// ---------------------------------------------------------------------------
+// The trackers (twins of the `deltaTrack` / `ratioTrack` WGSL helpers, EX1f-b)
+
+/** What {@link vdbDeltaTrack} returns (the WGSL `VdbCollision`). */
+export interface VDBCollision {
+  /** The collision's ray parameter; without a hit, where the walk ended (or the tentative collision a truncated track stopped at). */
+  t: number;
+  /** The grid's sampled value at the collision (0 without a hit). */
+  density: number;
+  /** A real collision was found. */
+  hit: boolean;
+  /** `maxLookups` was reached first. */
+  truncated: boolean;
+  /** Majorant segments walked. */
+  steps: number;
+  /** Samples of the grid: tentative collisions. */
+  lookups: number;
+}
+
+/** What {@link vdbRatioTrack} returns (the WGSL `VdbTransmittance`). */
+export interface VDBTransmittance {
+  /** The transmittance estimate per channel. */
+  value: VDBVec3;
+  /** `maxLookups` was reached first. */
+  truncated: boolean;
+  /** Majorant segments walked. */
+  steps: number;
+  /** Samples of the grid: tentative collisions. */
+  lookups: number;
+}
+
+/** Options of {@link vdbDeltaTrack}: the walk's ({@link VDBMajorantWalkOptions}) and the tracker's. */
+export interface VDBDeltaTrackOptions extends VDBMajorantWalkOptions {
+  /** Extinction per unit of `t` at grid value 1. */
+  sigma: number;
+  /** The random stream: uniform numbers in [0, 1), drawn in the WGSL helper's order. */
+  random: () => number;
+  /** Stop after this many samples of the grid (`truncated`). Default 2^32 - 1. */
+  maxLookups?: number;
+}
+
+/** Options of {@link vdbRatioTrack}: the walk's ({@link VDBMajorantWalkOptions}) and the tracker's. */
+export interface VDBRatioTrackOptions extends VDBMajorantWalkOptions {
+  /** Extinction per unit of `t` at grid value 1: one number, or one per channel (the majorant is the largest channel's). */
+  sigma: number | VDBVec3;
+  /** The random stream: uniform numbers in [0, 1), drawn in the WGSL helper's order. */
+  random: () => number;
+  /** Below this transmittance (the largest channel) the estimate plays Russian roulette; 0 (default) never does. */
+  cutoff?: number;
+  /** Stop after this many samples of the grid (`truncated`). Default 2^32 - 1. */
+  maxLookups?: number;
+}
+
+/** What both trackers share: the index-space ray, the walk's segments and the sampler. */
+function trackSetup(gridWords: Uint32Array, majorant: VDBBrickMajorant | null, origin: VDBVec3, direction: VDBVec3, options: VDBMajorantWalkOptions) {
+  const { o, d } = indexRay(origin, direction, options.worldToIndex);
+  const walk: VDBMajorantWalkOptions = { ...options };
+  delete walk.worldToIndex;
+  const segments = vdbMajorantWalk(gridWords, majorant, o, d, walk);
+  const outside = options.outside ?? "background";
+  const read = options.sampler === "nearest" ? vdbSampleNearestCpu : vdbSampleTrilinearCpu;
+  const sample = (t: number): number => f(read(gridWords, [f(o[0] + f(d[0] * t)), f(o[1] + f(d[1] * t)), f(o[2] + f(d[2] * t))], { outside }));
+  return { segments, sample, tStart: segments.length > 0 ? segments[0]!.t0 : f(options.tMin ?? 0) };
+}
+
+/** The tentative-collision step both trackers take: `t - log(1 - u) / m` in f32. */
+const stepT = (t: number, u: number, m: number): number => f(t - f(f(Math.log(f(1 - f(u)))) / m));
+
+/**
+ * Twin of `vdbMajorantInit` (or its `World` / `Global` helper) followed by the WGSL helper
+ * `vdbDeltaTrack(&it, &acc, sigma, maxLookups)` (EX1f-b): delta (Woodcock) tracking along the ray. It returns the
+ * next real collision of the medium whose extinction is `sigma` times the grid's sampled value, or `hit: false`
+ * when the ray leaves the walk without one. P(no collision) is the transmittance exp(-sigma ∫ value dt).
+ *
+ * The random numbers are drawn from `options.random` in the helper's order: per tentative collision one for
+ * the distance, then one for the accept test.
+ *
+ * @param gridWords The grid image (little-endian u32 words, `GridData` at word 0).
+ * @param majorant The grid's brick bounds, or `null` (see {@link vdbMajorantWalk}).
+ * @param origin The ray's origin, in index space (or world space with `worldToIndex`).
+ * @param direction The ray's direction, same space; `t` and `sigma` are in its units.
+ * @param options The walk's options, `sigma`, `random` and `maxLookups`.
+ */
+export function vdbDeltaTrack(
+  gridWords: Uint32Array,
+  majorant: VDBBrickMajorant | null,
+  origin: VDBVec3,
+  direction: VDBVec3,
+  options: VDBDeltaTrackOptions,
+): VDBCollision {
+  const { segments, sample, tStart } = trackSetup(gridWords, majorant, origin, direction, options);
+  const sigma = f(options.sigma);
+  const cap = options.maxLookups ?? 0xffffffff;
+  const r: VDBCollision = { t: tStart, density: 0, hit: false, truncated: false, steps: 0, lookups: 0 };
+  for (const s of segments) {
+    r.steps++;
+    r.t = s.t1;
+    const m = f(s.max * sigma);
+    if (!(m > 0)) continue;
+    let t = s.t0;
+    for (;;) {
+      t = stepT(t, options.random(), m);
+      if (t >= s.t1) break;
+      if (r.lookups >= cap) {
+        r.t = t;
+        r.truncated = true;
+        return r;
+      }
+      r.lookups++;
+      const v = sample(t);
+      if (f(f(options.random()) * m) < f(v * sigma)) {
+        r.t = t;
+        r.density = v;
+        r.hit = true;
+        return r;
+      }
+    }
+  }
+  return r;
+}
+
+/**
+ * Twin of `vdbMajorantInit` (or its `World` / `Global` helper) followed by the WGSL helper
+ * `vdbRatioTrack(&it, &acc, sigma, cutoff, maxLookups)` (EX1f-b): ratio tracking along the ray, an unbiased
+ * estimate of the transmittance exp(-sigma ∫ value dt) per channel. All channels share the tentative collisions
+ * of the largest channel's majorant, so a spectral medium costs one walk.
+ *
+ * The random numbers are drawn from `options.random` in the helper's order: one per tentative collision, and one
+ * more whenever the roulette plays (the largest channel under `cutoff`).
+ *
+ * @param gridWords The grid image (little-endian u32 words, `GridData` at word 0).
+ * @param majorant The grid's brick bounds, or `null` (see {@link vdbMajorantWalk}).
+ * @param origin The ray's origin, in index space (or world space with `worldToIndex`).
+ * @param direction The ray's direction, same space; `t` and `sigma` are in its units.
+ * @param options The walk's options, `sigma`, `random`, `cutoff` and `maxLookups`.
+ */
+export function vdbRatioTrack(
+  gridWords: Uint32Array,
+  majorant: VDBBrickMajorant | null,
+  origin: VDBVec3,
+  direction: VDBVec3,
+  options: VDBRatioTrackOptions,
+): VDBTransmittance {
+  const { segments, sample } = trackSetup(gridWords, majorant, origin, direction, options);
+  const sg: Vec3 = typeof options.sigma === "number" ? [f(options.sigma), f(options.sigma), f(options.sigma)] : f3(options.sigma);
+  const top = Math.max(sg[0], Math.max(sg[1], sg[2]));
+  const cutoff = f(options.cutoff ?? 0);
+  const cap = options.maxLookups ?? 0xffffffff;
+  const r: VDBTransmittance = { value: [1, 1, 1], truncated: false, steps: 0, lookups: 0 };
+  for (const s of segments) {
+    r.steps++;
+    const m = f(s.max * top);
+    if (!(m > 0)) continue;
+    let t = s.t0;
+    for (;;) {
+      t = stepT(t, options.random(), m);
+      if (t >= s.t1) break;
+      if (r.lookups >= cap) {
+        r.truncated = true;
+        return r;
+      }
+      r.lookups++;
+      const q = f(sample(t) / m);
+      for (let k = 0; k < 3; k++) r.value[k] = f(r.value[k]! * f(1 - f(sg[k]! * q)));
+      const w = Math.max(r.value[0], Math.max(r.value[1], r.value[2]));
+      if (w < cutoff || w <= 0) {
+        if (f(f(options.random()) * cutoff) >= w) {
+          r.value = [0, 0, 0];
+          return r;
+        }
+        const g = f(cutoff / w);
+        for (let k = 0; k < 3; k++) r.value[k] = r.value[k]! >= w ? cutoff : f(r.value[k]! * g);
+      }
+    }
+  }
+  return r;
 }

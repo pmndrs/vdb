@@ -2,23 +2,27 @@
  * Demo 18's GPU side: the pipelines, the accumulation buffer and the per-frame recording. Everything that touches
  * `@pmndrs/vdb` on the GPU is here:
  *
- *   1. one generated WGSL module for the kernel (`vdbModuleWgsl`, profile `majorant`);
+ *   1. one generated WGSL module for the kernel (`vdbModuleWgsl`, profile `majorant` with its tracking helpers);
  *   2. the pool's entry in the kernel's own bind group layout (`vdbModuleEntries`);
  *   3. per frame: `pool.update(encoder)`, then the bind group (rebuilt when `pool.version` moved), then the pass.
  */
 import { vdbModuleEntries, vdbModuleWgsl, type VDBGridPool, type VDBSlotModuleOptions } from "@pmndrs/vdb";
-import { DISPLAY_BYTES, FRAME_BYTES, PIXEL_FLOATS, PRESENT_WGSL, TOTALS_BYTES, TOTAL_BUCKETS, TRACE_WGSL, VIEWS, type View } from "./shader.js";
+import { DISPLAY_BYTES, FRAME_BYTES, MODES, PIXEL_FLOATS, PRESENT_WGSL, TOTALS_BYTES, TOTAL_BUCKETS, TRACE_WGSL, VIEWS, type Mode, type View } from "./shader.js";
 
 export type Vec3 = [number, number, number];
 
 /**
  * The module the kernel is compiled with. Several grids share it by id, so it lists every grid type the page may
  * add; `vdbCheckModule(pool, MODULE_OPTIONS)` after each `add` checks that.
- * - `profile: 'majorant'`: `vdbSample` plus the majorant walk (`vdbMajorantInit`, `vdbMajorantNext`).
- * - `majorant: 'brick'`: the walk steps through the grid's brick bounds; a grid without them walks as one segment
- *   with the grid's global bound, which is how the page shows the difference.
+ * - `profile: 'majorant'`: the density sampler plus the majorant walk (segments of a ray, each with an upper bound
+ *   of the density on it).
+ * - `majorant: 'brick'`: the walk steps through the grid's brick bounds.
  * - `outside: 'zero'`: the density is 0 outside the grid's box (build the bricks with the same option).
  * - `reader: 'lean'`: the compact voxel reader, a fifth of the WGSL of the default one, same values.
+ * - `helpers`: the walk from a world-space ray (`vdbMajorantInitWorld`), the walk on the grid's one global bound
+ *   whatever bricks it has (`vdbMajorantInitGlobal`: how the page compares the two without rebuilding anything),
+ *   and the two trackers (`vdbDeltaTrack`, `vdbRatioTrack`).
+ * - `random: 'rand'`: the trackers draw their random numbers from the kernel's own `fn rand() -> f32`.
  */
 export const MODULE_OPTIONS: VDBSlotModuleOptions = {
   slot: { group: 0, firstBinding: 0 },
@@ -27,6 +31,8 @@ export const MODULE_OPTIONS: VDBSlotModuleOptions = {
   majorant: "brick",
   outside: "zero",
   reader: "lean",
+  helpers: ["majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack"],
+  random: "rand",
 };
 
 /** One sample's inputs (the `Frame` uniform of shader.ts). */
@@ -34,10 +40,12 @@ export interface TraceInput {
   /** The grid's id in the pool. */
   grid: number;
   camera: { eye: Vec3; right: Vec3; up: Vec3; forward: Vec3; tanHalfFov: number };
-  /** Extinction per world unit at grid value 1. */
-  sigma: number;
-  /** Henyey-Greenstein anisotropy, -1..1. */
-  anisotropy: number;
+  /** Extinction per world unit at grid value 1, per colour channel (three equal numbers: a grey medium). */
+  sigma: Vec3;
+  /** The phase function: Henyey-Greenstein lobes with anisotropy `g` and `gBack`, the second with weight `back` (0: one lobe). */
+  phase: { g: number; gBack: number; back: number };
+  /** The walk's bounds: the grid's bricks, or its one global bound. */
+  bounds: "bricks" | "global";
   /** Single-scattering albedo, 0..1. */
   albedo: number;
   toSun: Vec3;
@@ -46,8 +54,8 @@ export interface TraceInput {
   sky: { zenith: Vec3; horizon: Vec3; ground: Vec3 };
   /** Most scattering events per path. */
   maxScatters: number;
-  /** `'transmittance'`: the check of `?test=1` (both trackers on the camera ray) instead of a path. */
-  mode?: "path" | "transmittance";
+  /** A path (default), or one of the checks of `?test=1` (shader.ts, `trace`). */
+  mode?: Mode;
   /** A random point in each pixel (default) or its centre. */
   jitter?: boolean;
   seed?: number;
@@ -55,9 +63,9 @@ export interface TraceInput {
 
 /** Means per path (one camera sample with all its bounces and shadow rays) over one frame. */
 export interface PathCounters {
-  /** Segments `vdbMajorantNext` returned. */
+  /** Segments of the majorant walks (the trackers' `steps`). */
   steps: number;
-  /** `vdbSample` calls: tentative collisions of delta and ratio tracking. */
+  /** Density lookups (the trackers' `lookups`): tentative collisions of delta and ratio tracking. */
   lookups: number;
   /** Real collisions (scattering events). */
   scatters: number;
@@ -174,15 +182,17 @@ export class PathTracer {
     const c = input.camera;
     f.set([...c.eye, c.tanHalfFov], 0);
     f.set([...c.right, this.width / this.height], 4);
-    f.set([...c.up, input.sigma], 8);
-    f.set([...c.forward, input.anisotropy], 12);
-    f.set([...input.toSun, input.albedo], 16);
+    f.set([...c.up, input.albedo], 8);
+    f.set(c.forward, 12);
+    f.set(input.toSun, 16);
     f.set(input.sun, 20);
     f.set(input.sky.zenith, 24);
     f.set(input.sky.horizon, 28);
     f.set(input.sky.ground, 32);
-    u.set([this.width, this.height, this.samples, input.seed ?? 1], 36);
-    u.set([input.grid, input.maxScatters, input.mode === "transmittance" ? 1 : 0, input.jitter === false ? 0 : 1], 40);
+    f.set(input.sigma, 36);
+    f.set([input.phase.g, input.phase.gBack, input.phase.back], 40);
+    u.set([this.width, this.height, this.samples, input.seed ?? 1], 44);
+    u.set([input.grid, input.maxScatters, MODES.indexOf(input.mode ?? "path"), (input.jitter === false ? 0 : 1) | (input.bounds === "global" ? 2 : 0)], 48);
     this.#device.queue.writeBuffer(this.#frame, 0, data);
 
     // The bind group points at pool.buffer, so it is stale whenever the pool's version moved.

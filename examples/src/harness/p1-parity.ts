@@ -9,6 +9,10 @@
  *   `outside: 'background'`) vs `majorantWalk` (tools internal): the segment boundaries agree to
  *   |Δt| ≤ 1e-5 · max(1, |t|) and the bounds (and minima) are equal, compared as step functions so a near-tie
  *   at a cell corner (a sliver one side has and the other not) is not a failure; exact sequences are counted.
+ * - EX1f-a the global bound: `vdbMajorantGlobal(g)` in every majorant module vs the record's `valueMax` as the pool
+ *   reports it, on grids with the default bound, a bound set after the grid was resident
+ *   (`pool.setValueMax(id, vdbValueRange(image, { outside: 'zero' }).max)`), one set and cleared again, and a dead id; the
+ *   `global` walk rows use that bound too.
  * - P1.5 lean reader: `vdbReadValue` / `vdbIsActive` / `vdbSample` on Float, Fp8, FpN and Half grids (multi-type
  *   and single-type modules, both `outside` modes) vs `vdbReadValueF32Cpu`, `isActive`, `vdbSampleTrilinearCpu`.
  * - P1.6 several grids at one binding: three grids (Float, Fp8, FpN), two with instance transforms, sampled in
@@ -27,6 +31,7 @@ import {
   vdbQuantize,
   vdbReadValueF32Cpu,
   vdbSampleTrilinearCpu,
+  vdbValueRange,
 } from "../../../packages/vdb/src/tools/internal.js";
 import type { MajorantSegment, VDBBrickMajorant, VDBBrickMajorantOptions, Vec3 } from "../../../packages/vdb/src/tools/internal.js";
 import { encodeMajorantRange, VDB_MAJORANT_HEADER_BYTES } from "../../../packages/vdb/src/core/internal.js";
@@ -59,6 +64,9 @@ const WGSL_PATCHES: VDBWgslPatches = {
   "wgsl-support-pad": ["vec3f(vdbIndexMin(g)) - vec3f(1.0)", "vec3f(vdbIndexMin(g)) - vec3f(0.0)"],
   // P1.4: the cell's own node max instead of its 2x2x2 support.
   "wgsl-nodemax-support": ["for (var k = 1u; k < 8u; k++) {", "for (var k = 1u; k < 1u; k++) {"],
+  // EX1f-a: vdbMajorantGlobal returns the background (record word 31) instead of the record's valueMax (35), in the
+  // outside 'zero' modules. Only a grid whose bound is not its background sees it: the ones set with setValueMax.
+  "wgsl-global-bound": ["return max(bitcast<f32>(vdb_rec(g, VDB_REC_VALUE_MAX)), 0.0);", "return max(bitcast<f32>(vdb_rec(g, VDB_REC_VALUE_MAX - 4u)), 0.0);"],
   // P1.5: x and y swapped in the leaf voxel index of vdbReadValue, and of the active-mask bit vdbIsActive reads.
   "wgsl-lean-leaf-index": ["((ijk.x & 7) << 6u) | ((ijk.y & 7) << 3u)", "((ijk.y & 7) << 6u) | ((ijk.x & 7) << 3u)"],
   "wgsl-lean-active-index": ["((u.x & 7u) << 6u) | ((u.y & 7u) << 3u)", "((u.y & 7u) << 6u) | ((u.x & 7u) << 3u)"],
@@ -193,6 +201,15 @@ fn walkMain(@builtin(global_invocation_id) id: vec3u) {
         n = n + 1u;
     }
     outv[base] = f32(n);
+}
+
+@compute @workgroup_size(16)
+fn globalMain(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    if i >= arrayLength(&inq) {
+        return;
+    }
+    outv[i] = vdbMajorantGlobal(u32(inq[i].w));
 }`
     : "";
   return `${vdbModuleWgsl(spec.options)}
@@ -523,6 +540,14 @@ async function run(): Promise<P1Parity> {
   pool.remove(dead);
   pool.flush();
   pool.flush();
+  // EX1f-a: bounds set after the grids were resident (only their records are written again).
+  pool.setValueMax(globalId, vdbValueRange(sphereFloat, { outside: "zero" }).max); // 1, where the default is the background 3
+  pool.setValueMax(fpnInst, 7.25);
+  pool.setValueMax(fp8Inst, 0.125);
+  pool.flush();
+  pool.setValueMax(fp8Inst, null); // back to the default
+  pool.flush();
+  result.info.valueMax = { global: pool.info(globalId).valueMax, default: pool.info(fp8Inst).valueMax, host: pool.info(fpnInst).valueMax };
   result.info.pool = { version: pool.version, gridCapacity: pool.gridCapacity, byteLength: pool.byteLength, grids: grids.length, smokeId, globalId, halfId, dead };
 
   const layout0 = device.createBindGroupLayout({
@@ -670,9 +695,21 @@ async function run(): Promise<P1Parity> {
           segs.push({ t0: out[q]!, t1: out[q + 1]!, max: out[q + 2]!, min: out[q + 3]!, lookups: 0 });
         }
         const cpu = g
-          ? majorantWalk(g.image, g.majorant, ray.o, ray.d, { mode, outside: zero ? "zero" : "background", minima, tMax: 1e30 })
+          ? majorantWalk(g.image, g.majorant, ray.o, ray.d, { mode, outside: zero ? "zero" : "background", minima, tMax: 1e30, valueMax: pool.info(g.id).valueMax })
           : [];
         compareWalk(c, cat, segs, cpu, minima, n > MAXSEG, `${spec.id} ${g?.name ?? "dead"} #${id} ray ${ray.o}/${ray.d}`, ctr);
+      });
+    }
+    // EX1f-a: the scalar bound, every grid of the pool (whatever its type: the record is read, not the image) and a dead id.
+    if (spec.walk) {
+      const ids = [...grids.map((g) => g.id), dead];
+      const inp = new Float32Array(ids.length * 4);
+      ids.forEach((id, k) => inp.set([0, 0, 0, id], k * 4));
+      const out = await dispatch(gpu, await pipe("globalMain"), inp, ids.length, ids.length, 16);
+      ids.forEach((id, k) => {
+        const record = id === dead ? 0 : fr(pool.info(id).valueMax);
+        const want = id === dead ? 0 : zero ? Math.max(record, 0) : record;
+        c.add("global-bound", Object.is(out[k], want), Math.abs(out[k]! - want), () => `${spec.id} grid ${id}: ${out[k]} vs ${want}`);
       });
     }
     log(`${spec.id}: done`);
