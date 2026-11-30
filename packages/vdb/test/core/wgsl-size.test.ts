@@ -19,9 +19,11 @@ const VARIANTS: { id: string; options: VDBModuleOptions }[] = variantMatrix();
 /** The §3.6 row for a variant (see `rule` in size-budgets.json), in bytes. */
 function budgetBytes(options: VDBModuleOptions): number {
   const helpers = [...(options.helpers ?? [])];
-  const track = options.profile === "majorant" && helpers.length > 0 ? "+track" : "";
+  const track = options.profile === "majorant" && helpers.some((h) => h !== "accessorUnchecked") ? "+track" : "";
+  // P1.16: the lean lower-node caches (and the lean helpers they come with) have their own row.
+  const cache = options.cache !== undefined && options.cache !== "leaf" ? ".cache" : "";
   const key = options.reader === "lean"
-    ? `${options.profile}.lean${track}`
+    ? `${options.profile}.lean${cache}${track}`
     : options.profile === "majorant"
     ? `${options.majorant === "nodeMax" ? "majorant.nodeMax" : "majorant"}${track}`
     : helpers.includes("levelSet")

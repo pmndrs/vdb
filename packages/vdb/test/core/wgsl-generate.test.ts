@@ -52,9 +52,10 @@ describe("vdbModuleWgsl: every variant", () => {
     expect(VARIANTS.filter((v) => !p1(v) && v.options.helpers === undefined)).toHaveLength(176);
     expect(VARIANTS.filter((v) => !p1(v) && v.options.helpers !== undefined)).toHaveLength(96);
     // P1.3/P1.4: 7 majorant variants, EX1f-b: 3 with the profile's helpers; P1.5: 2 lean read + 3 lean sample, each x 8 type sets x slot/buffer.
-    expect(VARIANTS.filter((v) => v.options.profile === "majorant")).toHaveLength(10 * 16);
-    expect(VARIANTS.filter((v) => v.options.profile === "majorant" && v.options.helpers !== undefined)).toHaveLength(3 * 16);
-    expect(VARIANTS.filter((v) => v.options.profile !== "majorant" && v.options.reader === "lean")).toHaveLength(5 * 16);
+    // P1.16: + 2 lean brick majorant variants (cache 'lowerLeaf'; the same cut with keep and the unchecked init), + 3 lean sample ones.
+    expect(VARIANTS.filter((v) => v.options.profile === "majorant")).toHaveLength(12 * 16);
+    expect(VARIANTS.filter((v) => v.options.profile === "majorant" && v.options.helpers !== undefined)).toHaveLength(4 * 16);
+    expect(VARIANTS.filter((v) => v.options.profile !== "majorant" && v.options.reader === "lean")).toHaveLength(8 * 16);
   });
 
   it.each(VARIANTS)("$id is clean", ({ options }) => {
@@ -622,5 +623,82 @@ describe("Half (K7.H): generation transform 8", () => {
     // With other types: one Half branch in each of the three readers.
     const mixed = vdbModuleWgsl(march(["float", "fp8", "half"]));
     expect(mixed.match(/grid_type == VDB_GRID_TYPE_HALF/g)?.length).toBe(3);
+  });
+});
+
+describe("P1.16: lean accessor caches, the unchecked init, the lean vdbSampleFast, keep", () => {
+  const lean = { slot: CHECK_SLOT, types: ["float"], profile: "sample", outside: "zero", reader: "lean" } as const;
+  const publicFns = (code: string) => [...code.matchAll(/^fn (vdb[A-Z]\w*)\(/gm)].map((m) => m[1]);
+
+  it("cache 'leaf' is the default, byte for byte; the caches change only the reader", () => {
+    expect(vdbModuleWgsl({ ...lean, cache: "leaf" })).toBe(vdbModuleWgsl(lean));
+    const lower = vdbModuleWgsl({ ...lean, cache: "lower" });
+    const both = vdbModuleWgsl({ ...lean, cache: "lowerLeaf" });
+    for (const code of [lower, both]) {
+      expect(code).toContain("fn vdb_ln_lower(");
+      expect(code).toContain("fn vdb_ln_down(");
+      expect(publicFns(code)).toEqual(publicFns(vdbModuleWgsl(lean)));
+    }
+    expect(lower).not.toContain("qk: vec3i");
+    expect(both).toContain("qk: vec3i,\n    qa: u32,");
+    // Without vdbIsActive nothing needs the whole descent in one function.
+    expect(vdbModuleWgsl({ ...lean, cache: "lower", isActive: false })).not.toContain("fn vdb_ln_find(");
+    // The sampler's text is the same in every cache mode.
+    const sampler = (code: string) => /fn vdbSample\([\s\S]*?\n\}/.exec(code)![0];
+    expect(sampler(lower)).toBe(sampler(vdbModuleWgsl(lean)));
+    expect(sampler(both)).toBe(sampler(vdbModuleWgsl(lean)));
+  });
+
+  it("rejects cache and the lean helpers where they do not apply", () => {
+    const vendored = { slot: CHECK_SLOT, types: ["float"], profile: "sample" } as const;
+    expect(() => vdbModuleWgsl({ ...vendored, cache: "lower" })).toThrow(/cache applies to reader 'lean' only/);
+    expect(() => vdbModuleWgsl({ ...lean, cache: "upper" } as unknown as VDBModuleOptions)).toThrow(/cache must be 'leaf', 'lower', 'lowerLeaf'/);
+    expect(() => vdbModuleWgsl({ ...vendored, helpers: ["accessorUnchecked"] })).toThrow(/'accessorUnchecked' needs reader: 'lean'/);
+    expect(() => vdbModuleWgsl({ ...lean, helpers: ["fastTrilinear"] })).toThrow(/needs cache: 'lower' or 'lowerLeaf'/);
+    expect(() => vdbModuleWgsl({ ...lean, cache: "lower", sampler: "nearest", helpers: ["fastTrilinear"] })).toThrow(/needs sampler 'trilinear'/);
+  });
+
+  it("the lean vdbSampleFast is vdbSample; the unchecked init reads no liveness or type check", () => {
+    const code = vdbModuleWgsl({ ...lean, cache: "lowerLeaf", helpers: ["fastTrilinear", "accessorUnchecked"] });
+    expect(code).toContain("fn vdbSampleFast(acc: ptr<function, VdbAccessor>, xyz: vec3f) -> f32 {\n    return vdbSample(acc, xyz);\n}");
+    const init = /fn vdbAccessorInitUnchecked\(g: u32\) -> VdbAccessor \{[\s\S]*?\n\}/.exec(code)![0];
+    expect(init).toContain("a.gridType = VDB_GRID_TYPE_FLOAT;");
+    expect(init).not.toMatch(/vdb_live|vdb_type_ok|vdbGridType|vdbIndexM/);
+    const multi = vdbModuleWgsl({ ...lean, types: ["float", "fp8"], helpers: ["accessorUnchecked"] });
+    expect(multi).toContain("a.gridType = vdb_rec(g, VDB_REC_GRID_TYPE);");
+    // Not emitted unless listed.
+    expect(vdbModuleWgsl({ ...lean, cache: "lowerLeaf" })).not.toMatch(/vdbSampleFast|vdbAccessorInitUnchecked/);
+    expect(wgslNameProblems(code)).toEqual([]);
+  });
+
+  it("keep cuts the module to the named functions and what they reach", () => {
+    const brick = { slot: CHECK_SLOT, types: ["float"], profile: "majorant", majorant: "brick", minima: true, outside: "zero", reader: "lean" } as const;
+    const keep = ["vdbAccessorInit", "vdbSample", "vdbMajorantInit", "vdbMajorantNext", "vdbMajorantMinimum"];
+    const full = vdbModuleWgsl(brick);
+    const cut = vdbModuleWgsl({ ...brick, keep });
+    expect(publicFns(cut).sort()).toEqual([...keep, "vdbGridCount", "vdbGridType", "vdbIndexMax", "vdbIndexMin", "vdbReadValue"].sort());
+    expect(cut).not.toMatch(/vdb_hdda_ray_clip|vdbRayClip|vdb_affine|vdbWorldToIndex|vdbIsActive|vdbMajorantGlobal|VDB_REC_WORLD_TO_INDEX/);
+    expect(cut.length).toBeLessThan(full.length - 2000);
+    // Every declaration it keeps is the full module's, unchanged and in the same order.
+    const decls = (code: string) => code.split(/\n(?=fn |struct |alias |const |@group)/);
+    const all = decls(full);
+    let at = -1;
+    for (const d of decls(cut)) {
+      const k = all.indexOf(d);
+      expect(k, d.slice(0, 60)).toBeGreaterThan(at);
+      at = k;
+    }
+    // A set: order and duplicates do not matter. Unknown names throw and list what exists.
+    expect(vdbModuleWgsl({ ...brick, keep: new Set([...keep].reverse()) })).toBe(cut);
+    expect(() => vdbModuleWgsl({ ...brick, keep: ["vdbSample", "vdbNodeMax"] })).toThrow(/keep names 'vdbNodeMax', which this module does not have\. Its functions: .*vdbSample/);
+    expect(() => vdbModuleWgsl({ ...brick, keep: ["vdb_ln_find"] })).toThrow(/does not have/);
+    expect(() => vdbModuleWgsl({ ...brick, keep: [] })).toThrow(/keep is empty/);
+    expect(() => vdbModuleWgsl({ ...brick, keep: "vdbSample" } as unknown as VDBModuleOptions)).toThrow(/keep must be an array or set/);
+    // The vendored reader prunes too: its closure follows the cut text.
+    const vendored = { slot: CHECK_SLOT, types: ["float"], profile: "sample" } as const;
+    const vcut = vdbModuleWgsl({ ...vendored, keep: ["vdbAccessorInit", "vdbSample"] });
+    expect(vcut.length).toBeLessThan(vdbModuleWgsl(vendored).length);
+    expect(vcut).not.toMatch(/vdb_hdda_ray_clip|vdbIsActive/);
+    expect(wgslNameProblems(cut)).toEqual([]);
   });
 });

@@ -34,8 +34,18 @@ export const MARCH_LEVEL_SET_HELPERS = ["levelSet"];
 /** P1.5: the lean reader's variants per profile (appended). */
 export const LEAN_EXTRAS = {
   read: [{ reader: "lean" }, { reader: "lean", isActive: false }],
-  sample: [{ reader: "lean" }, { reader: "lean", outside: "zero" }, { reader: "lean", outside: "zero", sampler: "nearest" }],
+  sample: [
+    { reader: "lean" },
+    { reader: "lean", outside: "zero" },
+    { reader: "lean", outside: "zero", sampler: "nearest" },
+    // P1.16: the lower-node caches, and with them the lean vdbSampleFast and the unchecked init (appended).
+    { reader: "lean", outside: "zero", cache: "lower" },
+    { reader: "lean", outside: "zero", cache: "lowerLeaf" },
+    { reader: "lean", outside: "zero", cache: "lowerLeaf", helpers: ["fastTrilinear", "accessorUnchecked"] },
+  ],
 };
+/** P1.16: what a tracking kernel near a size limit keeps of a lean brick module (the `keep` option). */
+export const KEEP_TRACKING = ["vdbAccessorInitUnchecked", "vdbSample", "vdbMajorantInit", "vdbMajorantNext", "vdbMajorantMinimum"];
 /** EX1f-b: the majorant profile's helpers (world and global inits, delta and ratio tracking); nodeMax has no global init. */
 export const MAJORANT_HELPERS = ["majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack"];
 export const MAJORANT_NODE_MAX_HELPERS = ["majorantWorld", "deltaTrack", "ratioTrack"];
@@ -55,6 +65,9 @@ export const MAJORANT_EXTRAS = [
   { majorant: "brick", outside: "zero", helpers: MAJORANT_HELPERS, random: CHECK_RANDOM },
   { majorant: "brick", outside: "zero", reader: "lean", helpers: MAJORANT_HELPERS, random: CHECK_RANDOM },
   { majorant: "nodeMax", helpers: MAJORANT_NODE_MAX_HELPERS, random: CHECK_RANDOM },
+  // P1.16: the lean brick module with the lower + leaf cache, and cut to what a tracking kernel calls (appended).
+  { majorant: "brick", minima: true, outside: "zero", reader: "lean", cache: "lowerLeaf" },
+  { majorant: "brick", minima: true, outside: "zero", reader: "lean", cache: "lowerLeaf", helpers: ["accessorUnchecked"], keep: KEEP_TRACKING },
 ];
 
 export function variantMatrix() {
@@ -102,6 +115,35 @@ export function checkKernel(module, options) {
 @group(${CHECK_SLOT.group}) @binding(${CHECK_SLOT.firstBinding}) var<storage, read> vdbPool: vdbPoolStruct;
 `
       : "";
+  // P1.16: a module cut with `keep` has only those functions; call each of them and nothing else.
+  if (options.keep !== undefined) {
+    const kept = new Set(options.keep);
+    const lines = [
+      kept.has("vdbAccessorInitUnchecked") ? "    var a = vdbAccessorInitUnchecked(g);" : "    var a = vdbAccessorInit(g);",
+      "    let p = vec3f(0.5, 1.5, f32(gid.z));",
+      "    let d = vec3f(0.0, 0.0, 1.0);",
+      "    var s = vdbSample(&a, p);",
+      "    var it = vdbMajorantInit(g, p, d, 0.0, 1.0e30);",
+      "    for (var i = 0u; i < 8u; i++) {",
+      "        let m = vdbMajorantNext(&it);",
+      "        if m.y <= m.x {",
+      "            break;",
+      "        }",
+      "        s += m.z * (m.y - m.x);",
+      kept.has("vdbMajorantMinimum") ? "        s += vdbMajorantMinimum(&it);" : "",
+      "    }",
+    ].filter((l) => l !== "");
+    return `${module}
+${host}@group(0) @binding(0) var<storage, read_write> checkOut: array<f32>;
+
+@compute @workgroup_size(1)
+fn checkMain(@builtin(global_invocation_id) gid: vec3u) {
+    let g = gid.x;
+${lines.join("\n")}
+    checkOut[g] = s;
+}
+`;
+  }
   const isActive = options.isActive ?? true;
   const sample = options.profile !== "read";
   const majorant = options.profile === "majorant";
@@ -119,6 +161,7 @@ export function checkKernel(module, options) {
     helpers.has("hddaCellEnd") ? "    s += vdbHddaCellEnd(&h);\n" : "",
     helpers.has("nodeAverage") ? "    s += vdbNodeAverage(&a, ijk, 8u) + vdbNodeAverage(&a, ijk, 128u);\n" : "",
     helpers.has("fastTrilinear") ? "    s += vdbSampleFast(&a, p);\n" : "",
+    helpers.has("accessorUnchecked") ? "    var au = vdbAccessorInitUnchecked(g);\n    s += vdbReadValue(&au, ijk);\n" : "",
     helpers.has("majorantWorld")
       ? `    var iw = vdbMajorantInitWorld(g, vec3f(0.5, 1.5, f32(gid.z)), vec3f(0.0, 0.0, 1.0), 0.0, 1.0e30);
     s += vdbMajorantNext(&iw).z;

@@ -53,6 +53,13 @@ export type VDBModuleProfile = "read" | "sample" | "march" | "majorant";
  *   (`value`, `truncated`, `steps`, `lookups`), ratio tracking over the rest of a walk: an unbiased transmittance for
  *   the per-channel extinctions `sigma.rgb * vdbSample` under one shared majorant; Russian roulette below `cutoff`.
  *   CPU twins of the walk and the trackers: `tools` `vdbMajorantWalk`, `vdbDeltaTrack`, `vdbRatioTrack`.
+ * - `'accessorUnchecked'` (`reader: 'lean'`, P1.16): `vdbAccessorInitUnchecked(g) -> VdbAccessor`, `vdbAccessorInit`
+ *   without the liveness and type checks, for a grid id the host KNOWS is live and of a compiled type (a dead or
+ *   foreign id reads unrelated words as a tree). It reads 2 pool words (3 in a module of several types; 6 more
+ *   with `outside: 'zero'`) where `vdbAccessorInit` reads 5 (15). For a kernel that cannot keep one accessor per
+ *   ray; keeping one is cheaper still.
+ * With `reader: 'lean'` and a `cache` of `'lower'` or `'lowerLeaf'`, `'fastTrilinear'` emits `vdbSampleFast` as
+ * `vdbSample` itself (its taps already are lower-node lookups), so one kernel text serves both readers.
  */
 export type VDBModuleHelper =
   | "cellBoundTrilinear"
@@ -64,7 +71,8 @@ export type VDBModuleHelper =
   | "majorantWorld"
   | "majorantGlobal"
   | "deltaTrack"
-  | "ratioTrack";
+  | "ratioTrack"
+  | "accessorUnchecked";
 
 /** Options every binding mode shares. */
 export interface VDBModuleCommonOptions {
@@ -123,6 +131,24 @@ export interface VDBModuleCommonOptions {
    * not start with `vdb` (the module's own prefix).
    */
   readonly random?: string | undefined;
+  /**
+   * `reader: 'lean'` only (P1.16): what the accessor remembers between reads. Same values in every mode; they
+   * differ in the pool words a read loads (docs: "Reads per lookup").
+   * - `'leaf'` (default): the last leaf. A read in it loads 1 word, any other read walks the tree from the root
+   *   (8 words). The 8 taps of a trilinear sample that straddles a leaf face in x walk 8 times.
+   * - `'lower'`: the last lower node (a 128-voxel block). Every read in it is one child lookup and the value,
+   *   3 words, the same work for every tap of every sample (the `vdbSampleFast` design, K3.2d).
+   * - `'lowerLeaf'`: both. 1 word in the cached leaf, 3 in the cached lower node: the fewest words, and the
+   *   mode to use when one accessor serves a whole ray.
+   */
+  readonly cache?: "leaf" | "lower" | "lowerLeaf" | undefined;
+  /**
+   * Keep only these public functions and what they call (P1.16): a kernel near a compiler's size limit lists the
+   * functions it calls, e.g. `['vdbAccessorInit', 'vdbSample', 'vdbMajorantInit', 'vdbMajorantNext']`, and the
+   * module drops the rest (transforms, `vdbRayClip`, `vdbIsActive`, ...). Each name must be a `vdb*` function the
+   * module would otherwise have. Default: everything.
+   */
+  readonly keep?: Iterable<string> | undefined;
 }
 
 /** `slot` mode: the module declares `@group(g) @binding(b) var<storage, read> vdbPool: array<u32>;`. */

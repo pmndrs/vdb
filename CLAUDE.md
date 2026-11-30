@@ -1313,3 +1313,18 @@ From v1; details in docs/archive/handoffs/.
 - Home-page thumbnails are referenced from `examples/index.html` as `./thumbs/<dir>.webp`: Vite hashes them into
   `assets/` and INLINES the ones under 4 KiB as data URLs (demos 02, 04, 07), so a check of "the file loads" must
   accept a `data:image/webp` source. A new demo needs its thumbnail too (`--only=NN`), or the site spec fails.
+- P1.16: the lean reader's cost is pool words per lookup, and the host decides most of it: a new accessor per lookup
+  pays `vdbAccessorInit` (15 words with `outside: 'zero'`) every time and never hits the cache between lookups. Count
+  with `LeanReadCounter` (tools internal; `scripts/p1/lean-read-counters.mjs`) before changing the reader. With
+  `cache: 'leaf'` a sample across a leaf face in x walks the tree 8 times (the taps run x fastest); `'lower'` /
+  `'lowerLeaf'` cache the lower node. The existing lean GPU rows make a new accessor per read: only the `*-seq` rows
+  (8 reads through one accessor) see a cache-key bug.
+- SwiftShader evaluates WGSL `mix(a, b, t)` as `a + (b - a) * t` in f32: a twin written `a * (1 - t) + b * t` differs
+  by 1 ulp on ~6 % of trilinear samples (P1.16, `LeanReadCounter.sample`). WGSL allows either form, so gate such a
+  twin bit for bit on SwiftShader only.
+- `vdbAccessorInitUnchecked` (helper `accessorUnchecked`) trusts the grid id: a dead or foreign id makes the reader
+  loop over a root tile count read from an unrelated word. Tests and harnesses pass it live ids only (never the
+  `dead` id the checked rows use).
+- The module option `keep` cuts the API text before the vendored closure: a check kernel that calls every public
+  function (`scripts/lib/wgsl-variants.mjs` `checkKernel`) must call only the kept ones, and a harness kernel for a
+  kept module needs its own entry points (`p1-parity.ts` `kernel`, the `kept` branch).
