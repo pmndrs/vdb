@@ -283,6 +283,8 @@ export function vdbLevelSetLightingPosition(trace: VDBLevelSetTrace<number | VDB
  *   {@link normalWorldNode}, {@link normalViewNode} (e.g. `material.colorNode =
  *   material.normalViewNode.mul(0.5).add(0.5)` with no lights shows the normals).
  * - Perspective and orthographic cameras (directional-light shadow maps).
+ * - Temporal antialiasing and upscalers: three's `velocity` is the proxy box's. Put a
+ *   `VDBLevelSetVelocityNode` in the pass's MRT instead: it writes the hit's velocity for this material.
  *
  * @typeParam TGridId What the constructor got as the id: a number (default)
  *   makes {@link gridId} a `uint` uniform; a node is kept as given.
@@ -306,7 +308,7 @@ export class VDBLevelSetMaterial<TGridId extends number | VDBTslNode = number> e
   declare readonly surfaceNode: VDBTslNode;
   /** `vec4(hit world position, 1)` on a hit, `vec4(0)` on a miss (fragment stage). */
   declare readonly traceNode: VDBTslNode;
-  /** The hit in world space. */
+  /** The hit in world space (what `VDBLevelSetVelocityNode` reprojects for the MRT `velocity` output). */
   declare readonly hitWorldNode: VDBTslNode;
   /** The hit in view space. */
   declare readonly hitViewNode: VDBTslNode;

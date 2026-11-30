@@ -80,9 +80,165 @@ apply.
   more frames). MSAA does not help: a traced surface has no triangle edges inside the proxy box. Demo 13 averages 16
   frames jittered over a 4×4 sub-pixel grid while the camera rests (`examples/src/demos/jitter-accumulator.ts`: render
   each frame into a half-float target with `camera.setViewOffset(w, h, dx, dy, w, h)`, keep the running mean in linear
-  colour, tone map after). The converged frame is the 4×4 supersampled one, and a moving camera shows the plain frame,
-  so nothing ghosts. three's TRAA is no substitute here: its velocity buffer holds the proxy box's motion, not the
-  hit's, and at rest it converges to a clamped moving average rather than the supersampled frame.
+  colour, tone map after). The converged frame is the 4×4 supersampled one. While the camera moves, use a temporal
+  resolve with the hit's velocity (next section); three's stock TRAA wiring is no substitute, because its velocity
+  buffer holds the proxy box's motion.
+
+### Temporal antialiasing and upscalers
+
+A temporal resolve (three's TRAA, `@pmndrs/upscaler`, a pass of your own) needs a velocity buffer: for each pixel, how
+far its surface point moved on screen since the previous frame. three's `velocity` node computes it from the rasterized
+vertex, and for a level-set material that vertex is on the proxy box, not on the traced surface. The resolve then
+fetches its history from another surface point, and the result can be worse than no antialiasing at all (numbers
+below).
+
+`VDBLevelSetVelocityNode` writes the velocity of the traced hit instead. Put one in the MRT of the pass that draws the
+scene, as the `velocity` output:
+
+- For `VDBLevelSetMaterial` and `VDBLevelSetPhysicalMaterial` (any material with a `hitWorldNode`) it reprojects the
+  hit with this frame's and the previous frame's view-projection. For every other material it returns three's own
+  `velocity`, so meshes keep what they had.
+- The value is three's convention: NDC of this frame minus NDC of the previous frame, y up, without jitter.
+- It belongs in the pass's or the renderer's MRT, not in `material.mrtNode`. three r187 takes a material's `mrtNode`
+  as its whole output in a render into a target that has no MRT (an accumulation pass, a read-back of the same scene).
+
+With three's TRAA:
+
+{/* snippet: level-set-velocity-traa */}
+```ts
+import { RenderPipeline } from 'three/webgpu';
+import { mrt, output, pass } from 'three/tsl';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { VDBLevelSetVelocityNode } from '@pmndrs/vdb/three';
+
+// One node for the whole pass: the hit's velocity for level-set materials, three's `velocity` for other meshes.
+const hitVelocity = new VDBLevelSetVelocityNode();
+const scenePass = pass(scene, camera);
+scenePass.setMRT(mrt({ output, velocity: hitVelocity }));
+// three's TRAA jitters the camera and gives its unjittered projection to three's velocity node; ours reads it.
+const resolved = traa(scenePass.getTextureNode('output'), scenePass.getTextureNode('depth'), scenePass.getTextureNode('velocity'), camera);
+const pipeline = new RenderPipeline(renderer, resolved);
+renderer.setAnimationLoop(() => pipeline.render());
+// At a camera cut or an aspect change: hitVelocity.reset();
+```
+
+What the node keeps track of, and what you do:
+
+- **The previous frame** is the previous render in which the node was drawn with the same camera. It needs no
+  animation loop and no call per frame. (three's own `velocity`, which the other meshes get, advances with the
+  renderer's frame id: use `renderer.setAnimationLoop` when the scene has moving meshes.)
+- **Moving level sets.** A level set is placed with `pool.setTransform`, not with its mesh. The node reads the
+  placement per grid and adds its motion, so a level set that moves or turns gets correct vectors. Rebuild the proxy
+  geometry after a move, as always. Two limits: a material whose `gridId` is a TSL node gets the camera's motion only,
+  and a grid whose image changes (`pool.replace`, a sequence) has no motion vectors for the change.
+- **Jitter.** The velocity must not contain the sub-pixel jitter. three's TRAA hands its unjittered projection to
+  three's `velocity` node, and this node reads the same matrix, so the wiring above needs nothing more. A host that
+  jitters the camera itself calls `hitVelocity.setProjectionMatrix(cleanProjection)` once (the matrix is read at every
+  render, and three's node gets it too) and `setProjectionMatrix(null)` when it stops.
+- **Cuts and resizes.** Call `hitVelocity.reset()` at a camera cut, after a resize that changes the aspect, and when
+  this pass draws again after frames drawn another way. The next frame then has zero velocity on level sets. Reset the
+  resolve's own history at the same time.
+- **Several level sets and materials** share the one node; each grid has its own motion.
+
+#### A worked example: `@pmndrs/upscaler` as antialiasing
+
+[`@pmndrs/upscaler`](https://github.com/pmndrs/upscaler) is an FSR 2/3-style temporal upscaler; at ratio 1
+(`QualityMode.NativeAA`) it is temporal antialiasing at display resolution. `@pmndrs/vdb` does not depend on it: the
+node is the only library part, the rest is wiring. Demo 13 does this while its camera sways
+(`examples/src/demos/hit-velocity-upscaler.ts`).
+
+{/* snippet: level-set-velocity-upscaler */}
+```ts
+import { DepthTexture, FloatType, HalfFloatType, RenderTarget } from 'three/webgpu';
+import { mrt, output } from 'three/tsl';
+import { QualityMode, Upscaler } from '@pmndrs/upscaler';
+import { VDBLevelSetVelocityNode } from '@pmndrs/vdb/three';
+
+// NativeAA: the upscaler's temporal path at ratio 1 (display resolution in, display resolution out).
+const upscaler = new Upscaler({ renderer });
+upscaler.settings.sharpness = 0; // the default RCAS sharpening (0.8) brings the groove specks back
+upscaler.configure({ displayWidth: width, displayHeight: height, qualityMode: QualityMode.NativeAA, path: 'temporal' });
+await upscaler.init();
+
+const hitVelocity = new VDBLevelSetVelocityNode();
+// The upscaler jitters the camera itself: give the node (and, through it, three's velocity) the clean projection.
+hitVelocity.setProjectionMatrix(upscaler.unjitteredProjectionMatrix);
+const sceneMrt = mrt({ output, velocity: hitVelocity });
+
+// Colour and velocity in half float, and a real depth texture: the materials write the hit's depth.
+const depthTexture = new DepthTexture(width, height);
+depthTexture.type = FloatType;
+const input = new RenderTarget(width, height, { count: 2, type: HalfFloatType, depthTexture, samples: 0 });
+input.textures[0]!.name = 'output';
+input.textures[1]!.name = 'velocity';
+
+function frame(deltaTime: number): void {
+    upscaler.beginFrame(camera); // sub-pixel jitter on
+    renderer.setMRT(sceneMrt);
+    renderer.setRenderTarget(input);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    renderer.setMRT(null);
+    upscaler.endFrame(camera); // jitter off
+    upscaler.dispatch({ color: input.textures[0]!, depth: depthTexture, velocity: input.textures[1]!, deltaTime }, camera);
+    // upscaler.outputTexture now holds the antialiased frame (linear HDR): draw it to the canvas with a full-screen quad.
+}
+function cut(): void {
+    // A camera cut, a resize, or the first frame after frames drawn another way: drop both histories.
+    upscaler.resetHistory();
+    hitVelocity.reset();
+}
+```
+
+- **Depth** is a real depth texture: the level-set materials write the hit's depth, which the upscaler's
+  disocclusion test needs.
+- **Sharpening is off** (`sharpness = 0`). The upscaler's default RCAS pass (0.8) re-sharpens exactly the sub-pixel
+  groove pixels the resolve just averaged: on the teapot lid the dark specks came back (20 at rest, against 4 without
+  it).
+
+#### What to expect
+
+Measured on the OpenVDB teapot's lid (a groove narrower than a pixel under a clearcoat), Apple Metal, 384 × 216: the
+RMS error of the ACES-tone-mapped frame against a 4×4 supersampled frame of the same pose, after 32 frames of a camera
+orbit. `m4` is 0.04° per frame, the speed of demo 13's sway; `m40` is ten times that. Both resolves use the same
+`VDBLevelSetVelocityNode`.
+
+| Frame | studio lighting | HDR sky |
+|---|---|---|
+| plain (one ray per pixel) | 0.0084 | 0.0155 |
+| `@pmndrs/upscaler`, hit velocity, `m4` | 0.0048 | 0.0114 |
+| `@pmndrs/upscaler`, three's velocity (the proxy box), `m4` | 0.0110 | 0.0292 |
+| three's TRAA, hit velocity, `m4` | 0.0027 | 0.0073 |
+| three's TRAA, three's velocity (the proxy box), `m4` | 0.0070 | 0.0177 |
+| `@pmndrs/upscaler`, hit velocity, `m10` / `m20` / `m40` | 0.0058 / 0.0066 / 0.0078 | 0.0135 / 0.0168 / 0.0199 |
+| three's TRAA, hit velocity, `m10` / `m20` / `m40` | 0.0041 / 0.0048 / 0.0052 | 0.0108 / 0.0122 / 0.0126 |
+| three's TRAA, three's velocity, `m40` | 0.0117 | 0.0322 |
+| at rest, 32 frames: `@pmndrs/upscaler` / three's TRAA | 0.0039 / 0.0019 | 0.0096 / 0.0029 |
+| at rest, 16 jittered frames averaged | 0.0000 | 0.0001 |
+
+- **The hit's velocity is what makes a temporal resolve work.** With it both resolves beat the plain frame at the
+  sway's speed. With the proxy's velocity the upscaler is worse than the plain frame already at that speed, and three's TRAA
+  is two to three times further from the reference than with the hit's.
+- **The two resolves differ in what they keep.** The upscaler keeps the lid's groove as a line (3 isolated dark
+  pixels at `m4` in studio lighting; the supersampled frame has 6, the plain frame 31). three's TRAA has the lower
+  error but smooths the groove away while the camera moves (0 isolated dark pixels). These are numbers from stills:
+  look at both in motion before choosing.
+- **Fast orbits under an HDR sky are soft.** With the upscaler the error passes the plain frame's from about five
+  times the sway's speed (0.0168 against 0.0155). The clearcoat reflects the sky, and a reflection does not move with
+  the surface, so no surface velocity is right for it. The frames show blur, not trails. Demo 13 therefore resolves
+  only while the camera moves by itself, and shows the plain frame while the visitor drags.
+- **At rest, accumulate.** A temporal resolve at rest is a clamped moving average, not the supersampled frame. The
+  jittered accumulation of the previous section stays the reference-quality path.
+
+Demo 13's query flags select the path: `?aa=upscaler` resolves every moving frame, `?aa=rest` never (the plain frame
+in motion, the accumulation at rest), `?aa=0` turns all antialiasing off; the default resolves while the camera sways
+or tweens. `?specaa=1` turns on the materials' `specularAntialiasing`.
+
+`specularAntialiasing` is a different tool and is off by default, in the library and in demo 13. It widens the
+roughness where the traced normal turns within a pixel, which bounds the linear peaks of a highlight on a crease: use
+it when those peaks feed bloom or an HDR output. It does not antialias the image. After tone mapping it measured
+worse in demo 13 (ACES error on the lid 0.0143 against 0.0085 without it, in studio lighting), because the widened
+clearcoat blurs the reflection across the crease.
 
 ### Quantized level sets
 

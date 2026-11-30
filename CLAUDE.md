@@ -1289,8 +1289,8 @@ From v1; details in docs/archive/handoffs/.
 - G13c-a1a: `material.mrtNode` REPLACES a material's output when the renderer has no MRT but a render target is bound
   (three r187 `NodeMaterial.setup`: `else if (materialMRT !== null) resultNode = materialMRT`), so a per-material
   velocity there breaks every plain render-target pass (`JitterAccumulator`, the read-back presentation). Put a node
-  in the RENDERER's MRT that picks per material at build time instead (`HitVelocityNode.setup(builder)` reads
-  `builder.material.hitWorldNode`; `examples/src/demos/hit-velocity-upscaler.ts`): shadow passes run with MRT null.
+  in the RENDERER's MRT that picks per material at build time instead (`VDBLevelSetVelocityNode.setup(builder)` reads
+  `builder.material.hitWorldNode`; `./three` since G13c-a1b): shadow passes run with MRT null.
 - G13c-a1a: a traced level set's motion vector is the hit's, not the proxy box's (three's `velocity`): with the
   proxy's, `@pmndrs/upscaler` at ratio 1 is WORSE than the plain frame in motion (studio ACES RMS 0.0110 vs 0.0084 at
   the sway's speed) and with the hit's it is better (0.0048). Judge any temporal resolve on a moving arm
@@ -1303,7 +1303,26 @@ From v1; details in docs/archive/handoffs/.
   only while the camera moves by itself.
 - The upscaler's `velocity.setProjectionMatrix(...)` is global (three's `velocity` is a singleton): one
   `HitVelocityUpscaler` per renderer; `dispose()` clears it. Its jitter composes with an app view offset, so a harness
-  offset (`camera.setViewOffset`) set before `render()` survives.
+  offset (`camera.setViewOffset`) set before `render()` survives. `VDBLevelSetVelocityNode.setProjectionMatrix`
+  (G13c-a1b) sets three's singleton too, and with none of its own the node reads three's (what three's TRAA sets).
+- G13c-a1b: three r187's `velocity` advances its previous camera matrices only when `nodeFrame.frameId` changes, and
+  only `renderer.setAnimationLoop` (or `compileAsync`) advances that: in a manual `requestAnimationFrame` loop, or
+  back-to-back harness renders, three's velocity stays the delta from the FIRST frame. `VDBLevelSetVelocityNode` keys
+  its previous frame on `renderId` (the previous render that drew it with that camera), so it needs no loop; a harness
+  that also checks plain meshes calls `renderer._nodes.nodeFrame.update()` per frame (`k3-levelset &velocity=1`).
+  Demo 13's shell is a manual loop: its level sets are right, a plain moving mesh in such a scene would not be.
+- G13c-a1b: a level set moves by `pool.setTransform`, not by its mesh (identity), so three's velocity of the proxy is
+  ZERO for a moving grid. The node reads each grid's `pool.info(id)` affines when `pool.revision` moved and writes
+  `previous indexToWorld ∘ current worldToIndex` as a per-object uniform; a `gridId` that is a TSL node, or an image
+  swap (`pool.replace`), gets no object motion. A grid the camera did not draw in the previous frame starts at rest.
+- G13c-a1b: an MRT attachment three fills from a `vec2` node reads back as rgba16float with the value in rg; name the
+  target's textures after the MRT keys (`rt.textures[1].name = 'velocity'`: three maps MRT outputs by texture name).
+  The hit velocity equals its f64 twin within 0.0014 px on SwiftShader and 0.0028 px on Metal at 192 × 108 in half
+  float (motions of 1 to 2.6 px); read an attachment with `readRenderTargetPixelsAsync(rt, 0, 0, w, h, index)`.
+- G13c-a1b: three's TRAA fed with `VDBLevelSetVelocityNode` (`k3-levelset` arms `t<n>_v`) measured closer to the 4×4
+  frame than `@pmndrs/upscaler` at every speed (Metal, studio `m4` 0.0027 vs 0.0048, shore 0.0073 vs 0.0114), but it
+  leaves 0 isolated dark pixels where the reference has 6: it smooths the lid groove away. ACES RMS alone does not
+  say which looks right; read the dark-speck count beside it (and the frames, `&sparkleImages=1`).
 - Thumbnails (EX1d): `node scripts/examples-thumbnails.mjs` encodes WebP in the browser (no image dependency) and
   answers 404 for the assets the site does not ship, or demo 12's card shows the local `car.glb` the hosted page
   never loads. Demo 18 with `still=1` takes only `?spp=` samples (8: grainy; the script passes 1024). A demo's canvas
