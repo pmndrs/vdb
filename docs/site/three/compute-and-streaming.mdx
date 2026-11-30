@@ -37,6 +37,11 @@ counter) and [streaming](https://pmndrs.github.io/vdb/examples/src/demos/16-stre
 size reserved, then replaces it in place with each finer grid. The id, its bind-group slot and any instance transform
 stay.
 
+That describes a file baked with the default `segments: 'one'`. A `segments: 'per-grid'` file (for native tools that read
+grids by index) streams too, but announces the full grid late: no reserved size (the swap moves the grid), `voxelRatio`
+1 while the preview shows, and a first event whose `types` lacks the full grid's type. See
+[segment layout](/tools/nvdb#segment-layout).
+
 {/* snippet: coarse-first */}
 ```ts
 import { vdbStreamCoarseFirst } from '@pmndrs/vdb/three';

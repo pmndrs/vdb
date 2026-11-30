@@ -41,11 +41,26 @@ native tools built with Blosc and NVIDIA Warp read it. ZIP (level 9) is smaller 
 times the ZIP size); BLOSC decodes faster in native readers. All three codecs stream (`readNvdbStream`).
 `build-dense` on [building grids](/tools/build-and-quantize) shows it in use.
 
-By default every grid goes in one segment (NanoVDB's `io::Segment`: every grid's metadata first, then the grids), so a
-reader knows every grid's size and type from the first bytes. `segments: 'per-grid'` writes one segment per grid instead,
-as `io::writeGrids` and `nanovdb_convert` with several inputs do. Use it for files that native code reads by index:
-NanoVDB v14's `io::readGrid(file, n)` returns the wrong grid (codec NONE) or fails to decode (ZIP, BLOSC) for n ≥ 1
-inside a multi-grid segment; reads by name and of every grid work in both layouts. Each extra segment costs 16 bytes.
+### Segment layout
+
+A file with several grids can be laid out two ways (`segments`, on `writeNvdb` and `vdbBakeCoarseFirst`). With one grid
+both are the same bytes.
+
+| | `'one'` (default) | `'per-grid'` |
+|---|---|---|
+| Layout | One segment (NanoVDB's `io::Segment`): every grid's metadata first, then every grid's data | One segment per grid, back to back, as `io::writeGrids` and `nanovdb_convert` with several inputs write |
+| For | Web delivery: a stream knows every grid's size, type and voxel size from the first bytes | Files that native code reads by index |
+| Native `io::readGrid(file, n)`, n ≥ 1 (NanoVDB v14) | Wrong: returns grid 0 again (codec NONE) or fails to decode (ZIP, BLOSC) | Reads grid n |
+| Native read by name, or of every grid (`nanovdb_print`, `nanovdb_convert`) | Works | Works |
+| Size | | 16 bytes more per extra grid |
+
+The index misread is a defect in native NanoVDB v14, in its own multi-grid files too
+([#33](https://github.com/pmndrs/vdb/issues/33) tracks the upstream report). So: if a native tool will open "grid n" of
+your file, write `'per-grid'`; if it reads by name, or the file is for the web, keep the default. What `'per-grid'` costs
+a web stream is under [coarse-first](#coarse-first).
+
+`'one'` stays the default in 0.2 (D40). It may be revisited when a native consumer is found that reads our files by
+index, or when the upstream fix has shipped.
 
 ## Stream
 
@@ -72,10 +87,19 @@ bounded: `maxGridBytes` and `maxNameBytes` cap what a header may claim.
 `vdbBakeCoarseFirst(source, options)` writes one `.nvdb` holding `[<name>.lod48, <name>]`: a coarse preview first, the
 full grid after it. A reader that streams (`readNvdbStream`, or `vdbStreamCoarseFirst` in [three.js](/three/compute-and-streaming))
 shows the preview as soon as its bytes arrive, then swaps in the full grid. The preview filter defaults to
-`'trilinear'` (D26); keep `'box'` for thin or high-frequency data. It takes `segments` too: with the default one segment
-the stream knows the full grid's size and type before the preview's data, so `vdbStreamCoarseFirst` reserves room for it
-and the swap happens in place; with `'per-grid'` native index reads work, the preview arrives a few hundred bytes sooner,
-and the swap moves the grid to a larger range.
+`'trilinear'` (D26); keep `'box'` for thin or high-frequency data.
+
+It takes `segments` too ([segment layout](#segment-layout)). With the default `'one'` the stream knows the full grid's
+size, type and voxel size before the preview's data. With `'per-grid'` native index reads work and the preview arrives
+184 bytes sooner (one preview; 374 with two), but a web stream learns of the full grid only when its segment starts, so
+in `vdbStreamCoarseFirst`:
+
+- the preview is added at its own size, with no room reserved for the full grid: the swap moves the grid to a larger
+  range (a pool growth and a new bind group, where `'one'` swaps in place);
+- `voxelRatio` is 1 while the preview shows, so a `VDBVolumeMaterial` with an explicit `densityScale` draws the preview
+  k times thinner (k: preview voxel / full voxel) until the swap;
+- the first event's `types` lacks the full grid's type, so a `VDBGridNode` made from it needs that type passed by hand
+  (an FpN preview before an Fp8 full grid would otherwise read 0 after the swap).
 
 {/* snippet: coarse-first-bake */}
 ```ts
