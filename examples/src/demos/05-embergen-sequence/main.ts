@@ -291,11 +291,11 @@ async function presentFrame(): Promise<void> {
   renderer.render(scene, camera);
   const pixels = (await renderer.readRenderTargetPixelsAsync(rt, 0, 0, vw, vh)) as Uint8Array;
   renderer.setRenderTarget(null);
-  // Bottom-up rows, padded to WebGPU's 256-byte row alignment (see demo 02).
+  // Rows top first, padded to WebGPU's 256-byte row alignment (see demo 02).
   const packedStride = vw * 4;
   const sourceStride = vh > 1 ? (pixels.byteLength - packedStride) / (vh - 1) : packedStride;
   for (let y = 0; y < vh; y++) {
-    const src = (vh - 1 - y) * sourceStride;
+    const src = y * sourceStride; // rows come top first (three r187)
     flip.set(pixels.subarray(src, src + packedStride), y * packedStride);
   }
   ctx2d!.putImageData(new ImageData(flip, vw, vh), 0, 0);

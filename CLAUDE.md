@@ -1096,6 +1096,21 @@ From v1; details in docs/archive/handoffs/.
   24 saddle edges, a dumbbell neck) are what catch a dropped link condition without the teapot fixture.
 - A fail-before mutation script that patches an UNTRACKED source file has no `git checkout` to fall back on: keep a
   copy in the scratchpad before the first run (a killed run leaves the file mutated).
+- K3.7c-b2: the decimator's cost is first-time checks, not repeats: a cache of triangle checks hits 1.5 % on a sphere
+  (22 % on a box) and 95 % of the field samples are the lattices of triangles that pass. Count with
+  `vdbLevelSetMeshDecimateStats` (tools internal; `cache: false` for the before count) before assuming a cache helps.
+- K3.7c-b2: the sampled bound reads up to 9 % over its setting on a 0.05-voxel lattice (box edges; Fp8 torus 7 %); the
+  K3.7c-b tests' `SLACK` 1.06 holds on their 0.2 lattice only. A check of `bound: 'hard'` must measure the triangles the
+  run MADE (`madeTriangles` in `mesh-decimate-options.test.ts`): untouched input triangles can be farther than `error`.
+- A `buildLevelSet` test grid ends at its box: there the field jumps to the background, the gradient is huge and the
+  first-order distance accepts anything. Clip the mesh well inside the grid (`bbox`) when a test relies on the field
+  rejecting (the K3.7c-b2 cap test saw 191 field-accepted collapses at the border of a mesh half a voxel off).
+- `repair`'s vertex copies share positions: `weld` (or any merge by position) puts a split saddle edge back. Count
+  non-manifold edges on the indexed mesh. Both ways of pairing a saddle edge's four triangles give a manifold; only a
+  shape of known topology tells them apart (two boxes meeting along the middle of a cell column: apart → two closed
+  surfaces, overlapping → one).
+- Long mutation runs: patch a `git archive` copy of the tree (symlink the worktree's `node_modules` and `fixtures`
+  into it), so the worktree's sources stay clean for other runs and a killed run leaves nothing mutated.
 - DIVERGES ids: parallel agents each take "the next" id and collide at merge. Take one well past the last row (K3.7c-b
   took V290 with V276 the last).
 - Examples home (`examples/index.html`): one card per demo (`ul.demos > li` with `a.demo`, a relative link, and `a.src`,

@@ -275,7 +275,7 @@ async function run(): Promise<void> {
     const pixels = (await renderer.readRenderTargetPixelsAsync(rt, 0, 0, vw, vh)) as Uint8Array;
     renderer.setRenderTarget(null);
 
-    // GPU readback is bottom-up and three r185–r187 preserves WebGPU's 256-byte
+    // three r187 returns readback rows top first and preserves WebGPU's 256-byte
     // row alignment. Derive that padded source stride from the returned byte
     // length, then copy only the tightly-packed RGBA8 pixels into ImageData.
     const packedStride = vw * 4;
@@ -286,7 +286,7 @@ async function run(): Promise<void> {
       );
 
     for (let y = 0; y < vh; y++) {
-      const src = (vh - 1 - y) * sourceStride;
+      const src = y * sourceStride; // rows come top first (three r187)
       flip.set(pixels.subarray(src, src + packedStride), y * packedStride);
     }
     ctx!.putImageData(new ImageData(flip, vw, vh), 0, 0);

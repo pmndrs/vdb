@@ -7,11 +7,15 @@
  *   joined), which is how a mesh of that size would be made.
  * - `VDB_MESH_PROJECT_FOLDS=1`: folded triangles of whole level sets with `project` off and on (issue #48).
  *
+ * K3.7c-b2 added to the first run: a box (sharp edges), rows for `creases`, `repair` and `bound: 'hard'`, the
+ * measured maximum on a finer lattice (`maxFine`, 0.05 voxel; 0.1 on the teapot clip), and a table of operation
+ * counts (collapses tried and made, field samples) with the triangle cache off and on.
+ *
  * `VDB_MESH_OUT=<file>` also writes the rows as JSON.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildFromVdb, parseVdb, vdbLevelSetMesh, vdbLevelSetMeshChunks, vdbLevelSetMeshDecimate, type VDBLevelSetMesh } from "../../src/tools/internal.js";
+import { buildFromVdb, parseVdb, vdbLevelSetMesh, vdbLevelSetMeshChunks, vdbLevelSetMeshDecimate, vdbLevelSetMeshDecimateStats, type VDBLevelSetMesh } from "../../src/tools/internal.js";
 import { boundaryEdgeKeys, buildLevelSet, fieldReader, foldCounts, indexPositions, meshError, pointsToMesh, topology, weld, type V3 } from "./mesh-measure.js";
 
 const EPS = 0.1;
@@ -39,17 +43,27 @@ describe.skipIf(!process.env.VDB_MESH_COMPARE)("K3.7c-b: ours against meshoptimi
 
     const sphere = buildLevelSet((p: V3) => Math.hypot(p[0] - 3.3, p[1] + 2.6, p[2] - 1.7) - 21.5, [-24, -30, -24], [30, 24, 30]);
     const torus = buildLevelSet((p: V3) => Math.hypot(Math.hypot(p[0], p[2]) - 16, p[1]) - 5.5, [-28, -12, -28], [28, 12, 28]);
-    const cases: { name: string; image: Uint32Array; bbox?: typeof TEAPOT_CLIP; chunkSize: number; spacing: number; sweep: boolean }[] = [
-      { name: "sphere", image: sphere, chunkSize: 16, spacing: 0.2, sweep: true },
-      { name: "torus", image: torus, chunkSize: 24, spacing: 0.2, sweep: true },
+    const box = buildLevelSet(
+      (p: V3) => {
+        const q = [Math.abs(p[0]) - 12.3, Math.abs(p[1]) - 9.6, Math.abs(p[2]) - 14.4];
+        return Math.hypot(Math.max(q[0]!, 0), Math.max(q[1]!, 0), Math.max(q[2]!, 0)) + Math.min(Math.max(q[0]!, q[1]!, q[2]!), 0);
+      },
+      [-20, -16, -20],
+      [20, 16, 20],
+    );
+    const cases: { name: string; image: Uint32Array; bbox?: typeof TEAPOT_CLIP; chunkSize: number; spacing: number; fine: number; sweep: boolean }[] = [
+      { name: "sphere", image: sphere, chunkSize: 16, spacing: 0.2, fine: 0.05, sweep: true },
+      { name: "torus", image: torus, chunkSize: 24, spacing: 0.2, fine: 0.05, sweep: true },
+      { name: "box", image: box, chunkSize: 16, spacing: 0.2, fine: 0.05, sweep: true },
     ];
     if (existsSync(TEAPOT)) {
       const teapot = loadVdb(TEAPOT);
-      cases.push({ name: "teapot clip", image: teapot, bbox: TEAPOT_CLIP, chunkSize: 32, spacing: 0.25, sweep: true });
+      cases.push({ name: "teapot clip", image: teapot, bbox: TEAPOT_CLIP, chunkSize: 32, spacing: 0.25, fine: 0.1, sweep: true });
     }
 
     const rows: Record<string, unknown>[] = [];
     const seams: Record<string, unknown>[] = [];
+    const ops: Record<string, unknown>[] = [];
     for (const c of cases) {
       const input = vdbLevelSetMesh(c.image, { space: "index", normals: true, ...(c.bbox ? { bbox: c.bbox } : {}) });
       const fine = indexPositions(c.image, input);
@@ -81,7 +95,37 @@ describe.skipIf(!process.env.VDB_MESH_COMPARE)("K3.7c-b: ours against meshoptimi
       const flags: Flag[] = c.bbox ? ["ErrorAbsolute", "LockBorder"] : ["ErrorAbsolute"];
       row("input", input);
       const ours = vdbLevelSetMeshDecimate(c.image, input, { error: EPS });
-      row("ours, error 0.1", ours);
+      row("ours, error 0.1", ours, { maxFine: r4(meshError(c.image, ours, { spacing: c.fine }).max) });
+      // K3.7c-b2: the options, and what each run cost.
+      const count = (method: string, options: Parameters<typeof vdbLevelSetMeshDecimateStats>[2]) => {
+        const r = vdbLevelSetMeshDecimateStats(c.image, input, { error: EPS, ...options });
+        const s = r.stats;
+        const o = {
+          mesh: c.name,
+          method,
+          triangles: r.mesh.triangleCount,
+          tried: s.tried,
+          made: s.accepted,
+          inPlane: s.acceptedInPlane,
+          rejected: `${s.rejectedTopology} / ${s.rejectedShape} / ${s.rejectedBound}`,
+          triangleChecks: s.triangleChecks,
+          cacheHits: s.triangleCacheHits,
+          fieldSamples: s.fieldSamples,
+          samplesPerMade: Math.round(s.fieldSamples / Math.max(1, s.accepted)),
+          cellBounds: s.cellBounds,
+          saddleSplit: s.saddleEdgesSplit,
+        };
+        ops.push(o);
+        console.log(JSON.stringify(o));
+        return r.mesh;
+      };
+      count("ours, cache off", { cache: false });
+      count("ours", {});
+      row("ours, creases", count("ours, creases", { creases: true }));
+      row("ours, repair", count("ours, repair", { repair: true }));
+      const hard = count("ours, bound 'hard'", { bound: "hard" });
+      row("ours, bound 'hard'", hard, { maxFine: r4(meshError(c.image, hard, { spacing: c.fine }).max) });
+      row("ours, creases + repair", count("ours, creases + repair", { creases: true, repair: true }));
       const a = meshopt(input, 0, EPS, flags);
       row("meshoptimizer, target_error 0.1", a.mesh, { reported: r4(a.reported) });
       const b = meshopt(input, ours.triangleCount, 1e6, flags);
@@ -133,7 +177,8 @@ describe.skipIf(!process.env.VDB_MESH_COMPARE)("K3.7c-b: ours against meshoptimi
     }
     console.table(rows);
     console.table(seams);
-    save("compare", { rows, seams });
+    console.table(ops);
+    save("compare", { rows, seams, ops });
     expect(rows.length).toBeGreaterThan(0);
   }, 7_200_000);
 });
@@ -177,12 +222,19 @@ describe.skipIf(!process.env.VDB_MESH_COMPARE || !process.env.VDB_MESH_FULL_TEAP
       const [indices] = MeshoptSimplifier.simplify(m.indices, m.positions, 3, targetTriangles * 3, error, ["ErrorAbsolute", "LockBorder"]);
       return { ...m, indices: Uint32Array.from(indices), triangleCount: indices.length / 3 };
     };
+    row("ours, repair", chunks.map((ch) => vdbLevelSetMeshDecimate(image, ch, { error: EPS, repair: true })), true);
+    row("ours, creases + repair", chunks.map((ch) => vdbLevelSetMeshDecimate(image, ch, { error: EPS, creases: true, repair: true })), true);
+    if (process.env.VDB_MESH_FULL_TEAPOT === "ours") {
+      console.table(rows);
+      save("teapot", rows);
+      return;
+    }
     row("meshoptimizer, target_error 0.1, LockBorder", chunks.map((ch) => simplify(ch, 0, EPS)), true);
     row("meshoptimizer, our triangle count per chunk, LockBorder", chunks.map((ch, i) => simplify(ch, ours[i]!.triangleCount, 1e6)), true);
     row("meshoptimizer, target_error 0.025, LockBorder", chunks.map((ch) => simplify(ch, 0, 0.025)), true);
     console.table(rows);
     save("teapot", rows);
-    expect(rows.length).toBe(5);
+    expect(rows.length).toBe(7);
   }, 36_000_000);
 });
 

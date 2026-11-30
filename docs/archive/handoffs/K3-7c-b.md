@@ -4,6 +4,11 @@ Branch `worktree-agent-afd0831130cd06a3f` from `main` at a87981c. Issues #47 (K3
 only (no WGSL, so no GPU twin and no Playwright run); unit tests on the CPU. No timings: the machine ran at load
 80–235 throughout.
 
+> K3.7c-b2 (issue #56) followed this: [K3-7c-b2.md](./K3-7c-b2.md). The function is public since K3.7c-b1; the
+> tables below still hold (the default output is the same bytes), with one correction: on a 0.05-voxel lattice the
+> sampled bound reads up to 9 % over between sample points (box edges; Fp8 torus 7 %), not the 5.3 % measured here
+> on a 0.2 lattice. The follow-ups (a)–(d) at the end are answered there.
+
 ## What landed
 
 | Item | Where | What |

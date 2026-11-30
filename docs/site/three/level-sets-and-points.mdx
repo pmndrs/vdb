@@ -166,7 +166,7 @@ import { vdbLevelSetMesh, vdbLevelSetMeshDecimate } from '@pmndrs/vdb/tools';
 
 const fine = vdbLevelSetMesh(levelSet, { normals: true });
 // Collapse edges while the changed triangles stay within 0.1 voxel of the grid's zero surface
-// (checked at sample points on each triangle; between them up to about 5 % more was measured).
+// (checked at sample points on each triangle; between them up to 9 % more was measured).
 const coarse = vdbLevelSetMeshDecimate(levelSet, fine, { error: 0.1 });
 console.log(fine.triangleCount, '->', coarse.triangleCount, 'triangles');
 // Same shape as the input: a subset of its vertices (positions and normals unchanged), new indices.
@@ -179,11 +179,41 @@ teapot (in 100 chunks) from 3.37 million to 108,000, with the measured distance 
 What the bound means:
 
 - It is checked at sample points on each changed triangle (a lattice of at most 0.25 voxel, vertices included), not
-  everywhere. Between them up to about 5 % more was measured (2 % on float grids, 5.3 % on an Fp8 torus). It is not a
-  hard guarantee: pass a smaller `error` when you need a margin.
+  everywhere. Between them more was measured on a 0.05-voxel lattice: 1 % over the bound on a sphere, 3 % on a torus,
+  7 % on an Fp8 torus and 9 % beside a box's edges. Pass a smaller `error` when you need a margin, or
+  `bound: 'hard'` (below) for a bound that holds at every point.
 - It is in voxels and against the level `isoValue` (default 0); pass the `isoValue` the mesh was made at.
 - Input triangles that are already farther away stay as they are. The mesher's triangles across a sharp crease can be
-  0.2 voxel off, so a box keeps its edge vertices (23 % of its triangles are left at 0.1).
+  0.2 voxel off, so a box keeps its edge vertices (23 % of its triangles are left at 0.1; see `creases` below).
+
+Three options, all off by default (the default result is unchanged byte for byte):
+
+{/* snippet: level-set-mesh-decimate-options */}
+```ts
+// A hard-edged shape: also merge inside flat faces and along straight creases (the surface stays where it is).
+const box = vdbLevelSetMeshDecimate(levelSet, fine, { error: 0.1, creases: true });
+// Thin features: split the mesher's saddle edges into two sheets and replace triangles that face inward.
+const clean = vdbLevelSetMeshDecimate(levelSet, fine, { error: 0.1, repair: true });
+// A bound that holds at every point of the new triangles, not only at sample points (more triangles, slower).
+const strict = vdbLevelSetMeshDecimate(levelSet, fine, { error: 0.1, bound: 'hard' });
+```
+
+- `creases: true` also accepts a collapse that leaves the surface where it is: every triangle it changes lies in the
+  plane of the one it replaces (within 1 % of `error`, counted from the input mesh). That merges vertices inside a flat
+  face and along a straight crease without asking the grid, so the test box goes to 6 % of its triangles instead of
+  23 %, and nothing ends up farther from the level set than the input mesh already was. Corners and curved creases keep
+  their vertices, and no vertex is new, so a simplifier that places vertices still does better on a hard-edged shape:
+  meshoptimizer took the same box to 108 triangles at the same measured distance (with needles of 1.4°).
+- `repair: true` splits the mesher's saddle edges (an edge with four triangles, where two sheets of a thin feature
+  pass through one pair of cells) into two sheets, by the field's side at the edge, and lets a collapse replace a
+  triangle that faces against the field's gradient. The split adds copies of the edge's vertices (same position and
+  normal, after the input's vertices), so the result is no longer a strict subset; joining vertices by position puts
+  the edge back. On the clipped teapot the 11 saddle edges go and the inward-facing triangles drop from 16 to 4.
+- `bound: 'hard'` checks every point of each changed triangle instead of sample points: around each sample the field's
+  change inside the triangle is bounded from the gradients of the cells nearby, and the surface is shown to lie within
+  `error` along the triangle's normal. It is conservative: at 0.1 voxel it left 7 % more triangles on the sphere and
+  63 % more on the torus than the sampled bound, for about three times the field samples, and it refuses collapses
+  where the gradient turns sharply (creases, saddle regions, the edge of the narrow band).
 
 Vertices on an open boundary (a clip box, a chunk seam) and on non-manifold edges never move or go away, so each chunk
 can be decimated on its own and the chunks still join on equal positions into a closed mesh. `targetTriangles` stops

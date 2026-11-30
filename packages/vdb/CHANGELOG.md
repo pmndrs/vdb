@@ -263,9 +263,19 @@ after the list describe them.
   each accepted only while the changed triangles stay within `error` voxels (default 0.1) of the grid's trilinear iso
   surface, keep their side and are not needles (type `VDBLevelSetMeshDecimateOptions`). The result's vertices are a
   subset of the input's (positions and normals bit for bit); boundary and seam vertices are kept, so decimated chunks
-  still join. The bound is checked at sample points on each changed triangle; between them up to about 5 % more was
-  measured (5.3 % on an Fp8 torus). Sphere 17,424 → 1,874 triangles, whole teapot 3.37 M → 108 k at 0.1 voxel. No new
+  still join. The bound is checked at sample points on each changed triangle; between them up to 9 % more was
+  measured on a 0.05-voxel lattice (7 % on an Fp8 torus, 9 % beside a box's edges). Sphere 17,424 → 1,874 triangles, whole teapot 3.37 M → 108 k at 0.1 voxel. No new
   dependency (meshoptimizer is a devDependency of the comparison test only).
+- `@pmndrs/vdb/tools` (K3.7c-b2, #56): three options of `vdbLevelSetMeshDecimate`, all off by default (the default
+  result is the same bytes): `creases` (also accept a collapse that leaves the surface where it is, so vertices merge
+  inside flat faces and along straight creases: the test box goes to 6 % of its triangles instead of 23 %, no
+  farther from the level set than the input mesh was), `repair` (split the mesher's saddle edges into two sheets by
+  the field's side, adding copies of their vertices, and let collapses replace triangles that face against the
+  field: the clipped teapot's 11 saddle edges go, its inward-facing triangles drop from 16 to 4) and
+  `bound: 'hard'` (the bound holds at every point of each changed triangle, from per-cell gradient intervals of the
+  trilinear field; 7 to 63 % more triangles and about three times the field samples). The decimator also caches each
+  triangle's field check and samples a triangle from its middle outward: the same result for 6 to 25 % fewer field
+  samples.
 - `@pmndrs/vdb/tools` (EX1b, #58): `vdbTreeNodes(image, { leaves, tiles, internalNodes })` is a generator over a scalar
   grid image's tree: leaves (`origin`, `activeVoxelCount`), tiles (`level`, `origin`, `size`, `value`, `active`;
   `tiles: 'active' | 'all' | 'none'`) and, with `internalNodes`, the upper and lower nodes (types `VDBTreeNode`,
