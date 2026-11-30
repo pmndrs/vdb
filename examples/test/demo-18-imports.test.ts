@@ -66,7 +66,10 @@ describe("demo 18 import graph (EX1f: public API only, no three)", () => {
 
   it("uses the majorant profile through public names", () => {
     const text = files.map((f) => readFileSync(path.join(repo, f), "utf8")).join("\n");
-    for (const name of ["buildMajorant", "setMajorant", "vdbMajorantInit", "vdbMajorantNext", "vdbSample", "vdbModuleWgsl", "vdbModuleEntries", "vdbCheckModule", "vdbSampleTrilinearCpu"]) expect(text, name).toContain(name);
+    // EX1f-c: the walk and the trackers come from the module's helpers; the checks run their public CPU twins.
+    for (const name of ["buildMajorant", "setValueMax", "vdbValueRange", "vdbMajorantInitWorld", "vdbMajorantInitGlobal", "vdbDeltaTrack", "vdbRatioTrack", "vdbModuleWgsl", "vdbModuleEntries", "vdbCheckModule", "vdbSampleTrilinearCpu", "vdbBrickMajorant"]) expect(text, name).toContain(name);
     expect(text).toMatch(/profile: "majorant"/);
+    // ...so the demo has no loop of its own over the walk's segments.
+    expect(text).not.toContain("vdbMajorantNext");
   });
 });

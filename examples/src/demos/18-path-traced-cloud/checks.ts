@@ -1,33 +1,43 @@
 /**
- * Demo 18's `?test=1` checks (e2e/demo-18.spec.ts reads them from `__DEMO18__.info.checks`). Correctness before
- * looks: a path tracer that is a little wrong still makes a pretty cloud.
+ * Demo 18's `?test=1` checks (e2e/demo-18.spec.ts reads them from `__DEMO18__.info`). Correctness before looks: a
+ * path tracer that is a little wrong still makes a pretty cloud.
  *
- * 1. Beer-Lambert. Along camera rays, the kernel's two trackers estimate the transmittance: ratio tracking (a
- *    weight) and delta tracking (1 when the ray finds no collision). Both must average to exp(-∫ σ) of the same
- *    ray, which the page integrates on the CPU with the tools' sampler (`vdbSampleTrilinearCpu`, the twin of the
- *    kernel's `vdbSample`). Run with brick bounds and with the global bound.
- * 2. White furnace. Albedo 1, no sun, a sky of radiance 1 everywhere: no energy is made or lost, so every path
- *    that is not cut short returns exactly 1.
- * 3. Bricks vs global. The bound changes the cost, never the expected image: two renders with independent random
+ * Per volume (`runTrackerChecks`: the fog sphere, and the smoke and the WDAS cloud when the page is asked to):
+ *
+ * 1. Twins. The kernel runs both trackers on one ray with a different random stream per pixel, and the page runs
+ *    the tools' CPU twins (`vdbRatioTrack`, `vdbDeltaTrack`) on the same ray with the same streams. A pixel agrees
+ *    when the steps, the lookups and the hit do, and then the transmittance and the collision distance must match
+ *    to float tolerance: the kernel is checked draw for draw, not only on average.
+ * 2. Beer-Lambert. Along camera rays, ratio tracking (a weight per colour channel) and delta tracking (does the ray
+ *    find a collision?) must average to exp(-∫ σ) of the same ray, which the page integrates with the tools'
+ *    sampler (`vdbSampleTrilinearCpu`). With brick bounds and with the global bound, in a medium with three
+ *    different extinctions.
+ *
+ * Once (`runChecks`, on the page's volume):
+ *
+ * 3. White furnace. Albedo 1, no sun, a sky of radiance 1 everywhere: no energy is made or lost. A grey medium
+ *    returns exactly 1 on every path that is not cut short; a coloured one returns 1 on average.
+ * 4. Phase function. The sampled scattering cosine has the mean and the mean square of the lobes, and the density
+ *    integrates to 1 over the sphere with that same mean cosine (a white furnace cannot see a sampling bug).
+ * 5. Bricks vs global. The bound changes the cost, never the expected image: two renders with independent random
  *    numbers must agree within their noise, and the bricks must need fewer lookups.
  *
  * The estimates are noisy, so each comparison is a z-score against the estimate's own standard error: the page
  * reports the pooled score of the whole image (sum of errors over the root of the summed variances; a bias moves
  * it far past 4) and the share of pixels past 4 sigma (a few are expected by chance).
  */
-import { vdbSampleTrilinearCpu } from "@pmndrs/vdb/tools";
+import { vdbBrickMajorant, vdbDeltaTrack, vdbRatioTrack, vdbSampleTrilinearCpu, type VDBMajorantWalkOptions } from "@pmndrs/vdb/tools";
 import type { VDBGridInfo } from "@pmndrs/vdb";
-import { PIXEL_FLOATS } from "./shader.js";
+import { MAX_LOOKUPS, PIXEL_FLOATS, SHADOW_CUTOFF } from "./shader.js";
 import type { PathCounters, PathTracer, TraceInput, Vec3 } from "./tracer.js";
 
 export interface CheckHarness {
   tracer: PathTracer;
-  volume: { image: Uint32Array; info: VDBGridInfo; side: number; peak: number };
+  volume: { image: Uint32Array; info: VDBGridInfo; center: Vec3; side: number; peak: number; bricks: number | null };
   /** The page's own scene (camera, sun, sky). */
   base: TraceInput;
   /** Samples per pixel of each render. */
   samples: number;
-  setBounds(bounds: "bricks" | "global"): void;
   /** Traces and submits one sample per pixel; resolves with that frame's counters. */
   sample(input: TraceInput): Promise<PathCounters>;
 }
@@ -44,87 +54,188 @@ export interface Agreement {
   outliers: number;
 }
 
+type Bounds = "bricks" | "global";
+const BOUNDS: Bounds[] = ["bricks", "global"];
+
+export interface TrackerChecks {
+  /** The GPU trackers against the tools' twins, pixel by pixel (one track each). */
+  twin: Record<Bounds, { tracks: number; agree: number; hits: number; maxValueError: number; maxDistanceError: number }>;
+  /** Per channel for ratio tracking; delta tracking runs on the densest channel. */
+  beerLambert: Record<Bounds, { rays: number; ratio: Agreement[]; delta: Agreement; meanTransmittance: number }>;
+}
+
 export interface Checks {
   samples: number;
   size: [number, number];
-  beerLambert: Record<"bricks" | "global", { rays: number; ratio: Agreement; delta: Agreement; meanTransmittance: number }>;
   furnace: { mean: number; min: number; max: number; truncated: number };
+  furnaceColoured: { mean: number; pooledZ: number; truncated: number };
+  /** z-scores of: the sampled cosine, its square, the density's integral and its mean cosine. */
+  phase: Record<"dual" | "hg", { z: number[]; means: number[]; expected: number[] }>;
   unbiased: Agreement & { meanBricks: number; meanGlobal: number };
-  counters: Record<"bricks" | "global", PathCounters>;
+  counters: Record<Bounds, PathCounters>;
 }
 
 interface Render {
-  /** `PIXEL_FLOATS` per pixel: the sums over `samples`. */
+  /** `PIXEL_FLOATS` per pixel: the sums over the samples. */
   pixels: Float32Array;
   counters: PathCounters;
 }
 
-export async function runChecks(h: CheckHarness): Promise<Checks> {
-  const { tracer, samples } = h;
-  const n = samples;
-
-  async function render(input: TraceInput): Promise<Render> {
-    tracer.reset();
-    const total: PathCounters = { steps: 0, lookups: 0, scatters: 0, truncated: 0 };
-    for (let i = 0; i < n; i++) {
-      const c = await h.sample(input);
-      for (const k of Object.keys(total) as (keyof PathCounters)[]) total[k] += c[k] / n;
-    }
-    return { pixels: await tracer.readAccumulation(), counters: total };
+async function render(h: CheckHarness, input: TraceInput, n = h.samples): Promise<Render> {
+  h.tracer.reset();
+  const total: PathCounters = { steps: 0, lookups: 0, scatters: 0, truncated: 0 };
+  for (let i = 0; i < n; i++) {
+    const c = await h.sample(input);
+    for (const k of Object.keys(total) as (keyof PathCounters)[]) total[k] += c[k] / n;
   }
+  return { pixels: await h.tracer.readAccumulation(), counters: total };
+}
 
-  // A medium thin enough that light gets through the middle of the volume (optical depth 5 at its peak).
+/** A medium thin enough that light gets through the middle of the volume: optical depth 5, 3 and 1.5 at its peak. */
+function thinMedium(h: CheckHarness): Vec3 {
   const sigma = 5 / (h.volume.side * h.volume.peak);
-  const scene: TraceInput = { ...h.base, sigma };
+  return [sigma, sigma * 0.6, sigma * 0.3];
+}
 
-  //* 1. Beer-Lambert: the CPU's transmittance of a grid of camera rays (through pixel centres).
+export async function runTrackerChecks(h: CheckHarness): Promise<TrackerChecks> {
+  const { tracer, volume } = h;
+  const n = h.samples;
   const { width, height } = tracer;
+  const eye = h.base.camera.eye;
+  const out = { twin: {}, beerLambert: {} } as TrackerChecks;
+
+  // The CPU's ∫ value along a grid of camera rays (through pixel centres), and a medium sized from them: optical
+  // depth 1.5 on the mean ray that meets the volume, and 0.6 and 0.3 of that in the other two channels.
   const stride = Math.max(1, Math.round(Math.sqrt((width * height) / 96)));
-  const rays: { index: number; expected: number }[] = [];
+  const rays: { index: number; depth: number }[] = [];
   for (let y = stride >> 1; y < height; y += stride) {
     for (let x = stride >> 1; x < width; x += stride) {
-      const d = cameraRay(scene, x, y, width, height);
-      rays.push({ index: y * width + x, expected: Math.exp(-opticalDepth(h.volume.image, h.volume.info, scene.camera.eye, d, sigma)) });
+      rays.push({ index: y * width + x, depth: densityIntegral(volume.image, volume.info, eye, cameraRay(h.base, x, y, width, height)) });
     }
   }
-  const beerLambert = {} as Checks["beerLambert"];
-  for (const [bounds, seed] of [["bricks", 11], ["global", 12]] as const) {
-    h.setBounds(bounds);
-    const { pixels } = await render({ ...scene, mode: "transmittance", jitter: false, seed });
-    const ratio: [number, number, number][] = [];
-    const delta: [number, number, number][] = [];
-    for (const ray of rays) {
-      const p = ray.index * PIXEL_FLOATS;
-      // Delta tracking is a coin with P(heads) = T: the binomial variance, with half a count of slack because a
-      // rare head may not show in a few samples, plus (1e-3)² for the CPU quadrature and f32. Ratio tracking's
-      // values lie in [0, 1] with the same mean, so its variance is at most the coin's (and equals it where the
-      // bound is tight, as inside a uniform fog: every tentative collision there is a real one).
-      const variance = (ray.expected * (1 - ray.expected) + 0.25 / n) / n + 1e-6;
-      ratio.push([pixels[p]! / n, ray.expected, variance]);
-      delta.push([pixels[p + 1]! / n, ray.expected, variance]);
+  const crossing = rays.filter((r) => r.depth > 0);
+  const base = 1.5 / (crossing.reduce((s, r) => s + r.depth, 0) / Math.max(1, crossing.length));
+  const sigma: Vec3 = [base, base * 0.6, base * 0.3];
+  const scene: TraceInput = { ...h.base, sigma, jitter: false };
+
+  //* 1. Twins: one track per pixel on the GPU, the same track on the CPU.
+  // The bricks the pool built on the GPU, built again here (bit-equal: pool.buildMajorant's contract).
+  const bricks = vdbBrickMajorant(volume.image, { brickLog2: volume.bricks ?? 3, outside: "zero" });
+  // Three rays from the camera: at the volume's centre, and at two points off it.
+  const targets: Vec3[] = [volume.center, volume.center.map((v, k) => v + [0.17, 0.11, -0.13][k]! * volume.side) as Vec3, volume.center.map((v, k) => v + [-0.21, -0.07, 0.19][k]! * volume.side) as Vec3];
+  const pixelsChecked = Math.min(width * height, 128);
+  for (const bounds of BOUNDS) {
+    const row = { tracks: 0, agree: 0, hits: 0, maxValueError: 0, maxDistanceError: 0 };
+    for (const [r, target] of targets.entries()) {
+      const toTarget = target.map((v, k) => v - eye[k]!);
+      const forward = toTarget.map((v) => v / Math.hypot(...toTarget)) as Vec3; // a unit ray: t is a world distance
+      const seed = 41 + r;
+      const { pixels } = await render(h, { ...scene, camera: { ...scene.camera, forward }, mode: "ray", bounds, seed }, 1);
+      // What the kernel's startWalk does: a world-space ray, on the bricks or (vdbMajorantInitGlobal) on the global bound.
+      const walk: VDBMajorantWalkOptions = { outside: "zero", worldToIndex: volume.info.worldToIndex, tMax: 1e30, ...(bounds === "global" ? { mode: "global", valueMax: volume.info.valueMax } : {}) };
+      for (let p = 0; p < pixelsChecked; p++) {
+        const random = kernelRandom(p, 0, seed);
+        const through = vdbRatioTrack(volume.image, bricks, eye, forward, { ...walk, sigma, cutoff: SHADOW_CUTOFF, random, maxLookups: MAX_LOOKUPS });
+        const hit = vdbDeltaTrack(volume.image, bricks, eye, forward, { ...walk, sigma: Math.max(...sigma), random, maxLookups: MAX_LOOKUPS - through.lookups });
+        const q = p * PIXEL_FLOATS;
+        const gpuHit = pixels[q + 3]! >= 0;
+        row.tracks++;
+        if (pixels[q + 4] !== through.steps + hit.steps || pixels[q + 5] !== through.lookups + hit.lookups || gpuHit !== hit.hit) continue;
+        row.agree++;
+        row.hits += hit.hit ? 1 : 0;
+        for (let c = 0; c < 3; c++) row.maxValueError = Math.max(row.maxValueError, Math.abs(pixels[q + c]! - through.value[c]!));
+        if (hit.hit) row.maxDistanceError = Math.max(row.maxDistanceError, Math.abs(pixels[q + 3]! - hit.t) / Math.max(1, Math.abs(hit.t)));
+      }
     }
-    beerLambert[bounds] = { rays: rays.length, ratio: agreement(ratio), delta: agreement(delta), meanTransmittance: rays.reduce((s, r) => s + r.expected, 0) / rays.length };
+    out.twin[bounds] = { ...row, agree: row.agree / row.tracks };
   }
 
-  //* 2. White furnace (bricks): radiance 1 from everywhere, nothing absorbed.
-  h.setBounds("bricks");
+  //* 2. Beer-Lambert on the camera rays.
+  for (const [bounds, seed] of [["bricks", 11], ["global", 12]] as const) {
+    const { pixels } = await render(h, { ...scene, mode: "transmittance", bounds, seed });
+    const ratio: [number, number, number][][] = [[], [], []];
+    const delta: [number, number, number][] = [];
+    // Delta tracking is a coin with P(heads) = T: the binomial variance, with half a count of slack because a rare
+    // head may not show in a few samples, plus (1e-3)² for the CPU quadrature and f32. Ratio tracking's values lie
+    // in [0, 1] with the same mean, so its variance is at most the coin's.
+    const variance = (T: number) => (T * (1 - T) + 0.25 / n) / n + 1e-6;
+    for (const ray of rays) {
+      const p = ray.index * PIXEL_FLOATS;
+      for (let c = 0; c < 3; c++) {
+        const T = Math.exp(-sigma[c]! * ray.depth);
+        ratio[c]!.push([pixels[p + c]! / n, T, variance(T)]);
+      }
+      const T = Math.exp(-sigma[0] * ray.depth);
+      delta.push([pixels[p + 3]! / n, T, variance(T)]);
+    }
+    out.beerLambert[bounds] = {
+      rays: rays.length,
+      ratio: ratio.map(agreement),
+      delta: agreement(delta),
+      meanTransmittance: rays.reduce((s, r) => s + Math.exp(-sigma[0] * r.depth), 0) / rays.length,
+    };
+  }
+  return out;
+}
+
+export async function runChecks(h: CheckHarness): Promise<Checks> {
+  const { tracer } = h;
+  const n = h.samples;
+  const { width, height } = tracer;
+  const pixelCount = width * height;
+  const grey = thinMedium(h)[0];
+  const scene: TraceInput = { ...h.base, sigma: [grey, grey, grey], bounds: "bricks" };
+
+  //* 3. White furnace: radiance 1 from everywhere, nothing absorbed.
   const white: Vec3 = [1, 1, 1];
-  const furnaceRender = await render({ ...scene, albedo: 1, sun: [0, 0, 0], sky: { zenith: white, horizon: white, ground: white }, maxScatters: 1024, seed: 21 });
+  const furnaceScene: TraceInput = { ...scene, albedo: 1, sun: [0, 0, 0], sky: { zenith: white, horizon: white, ground: white }, maxScatters: 1024 };
+  const furnaceRender = await render(h, { ...furnaceScene, seed: 21 });
   const furnace = { mean: 0, min: Infinity, max: -Infinity, truncated: 0 };
   for (let p = 0; p < furnaceRender.pixels.length; p += PIXEL_FLOATS) {
     const v = (furnaceRender.pixels[p]! + furnaceRender.pixels[p + 1]! + furnaceRender.pixels[p + 2]!) / (3 * n);
-    furnace.mean += v / (width * height);
+    furnace.mean += v / pixelCount;
     furnace.min = Math.min(furnace.min, v);
     furnace.max = Math.max(furnace.max, v);
-    furnace.truncated += furnaceRender.pixels[p + 7]! / (n * width * height);
+    furnace.truncated += furnaceRender.pixels[p + 7]! / (n * pixelCount);
+  }
+  // Coloured: the channels share collisions, so a path's weights vary, and only the mean is 1.
+  const coloured = await render(h, { ...furnaceScene, sigma: [grey, grey * 0.6, grey * 0.3], seed: 22 });
+  const colouredPairs: [number, number, number][] = [];
+  const furnaceColoured = { mean: 0, pooledZ: 0, truncated: 0 };
+  for (let p = 0; p < coloured.pixels.length; p += PIXEL_FLOATS) {
+    const s = luminanceStats(coloured.pixels, p, n);
+    colouredPairs.push([s.mean, 1, s.variance + 1e-10]);
+    furnaceColoured.mean += s.mean / pixelCount;
+    furnaceColoured.truncated += coloured.pixels[p + 7]! / (n * pixelCount);
+  }
+  furnaceColoured.pooledZ = agreement(colouredPairs).pooledZ;
+
+  //* 4. The phase function, both shapes.
+  const phase = {} as Checks["phase"];
+  for (const [name, lobes] of [["dual", { g: 0.8, gBack: -0.3, back: 0.2 }], ["hg", { g: 0.6, gBack: 0, back: 0 }]] as const) {
+    const { pixels } = await render(h, { ...scene, phase: lobes, mode: "phase", seed: 51 }, Math.min(n, 8));
+    const samples = Math.min(n, 8);
+    const moment = (g: number) => (1 + 2 * g * g) / 3; // the mean of cos² under one Henyey-Greenstein lobe
+    const meanCos = (1 - lobes.back) * lobes.g + lobes.back * lobes.gBack;
+    const expected = [meanCos, (1 - lobes.back) * moment(lobes.g) + lobes.back * moment(lobes.gBack), 1, meanCos];
+    const means = [0, 0, 0, 0];
+    const squares = [0, 0, 0, 0];
+    for (let p = 0; p < pixels.length; p += PIXEL_FLOATS) {
+      for (let k = 0; k < 4; k++) {
+        const v = pixels[p + k]! / samples;
+        means[k]! += v / pixelCount;
+        squares[k]! += (v * v) / pixelCount;
+      }
+    }
+    // The pixels are independent estimates: the error of their mean comes from their spread.
+    const z = means.map((m, k) => (m - expected[k]!) / Math.sqrt(Math.max(1e-12, squares[k]! - m * m) / (pixelCount - 1)));
+    phase[name] = { z, means, expected };
   }
 
-  //* 3. Bricks vs global on the lit scene: the same image within noise, fewer lookups with bricks.
-  const lit: TraceInput = { ...scene, albedo: 0.98 };
-  const bricks = await render({ ...lit, seed: 31 });
-  h.setBounds("global");
-  const global = await render({ ...lit, seed: 32 });
-  h.setBounds("bricks");
+  //* 5. Bricks vs global on the lit scene (a coloured medium): the same image within noise, fewer lookups with bricks.
+  const lit: TraceInput = { ...scene, sigma: [grey, grey * 0.6, grey * 0.3], albedo: 0.98 };
+  const bricks = await render(h, { ...lit, bounds: "bricks", seed: 31 });
+  const global = await render(h, { ...lit, bounds: "global", seed: 32 });
   const pairs: [number, number, number][] = [];
   let meanBricks = 0;
   let meanGlobal = 0;
@@ -132,17 +243,34 @@ export async function runChecks(h: CheckHarness): Promise<Checks> {
     const a = luminanceStats(bricks.pixels, p, n);
     const b = luminanceStats(global.pixels, p, n);
     pairs.push([a.mean, b.mean, a.variance + b.variance + 1e-8]);
-    meanBricks += a.mean / (width * height);
-    meanGlobal += b.mean / (width * height);
+    meanBricks += a.mean / pixelCount;
+    meanGlobal += b.mean / pixelCount;
   }
 
   return {
     samples: n,
     size: [width, height],
-    beerLambert,
     furnace,
+    furnaceColoured,
+    phase,
     unbiased: { ...agreement(pairs), meanBricks, meanGlobal },
     counters: { bricks: bricks.counters, global: global.counters },
+  };
+}
+
+/** The kernel's random stream for (pixel, sample, seed): shader.ts `seedRandom` and `rand`, in 32-bit integers. */
+function kernelRandom(pixel: number, sampleIndex: number, seed: number): () => number {
+  const mix = (state: number) => Math.imul((state >>> ((state >>> 28) + 4)) ^ state, 277803737) >>> 0;
+  const advance = (v: number) => (Math.imul(v, 747796405) + 2891336453) >>> 0;
+  const pcg = (v: number) => {
+    const w = mix(advance(v));
+    return ((w >>> 22) ^ w) >>> 0;
+  };
+  let state = pcg((pixel + pcg((sampleIndex + pcg(seed)) >>> 0)) >>> 0);
+  return () => {
+    state = advance(state);
+    const w = mix(state);
+    return (((w >>> 22) ^ w) >>> 8) / 16777216;
   };
 }
 
@@ -179,10 +307,10 @@ function cameraRay(input: TraceInput, x: number, y: number, width: number, heigh
 }
 
 /**
- * ∫ σ along the world ray (o, d) on the CPU: the midpoint rule at a fifth of a voxel over the part of the ray inside
- * the sampler's support box (the index box grown by one voxel; the field is 0 outside it, `outside: 'zero'`).
+ * ∫ value along the world ray (o, d) on the CPU: the midpoint rule at a fifth of a voxel over the part of the ray
+ * inside the sampler's support box (the index box grown by one voxel; the field is 0 outside it, `outside: 'zero'`).
  */
-function opticalDepth(image: Uint32Array, info: VDBGridInfo, o: Vec3, d: Vec3, sigma: number): number {
+function densityIntegral(image: Uint32Array, info: VDBGridInfo, o: Vec3, d: Vec3): number {
   const m = info.worldToIndex; // 3 x 4, row-major
   const oi = [0, 1, 2].map((k) => m[4 * k]! * o[0] + m[4 * k + 1]! * o[1] + m[4 * k + 2]! * o[2] + m[4 * k + 3]!);
   const di = [0, 1, 2].map((k) => m[4 * k]! * d[0] + m[4 * k + 1]! * d[1] + m[4 * k + 2]! * d[2]);
@@ -208,5 +336,5 @@ function opticalDepth(image: Uint32Array, info: VDBGridInfo, o: Vec3, d: Vec3, s
     const t = t0 + (i + 0.5) * dt;
     sum += vdbSampleTrilinearCpu(image, [oi[0]! + di[0]! * t, oi[1]! + di[1]! * t, oi[2]! + di[2]! * t], { outside: "zero" });
   }
-  return sum * dt * sigma; // t is a world distance: the direction was not renormalized in index space
+  return sum * dt; // t is a world distance: the direction was not renormalized in index space
 }
