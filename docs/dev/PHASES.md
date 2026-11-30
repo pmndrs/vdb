@@ -247,6 +247,8 @@ NanoVDB file format and PNanoVDB layout are unchanged, but NanoVDB 13.2 added Ha
 NanoVDB builds, and v14 tightened point-attribute checks. His releases fixed volume shadows and post-processing and
 added `'multi-scale'` multiple scattering; his new defaults stay out for now (issue #1, V67).
 
+**Status 2026-11-30:** the default phase follows his dual-lobe (D39), `segments` stays `'one'` (D40), spectral 'multi-scale' and the 0.32.0 review are in. Against the exit gate: native v14 files read with native parity locally (`pnpm parity:native`) and his post-0.26 fixes are ported with tests; the two workflows that make it continuous have not run on GitHub yet: `Native parity` once by hand (#34) and the first scheduled `upstream-watch` run (Mondays 06:17 UTC). **The phase closes with those two runs.** Moved to 0.3.0: the spectral default (K7.4a-1, #29, after timing), the two upstream bug reports (K7.13a, #33) and the optional beam term (K7.4b-a, #25).
+
 **Exit gate:** files written by native OpenVDB/NanoVDB 14 tools (a Half `.nvdb`, a Blosc `.nvdb`, a HalfGrid `.vdb`)
 read and render here with native parity; his post-0.26 fixes ported with tests; an upstream watch opens an issue
 when OpenVDB, NanoVDB or mjurczyk/openvdb release.
@@ -278,6 +280,8 @@ So NanoVDB has to earn its place in its kernel: several grids at one binding, di
 multi-level sparsity. Build both (the rule) and A/B: NanoVDB in its kernel against our tools building its atlas.
 Prerequisites on our side: the point-sample contract, a brick-majorant builder and the `majorant` profile (D22), and
 the lean reader (K1.8), since our 19.8 KB `sample` module would push its media kernels past the DXC cap.
+
+**Status 2026-11-30:** the pathtracer rows P1.7–P1.9 pass their gates in [pmndrs/pathtracer#73](https://github.com/pmndrs/pathtracer/pull/73) (`vol-vdb-smoke` from the NanoVDB asset: 4096 spp relMSE vs pbrt 3.74e-5 global, 3.83e-5 bricks, one storage binding), P1.10's counters are in and the majorant A/B is recorded as D43, P1.16 cut a lean lookup to 11–14 pool words and P1.17 fixed the guide. **The exit gate is met in that PR; the phase closes when it merges.** Moved to 0.3.0: the timing half of P1.10 (#42), P1.5a and P1.15b (#7), the npm dependency bump after 0.2.0 is published (P1.11, #43) and the Windows compile check (P1.13, #44).
 
 **Exit gate:** `vol-vdb-smoke` through `@pmndrs/vdb` agrees with the pbrt-v4 reference at the noise floor (4096 spp
 relMSE ≤ 4.84e-5) with exactly one storage binding for grid data, behind a setting next to its dense path; the
