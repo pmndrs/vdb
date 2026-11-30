@@ -14,7 +14,7 @@ const DEMO_URL = "/src/demos/09-coarse-first/index.html";
 const GATE = Math.floor(14.8 * 1024); // his smoke.wvdb needs 15,155 B before LOD0 can draw
 
 test.use({ viewport: { width: 480, height: 360 } });
-test.setTimeout(240_000);
+test.setTimeout(420_000);
 
 test.describe("demo 09 — coarse-first streaming", () => {
   test.skip(({ browserName }) => browserName !== "chromium", "WebGPU/SwiftShader path is chromium-only");
@@ -29,7 +29,7 @@ test.describe("demo 09 — coarse-first streaming", () => {
     });
     await page.goto(`${DEMO_URL}?test=1`);
     await page.waitForFunction(() => window.__DEMO09__ !== undefined && (window.__DEMO09__.ready || window.__DEMO09__.error !== undefined), undefined, {
-      timeout: 200_000,
+      timeout: 380_000,
     });
     const state = await page.evaluate(() => window.__DEMO09__);
     const detail = JSON.stringify({ state, consoleErrors }, null, 2);

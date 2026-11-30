@@ -167,7 +167,9 @@ jobs:
         working-directory: packages/vdb
         env:
           DIST_TAG: ${{ steps.v.outputs.dist_tag }}
-        run: npm publish --provenance --access public --tag "$DIST_TAG"
+        # verbose: on a refused publish the log then holds npm's OIDC exchange answer (the reason a trusted
+        # publisher was not accepted), which the plain E404 hides.
+        run: npm publish --provenance --access public --tag "$DIST_TAG" --loglevel verbose
 
       - name: Tag the release
         env:
