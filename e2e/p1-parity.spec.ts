@@ -70,6 +70,9 @@ const REQUIRED = [
     `multi-grid-lean-${c}-sample`,
   ]),
   "walk-brick+minima/zero/lean/lowerLeaf+keep",
+  // P1.18 (issue #74): a host megakernel's deferred accessor (zero-valued, filled at the first lookup, passed by
+  // pointer through nested functions, kept across loops), and the null accessor before it, per reader and cache.
+  ...["vendored", "lean", "lean-lower", "lean-lowerLeaf"].flatMap((r) => [`${r}-defer`, `${r}-null`]),
 ];
 
 async function load(page: import("@playwright/test").Page, query: string, consoleErrors: string[]): Promise<P1Parity> {
@@ -99,9 +102,9 @@ const MUTATIONS: Record<string, string[]> = {
   // P1.16: one mutation per new code site of the lean reader.
   "wgsl-lean-lower-index": ["lean-read-float", "lean-lower-read-float", "lean-lower-read-fp8", "lean-lower-read-fpn", "lean-lower-read-half", "lean-lowerLeaf-read-float", "lean-lowerLeaf-seq"],
   "wgsl-lean-lower-child": ["lean-lower-read-float", "lean-lower-read-half", "lean-lower-seq", "lean-lowerLeaf-read-float", "lean-lowerLeaf-read-fpn", "lean-lowerLeaf-seq", "lean-lower-read-active"],
-  "wgsl-lean-lower-key": ["lean-lower-seq"],
-  "wgsl-lean-lowerleaf-key": ["lean-lowerLeaf-seq"],
-  "wgsl-lean-leaf-key": ["lean-seq", "lean-lowerLeaf-seq"],
+  "wgsl-lean-lower-key": ["lean-lower-seq", "lean-lower-defer"],
+  "wgsl-lean-lowerleaf-key": ["lean-lowerLeaf-seq", "lean-lowerLeaf-defer"],
+  "wgsl-lean-leaf-key": ["lean-seq", "lean-lowerLeaf-seq", "lean-defer", "lean-lowerLeaf-defer"],
   "wgsl-lean-unchecked-bbox": ["lean-lower-unchecked-sample", "lean-lowerLeaf-unchecked-sample"],
   "wgsl-lean-unchecked-type": ["lean-lower-unchecked-sample", "lean-lowerLeaf-unchecked-sample"],
   "wgsl-lean-fast": ["lean-lower-fast-sample", "lean-lowerLeaf-fast-sample"],
