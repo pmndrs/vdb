@@ -43,7 +43,7 @@ interface Counters {
   scatters: number;
   truncated: number;
 }
-type Bounds = "bricks" | "global";
+type Bounds = "bricks" | "global" | "nodeMax";
 interface TrackerChecks {
   twin: Record<Bounds, { tracks: number; agree: number; hits: number; maxValueError: number; maxDistanceError: number }>;
   beerLambert: Record<Bounds, { rays: number; ratio: Agreement[]; delta: Agreement; meanTransmittance: number }>;
@@ -158,7 +158,7 @@ test.describe("demo 18 — path-traced cloud", () => {
     // The trackers, per volume.
     expect(Object.keys(state.info.trackers).sort(), detail).toEqual(["sphere", ...also].sort());
     for (const [asset, t] of Object.entries(state.info.trackers)) {
-      for (const bounds of ["bricks", "global"] as const) {
+      for (const bounds of ["bricks", "global", "nodeMax"] as const) {
         const where = `${asset} ${bounds}`;
         // twins: the same track on the CPU, draw for draw
         const twin = t.twin[bounds];

@@ -11,7 +11,7 @@
 import { vdbModuleEntries, vdbModuleWgsl, type VDBGridPool, type VDBSlotModuleOptions } from "@pmndrs/vdb";
 import { ENVIRONMENT_WGSL } from "./environment-wgsl.js";
 import { environmentTable, type EnvironmentTable, type EquirectMap } from "./environment.js";
-import { DISPLAY_BYTES, FRAME_BYTES, MODES, PIXEL_FLOATS, PRESENT_WGSL, TOTALS_BYTES, TOTAL_BUCKETS, TRACE_WGSL, VIEWS, type Mode, type View } from "./shader.js";
+import { DISPLAY_BYTES, FRAME_BYTES, MODES, PIXEL_FLOATS, PRESENT_WGSL, TOTALS_BYTES, TOTAL_BUCKETS, TRACE_WGSL, VIEWS, WALK_BRICKS_WGSL, WALK_NODE_MAX_WGSL, type Mode, type View } from "./shader.js";
 
 export type Vec3 = [number, number, number];
 
@@ -39,6 +39,20 @@ export const MODULE_OPTIONS: VDBSlotModuleOptions = {
   random: "rand",
 };
 
+/**
+ * EX1f-d: the third kind of bounds, NanoVDB's own node statistics (`majorant: 'nodeMax'`). It walks the tree, so it
+ * needs the vendored reader and the march layer: a second module and pipeline beside the lean one, compiled the first
+ * time the page asks for it. It has no one-segment mode (`majorantGlobal`).
+ */
+export const NODE_MAX_OPTIONS: VDBSlotModuleOptions = {
+  ...MODULE_OPTIONS,
+  majorant: "nodeMax",
+  reader: "vendored",
+  helpers: ["majorantWorld", "deltaTrack", "ratioTrack"],
+};
+
+export type BoundsKind = "bricks" | "global" | "nodeMax";
+
 /** One sample's inputs (the `Frame` uniform of shader.ts). */
 export interface TraceInput {
   /** The grid's id in the pool. */
@@ -48,8 +62,8 @@ export interface TraceInput {
   sigma: Vec3;
   /** The phase function: Henyey-Greenstein lobes with anisotropy `g` and `gBack`, the second with weight `back` (0: one lobe). */
   phase: { g: number; gBack: number; back: number };
-  /** The walk's bounds: the grid's bricks, or its one global bound. */
-  bounds: "bricks" | "global";
+  /** The walk's bounds: the grid's bricks, its one global bound, or its tree's node maxima (`prepare` it first). */
+  bounds: BoundsKind;
   /** Single-scattering albedo, 0..1. */
   albedo: number;
   toSun: Vec3;
@@ -93,6 +107,9 @@ export class PathTracer {
   readonly #traceLayout: GPUBindGroupLayout;
   readonly #presentLayout: GPUBindGroupLayout;
   readonly #tracePipeline: GPUComputePipeline;
+  #nodeMaxPipeline: Promise<GPUComputePipeline> | null = null;
+  #nodeMaxReady: GPUComputePipeline | null = null;
+  readonly #patch: (wgsl: string) => string;
   readonly #presentPipeline: GPURenderPipeline;
   readonly #frame: GPUBuffer;
   readonly #display: GPUBuffer;
@@ -107,8 +124,9 @@ export class PathTracer {
   #envCdf: GPUTexture;
   #envTable: EnvironmentTable | null = null;
 
-  private constructor(device: GPUDevice, pool: VDBGridPool, layouts: [GPUBindGroupLayout, GPUBindGroupLayout], trace: GPUComputePipeline, present: GPURenderPipeline) {
+  private constructor(device: GPUDevice, pool: VDBGridPool, layouts: [GPUBindGroupLayout, GPUBindGroupLayout], trace: GPUComputePipeline, present: GPURenderPipeline, patch: (wgsl: string) => string) {
     this.#device = device;
+    this.#patch = patch;
     this.#pool = pool;
     [this.#traceLayout, this.#presentLayout] = layouts;
     this.#tracePipeline = trace;
@@ -176,7 +194,7 @@ export class PathTracer {
     });
     // A skipped binding or a WGSL error would only show as a frame of zeros: catch it here.
     device.pushErrorScope("validation");
-    const traceModule = device.createShaderModule({ label: "demo-18 trace", code: patch(vdbModuleWgsl(MODULE_OPTIONS) + TRACE_WGSL + ENVIRONMENT_WGSL) });
+    const traceModule = device.createShaderModule({ label: "demo-18 trace", code: patch(vdbModuleWgsl(MODULE_OPTIONS) + WALK_BRICKS_WGSL + TRACE_WGSL + ENVIRONMENT_WGSL) });
     const presentModule = device.createShaderModule({ label: "demo-18 present", code: PRESENT_WGSL });
     const trace = await device.createComputePipelineAsync({
       label: "demo-18 trace",
@@ -191,7 +209,25 @@ export class PathTracer {
     });
     const error = await device.popErrorScope();
     if (error) throw new Error(`demo 18 pipelines: ${error.message}`);
-    return new PathTracer(device, pool, [traceLayout, presentLayout], trace, present);
+    return new PathTracer(device, pool, [traceLayout, presentLayout], trace, present, patch);
+  }
+
+  /** Compiles what `bounds` needs (the node-maxima pipeline, once) before a `trace` with it. */
+  async prepare(bounds: BoundsKind): Promise<void> {
+    if (bounds !== "nodeMax" || this.#nodeMaxReady) return;
+    this.#nodeMaxPipeline ??= (async () => {
+      this.#device.pushErrorScope("validation");
+      const module = this.#device.createShaderModule({ label: "demo-18 trace (node maxima)", code: this.#patch(vdbModuleWgsl(NODE_MAX_OPTIONS) + WALK_NODE_MAX_WGSL + TRACE_WGSL + ENVIRONMENT_WGSL) });
+      const pipeline = await this.#device.createComputePipelineAsync({
+        label: "demo-18 trace (node maxima)",
+        layout: this.#device.createPipelineLayout({ bindGroupLayouts: [this.#traceLayout] }), // the same bindings
+        compute: { module, entryPoint: "trace" },
+      });
+      const error = await this.#device.popErrorScope();
+      if (error) throw new Error(`demo 18 node-maxima pipeline: ${error.message}`);
+      return pipeline;
+    })();
+    this.#nodeMaxReady = await this.#nodeMaxPipeline;
   }
 
   /** Sets the image size (a new accumulation buffer when it changed) and restarts the accumulation. */
@@ -260,7 +296,8 @@ export class PathTracer {
 
     encoder.clearBuffer(this.#totals);
     const pass = encoder.beginComputePass({ label: "demo-18 trace" });
-    pass.setPipeline(this.#tracePipeline);
+    if (input.bounds === "nodeMax" && !this.#nodeMaxReady) throw new Error("PathTracer.trace: call prepare('nodeMax') first");
+    pass.setPipeline(input.bounds === "nodeMax" ? this.#nodeMaxReady! : this.#tracePipeline);
     pass.setBindGroup(0, this.#traceGroup);
     pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
     pass.end();

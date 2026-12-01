@@ -34,6 +34,32 @@ export const SHADOW_CUTOFF = 0.02;
 export const MODES = ["path", "transmittance", "phase", "ray", "environment"] as const;
 export type Mode = (typeof MODES)[number];
 
+/**
+ * The walk along the world ray (o, d), for the module with `majorant: 'brick'`: the grid's bricks, or its one global
+ * bound when the page asks for it. The direction is not renormalized in the grid's index space, so the walk's t stays
+ * a world distance.
+ */
+export const WALK_BRICKS_WGSL = /* wgsl */ `
+fn startWalk(o: vec3f, d: vec3f) -> VdbMajorantIter {
+    let grid = frame.opts.x;
+    if (frame.opts.w & 2u) != 0u {
+        return vdbMajorantInitGlobal(grid, vdbWorldToIndex(grid, o), vdbWorldToIndexDir(grid, d), 0.0, FAR);
+    }
+    return vdbMajorantInitWorld(grid, o, d, 0.0, FAR);
+}
+`;
+
+/**
+ * The same walk for the module with `majorant: 'nodeMax'` (EX1f-d): an HDDA over the grid's own tree, each segment
+ * bounded by the node statistics NanoVDB stores (leaf, lower, upper and root maxima). Nothing to build; the module
+ * needs the vendored reader (the tree walk).
+ */
+export const WALK_NODE_MAX_WGSL = /* wgsl */ `
+fn startWalk(o: vec3f, d: vec3f) -> VdbMajorantIter {
+    return vdbMajorantInitWorld(frame.opts.x, o, d, 0.0, FAR);
+}
+`;
+
 export const TRACE_WGSL = /* wgsl */ `
 struct Frame {
     eye: vec4f,         // xyz: camera position; w: tan(fov / 2)
@@ -101,16 +127,6 @@ fn rand() -> f32 {
 
 fn largest(v: vec3f) -> f32 {
     return max(v.x, max(v.y, v.z));
-}
-
-// The walk along the world ray (o, d): the grid's bricks, or its one global bound when the page asks for it. The
-// direction is not renormalized in the grid's index space, so the walk's t stays a world distance.
-fn startWalk(o: vec3f, d: vec3f) -> VdbMajorantIter {
-    let grid = frame.opts.x;
-    if (frame.opts.w & 2u) != 0u {
-        return vdbMajorantInitGlobal(grid, vdbWorldToIndex(grid, o), vdbWorldToIndexDir(grid, d), 0.0, FAR);
-    }
-    return vdbMajorantInitWorld(grid, o, d, 0.0, FAR);
 }
 
 fn count(steps: u32, lookups: u32, cut: bool) {

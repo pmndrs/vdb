@@ -60,8 +60,8 @@ export interface Agreement {
   outliers: number;
 }
 
-type Bounds = "bricks" | "global";
-const BOUNDS: Bounds[] = ["bricks", "global"];
+type Bounds = "bricks" | "global" | "nodeMax";
+const BOUNDS: Bounds[] = ["bricks", "global", "nodeMax"];
 
 export interface TrackerChecks {
   /** The GPU trackers against the tools' twins, pixel by pixel (one track each). */
@@ -78,7 +78,7 @@ export interface Checks {
   /** z-scores of: the sampled cosine, its square, the density's integral and its mean cosine. */
   phase: Record<"dual" | "hg", { z: number[]; means: number[]; expected: number[] }>;
   unbiased: Agreement & { meanBricks: number; meanGlobal: number };
-  counters: Record<Bounds, PathCounters>;
+  counters: Record<"bricks" | "global", PathCounters>;
 }
 
 interface Render {
@@ -138,7 +138,7 @@ export async function runTrackerChecks(h: CheckHarness): Promise<TrackerChecks> 
       const seed = 41 + r;
       const { pixels } = await render(h, { ...scene, camera: { ...scene.camera, forward }, mode: "ray", bounds, seed }, 1);
       // What the kernel's startWalk does: a world-space ray, on the bricks or (vdbMajorantInitGlobal) on the global bound.
-      const walk: VDBMajorantWalkOptions = { outside: "zero", worldToIndex: volume.info.worldToIndex, tMax: 1e30, ...(bounds === "global" ? { mode: "global", valueMax: volume.info.valueMax } : {}) };
+      const walk: VDBMajorantWalkOptions = { outside: "zero", worldToIndex: volume.info.worldToIndex, tMax: 1e30, ...(bounds === "global" ? { mode: "global", valueMax: volume.info.valueMax } : bounds === "nodeMax" ? { mode: "nodeMax" } : {}) };
       for (let p = 0; p < pixelsChecked; p++) {
         const random = kernelRandom(p, 0, seed);
         const through = vdbRatioTrack(volume.image, bricks, eye, forward, { ...walk, sigma, cutoff: SHADOW_CUTOFF, random, maxLookups: MAX_LOOKUPS });
@@ -157,7 +157,7 @@ export async function runTrackerChecks(h: CheckHarness): Promise<TrackerChecks> 
   }
 
   //* 2. Beer-Lambert on the camera rays.
-  for (const [bounds, seed] of [["bricks", 11], ["global", 12]] as const) {
+  for (const [bounds, seed] of [["bricks", 11], ["global", 12], ["nodeMax", 13]] as const) {
     const { pixels } = await render(h, { ...scene, mode: "transmittance", bounds, seed });
     const ratio: [number, number, number][][] = [[], [], []];
     const delta: [number, number, number][] = [];

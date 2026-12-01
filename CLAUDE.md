@@ -1413,3 +1413,11 @@ From v1; details in docs/archive/handoffs/.
   gathers' shadow marches, NOT in 'multi-scale' (its own public struct) nor the isotropic sky / environment diffusion. The
   twins' march total and the spectral entry swap: `vdbFrameUnpackSpectralGroup` gives slot entries as (x total, y direct),
   the reverse of the march result. A worktree-isolated agent's Bash refused a python heredoc that edits files: use Edit.
+- EX1f-d: the hosted `gallery-sky-*` maps are UltraHDR JPEGs (a JPEG plus a gain map in MPF/XMP), not Radiance `.hdr`: only
+  three's `UltraHDRLoader` decodes them in this repo, and demo 18 may not import three (`demo-18-imports.test.ts`). Its
+  `decodeRgbe` reads `.hdr` (`?env=<url>`); using the hosted skies needs an engine-free UltraHDR decoder (or `.hdr` copies in a
+  new asset release). Demo 18's environment sampling restates K6.R2's table (tools internals are off limits to it);
+  `examples/test/demo-18-environment.test.ts` keeps the two equal number for number.
+- Demo 18 `?bounds=nodes` compiles a second, vendored-reader module (`NODE_MAX_OPTIONS`) the first time it is asked for
+  (`tracer.prepare(bounds)` before `trace`); it has no `majorantGlobal`, so the walk's `startWalk` is a separate WGSL snippet
+  per module (`WALK_BRICKS_WGSL` / `WALK_NODE_MAX_WGSL`).

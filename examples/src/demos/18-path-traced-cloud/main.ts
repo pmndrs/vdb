@@ -37,7 +37,7 @@ import { runChecks, runEnvironmentChecks, runTrackerChecks, type EnvironmentChec
 import { bakeSky, decodeRgbe, type EquirectMap } from "./environment.js";
 import { createPresenter } from "./presenter.js";
 import { MAX_LOOKUPS, VIEWS, type View } from "./shader.js";
-import { MODULE_OPTIONS, PathTracer, type PathCounters, type TraceInput, type Vec3 } from "./tracer.js";
+import { MODULE_OPTIONS, NODE_MAX_OPTIONS, PathTracer, type PathCounters, type TraceInput, type Vec3 } from "./tracer.js";
 
 const ui = mountShowcase({
   number: "18",
@@ -73,8 +73,8 @@ const ASSETS: Asset[] = [
   { key: "bunny", label: "Bunny cloud (local file)", url: fixtureUrl("vdb-samples/bunny_cloud.vdb"), density: 80, local: true },
 ];
 
-/** `global`: the grid's one bound; a number: bricks of 2^n voxels per side. */
-type Bounds = "global" | "2" | "3" | "4" | "5" | "6";
+/** `global`: the grid's one bound; `nodeMax`: the tree's node maxima; a number: bricks of 2^n voxels per side. */
+type Bounds = "global" | "nodeMax" | "2" | "3" | "4" | "5" | "6";
 const BOUNDS: { value: Bounds; label: string; query: string }[] = [
   { value: "2", label: "bricks of 4³ voxels", query: "4" },
   { value: "3", label: "bricks of 8³ voxels", query: "8" },
@@ -82,6 +82,7 @@ const BOUNDS: { value: Bounds; label: string; query: string }[] = [
   { value: "5", label: "bricks of 32³ voxels", query: "32" },
   { value: "6", label: "bricks of 64³ voxels", query: "64" },
   { value: "global", label: "one global limit", query: "global" },
+  { value: "nodeMax", label: "the tree's node maxima", query: "nodes" },
 ];
 
 /** The phase function: two Henyey-Greenstein lobes (the froxel renderer's default: 0.8 forward, -0.3 back at a share of 0.2), or one. */
@@ -206,6 +207,7 @@ async function main(): Promise<void> {
     pool.setValueMax(id, vdbValueRange(image, { outside: "zero" }).max);
     const info = pool.info(id);
     vdbCheckModule(pool, MODULE_OPTIONS); // throws if the kernel's module cannot decode this grid's type
+    vdbCheckModule(pool, NODE_MAX_OPTIONS); // and the node-maxima module: it also needs the grid's statistics
     const { min, max } = info.worldBBox;
     const sides = [0, 1, 2].map((k) => max[k]! - min[k]!);
     const volume: Volume = {
@@ -229,7 +231,7 @@ async function main(): Promise<void> {
    * walk with `vdbMajorantInitGlobal`, which does not read them.
    */
   function applyBounds(volume: Volume, bounds: Bounds): void {
-    const bricks = bounds === "global" ? (volume.bricks ?? 3) : Number(bounds);
+    const bricks = bounds === "global" || bounds === "nodeMax" ? (volume.bricks ?? 3) : Number(bounds);
     if (volume.bricks === bricks) return;
     pool.buildMajorant(volume.id, { brickLog2: bricks, outside: "zero" });
     volume.bricks = bricks;
@@ -270,7 +272,7 @@ async function main(): Promise<void> {
       // "density" is an optical depth, so the same number looks alike on every volume, whatever its units
       sigma: TINTS[look.tint]!.rgb.map((c) => (c * look.density) / (volume.side * volume.peak)) as Vec3,
       phase: { g: look.anisotropy, ...PHASES[look.phase] },
-      bounds: look.bounds === "global" ? "global" : "bricks",
+      bounds: look.bounds === "global" || look.bounds === "nodeMax" ? look.bounds : "bricks",
       albedo: look.albedo,
       toSun: sunDirection(),
       // with the map, the sun is a disc in it (sampled with the sky), not a delta light
@@ -311,10 +313,12 @@ async function main(): Promise<void> {
       restart = false;
       redraw = false;
 
+      const input = o.input ?? traceInput();
+      await tracer.prepare(input.bounds); // the node-maxima pipeline compiles the first time it is asked for
       const encoder = device.createCommandEncoder({ label: "demo-18 frame" });
       pool.update(encoder); // uploads staged grids and records the staged majorant builds
       const traced = (o.sample ?? true) && tracer.samples < MAX_SAMPLES;
-      if (traced) tracer.trace(encoder, o.input ?? traceInput());
+      if (traced) tracer.trace(encoder, input);
       if (o.present ?? true) {
         shown.view = look.view;
         tracer.present(encoder, presenter.view(), { view: look.view, exposure: look.exposure, heatMax: HEAT_MAX });
@@ -336,7 +340,7 @@ async function main(): Promise<void> {
     const info = volume.info;
     const dims = info.majorantDims;
     const side = 2 ** (volume.bricks ?? 0);
-    const bounds = shown.bounds === "global" ? `one global limit (${info.valueMax.toPrecision(3)}; the bricks are not read)` : `bricks of ${side}³ voxels, ${dims?.join(" × ")} of them, built on the GPU`;
+    const bounds = shown.bounds === "nodeMax" ? "the tree's node maxima (a second module, vendored reader; the bricks are not read)" : shown.bounds === "global" ? `one global limit (${info.valueMax.toPrecision(3)}; the bricks are not read)` : `bricks of ${side}³ voxels, ${dims?.join(" × ")} of them, built on the GPU`;
     const c = counters;
     state.info = {
       ...state.info,
@@ -504,6 +508,7 @@ async function main(): Promise<void> {
     //* `?test=1`: the correctness checks (checks.ts), then one more image for the screenshot.
     // one sample per submit: each sample's uniforms are written to the queue
     const sample = async (input: TraceInput): Promise<PathCounters> => {
+      await tracer.prepare(input.bounds);
       const encoder = device.createCommandEncoder({ label: "demo-18 check" });
       pool.update(encoder);
       tracer.trace(encoder, input);
