@@ -1398,3 +1398,8 @@ From v1; details in docs/archive/handoffs/.
   read as a tree, and they are 0): a mutation that drops the test does not fail the `*-null` parity rows.
 - The pathtracer's megakernel enables `f16`, `subgroups` and `chromium_experimental_subgroup_matrix` (unused): a
   replay on SwiftShader must drop the `enable` lines of features the adapter lacks.
+- D44: a timing question gets 30 to 60 minutes; if that does not settle it, keep both paths behind their setting, record a
+  best-guess default in DECISIONS and leave a `quiet` issue. Give the owner the expected wall time BEFORE starting any long
+  run. `time-hardware.mjs --only=brick --orbit=0` runs its 32 page loads in ~2 minutes, but with another session's headless
+  Chrome on the GPU 19 of 32 lost the device, and the script then hung without writing its report (killed at the cap): check
+  `pgrep -fl headless` for other repos' browsers first, and give ad-hoc runs a kill timer.
