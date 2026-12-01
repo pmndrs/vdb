@@ -19,8 +19,8 @@
  * chapter 11).
  */
 
-/** Bytes of the `Frame` uniform (13 vec4s). */
-export const FRAME_BYTES = 208;
+/** Bytes of the `Frame` uniform (14 vec4s). */
+export const FRAME_BYTES = 224;
 /** Floats per pixel in the accumulation buffer: the radiance sum (+ luminance squared), then four counters. */
 export const PIXEL_FLOATS = 8;
 /** The frame's counter totals: 16 buckets (rows by `y & 15`) of 4 u32 sums, so no sum can pass 2^32. */
@@ -31,7 +31,7 @@ export const MAX_LOOKUPS = 32768;
 /** Shadow rays play Russian roulette once less than this share of the light is left. */
 export const SHADOW_CUTOFF = 0.02;
 /** What the kernel computes per pixel: a path, or one of the checks of `?test=1` (checks.ts). */
-export const MODES = ["path", "transmittance", "phase", "ray"] as const;
+export const MODES = ["path", "transmittance", "phase", "ray", "environment"] as const;
 export type Mode = (typeof MODES)[number];
 
 export const TRACE_WGSL = /* wgsl */ `
@@ -48,7 +48,8 @@ struct Frame {
     extinction: vec4f,  // rgb: extinction per world unit at grid value 1, per colour channel
     phase: vec4f,       // x: g of the forward lobe; y: g of the back lobe; z: the back lobe's share (0: one lobe)
     size: vec4u,        // x, y: image size; z: index of this sample; w: seed
-    opts: vec4u,        // x: grid id in the pool; y: most scattering events per path; z: mode; w: bit 0 jitter, bit 1 global bound
+    opts: vec4u,        // x: grid id in the pool; y: most scattering events per path; z: mode; w: bit 0 jitter, bit 1 global bound, bit 2 environment map
+    env: vec4f,         // x: the map's intensity; y: 1 when the map has light to sample (environment-wgsl.ts)
 }
 
 struct Pixel {
@@ -171,8 +172,16 @@ fn samplePhase(w: vec3f) -> vec3f {
     return normalize(a * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + w * cosTheta);
 }
 
-// Radiance arriving from direction d, the sun excluded (the sun is added at each scattering event).
+fn useMap() -> bool {
+    return (frame.opts.w & 4u) != 0u;
+}
+
+// Radiance arriving from direction d, the sun excluded (the sun is added at each scattering event): the procedural
+// sky, or the environment map.
 fn sky(d: vec3f) -> vec3f {
+    if useMap() {
+        return envRadiance(d);
+    }
     if d.y < 0.0 {
         return mix(frame.horizon.rgb, frame.ground.rgb, smoothstep(0.0, 0.2, -d.y));
     }
@@ -192,11 +201,19 @@ fn tracePath(origin: vec3f, direction: vec3f) -> vec3f {
     var d = direction;
     var radiance = vec3f(0.0);
     var throughput = vec3f(1.0);
+    // The density of the phase sample that chose d (0: the camera ray, which sees the sky with weight 1).
+    var phasePdf = 0.0;
     loop {
         let hit = nextCollision(&acc, o, d);
         if !hit.hit {
             if truncated == 0u {
-                radiance += throughput * sky(d);   // the path left the cloud: it sees the sky
+                // The path left the cloud: it sees the sky. With the map, a bounce's escape shares the map's light
+                // with the light samples below (multiple importance sampling).
+                var weight = 1.0;
+                if useMap() && phasePdf > 0.0 {
+                    weight = misWeight(phasePdf, envPdf(d));
+                }
+                radiance += throughput * sky(d) * weight;
             }
             break;
         }
@@ -223,7 +240,17 @@ fn tracePath(origin: vec3f, direction: vec3f) -> vec3f {
         if any(frame.sun.rgb > vec3f(0.0)) {
             radiance += throughput * phase(dot(d, toSun)) * transmittance(&acc, o, toSun) * frame.sun.rgb;
         }
-        d = samplePhase(d);
+        // The environment map's light sample (next-event estimation), weighted against the phase sample.
+        if useMap() && frame.env.y > 0.0 {
+            let light = envSample();
+            if light.pdf > 0.0 {
+                let f = phase(dot(d, light.dir));
+                radiance += throughput * f * transmittance(&acc, o, light.dir) * light.radiance * (misWeight(light.pdf, f) / light.pdf);
+            }
+        }
+        let next = samplePhase(d);
+        phasePdf = phase(dot(d, next));
+        d = next;
         // Russian roulette on absorbing media, once the path is long.
         let weight = largest(throughput);
         if scatterEvents > 8u && weight < 0.25 {
@@ -259,6 +286,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     let d = normalize(frame.forward.xyz + frame.right.xyz * (ndc.x * tanHalf * frame.right.w) - frame.up.xyz * (ndc.y * tanHalf));
 
     var value: vec4f;
+    var sampled = vec3f(0.0);   // mode 4: the sampled texel's radiance
     let mode = frame.opts.z;
     if mode == 0u {
         let radiance = tracePath(frame.eye.xyz, d);
@@ -270,6 +298,12 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let c = samplePhaseCosine();
         let u = 1.0 - 2.0 * rand();
         value = vec4f(c, c * c, 4.0 * PI * phase(u), 4.0 * PI * phase(u) * u);
+    } else if mode == 4u {
+        // Check of the map's sampling (environment-wgsl.ts): the direction and its density; the counters below
+        // carry the sampled radiance instead (checks.ts repeats each draw on the CPU).
+        let s = envSample();
+        value = vec4f(s.dir, s.pdf);
+        sampled = s.radiance;
     } else {
         // Checks of the trackers: both on the camera ray (mode 1), or on the one ray (eye, forward) with a
         // different random stream per pixel (mode 3, which checks.ts repeats on the CPU draw for draw).
@@ -289,11 +323,15 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     }
 
     let counts = vec4u(majorantSteps, densityLookups, scatterEvents, truncated);
+    var countsOut = vec4f(counts);
+    if mode == 4u {
+        countsOut = vec4f(sampled, 0.0);
+    }
     if frame.size.z == 0u {
-        accumulation[index] = Pixel(value, vec4f(counts));   // the first sample replaces the old image
+        accumulation[index] = Pixel(value, countsOut);   // the first sample replaces the old image
     } else {
         accumulation[index].sum += value;
-        accumulation[index].counts += vec4f(counts);
+        accumulation[index].counts += countsOut;
     }
     let bucket = (id.y & ${TOTAL_BUCKETS - 1}u) * 4u;
     atomicAdd(&totals.buckets[bucket], counts.x);

@@ -5,8 +5,12 @@
  *   1. one generated WGSL module for the kernel (`vdbModuleWgsl`, profile `majorant` with its tracking helpers);
  *   2. the pool's entry in the kernel's own bind group layout (`vdbModuleEntries`);
  *   3. per frame: `pool.update(encoder)`, then the bind group (rebuilt when `pool.version` moved), then the pass.
+ *
+ * The environment map (EX1f-d) is two textures beside it: the radiance and its sampling table (environment.ts).
  */
 import { vdbModuleEntries, vdbModuleWgsl, type VDBGridPool, type VDBSlotModuleOptions } from "@pmndrs/vdb";
+import { ENVIRONMENT_WGSL } from "./environment-wgsl.js";
+import { environmentTable, type EnvironmentTable, type EquirectMap } from "./environment.js";
 import { DISPLAY_BYTES, FRAME_BYTES, MODES, PIXEL_FLOATS, PRESENT_WGSL, TOTALS_BYTES, TOTAL_BUCKETS, TRACE_WGSL, VIEWS, type Mode, type View } from "./shader.js";
 
 export type Vec3 = [number, number, number];
@@ -52,6 +56,11 @@ export interface TraceInput {
   /** The sun's irradiance (rgb). */
   sun: Vec3;
   sky: { zenith: Vec3; horizon: Vec3; ground: Vec3 };
+  /**
+   * Light from the environment map (`setEnvironment`) instead of the procedural `sky`, times `intensity`: sampled at
+   * every scattering event and weighted against the phase sample (multiple importance sampling).
+   */
+  environment?: { intensity: number } | undefined;
   /** Most scattering events per path. */
   maxScatters: number;
   /** A path (default), or one of the checks of `?test=1` (shader.ts, `trace`). */
@@ -94,6 +103,9 @@ export class PathTracer {
   #traceGroup: GPUBindGroup | null = null;
   #presentGroup: GPUBindGroup | null = null;
   #boundVersion = -1;
+  #envMap: GPUTexture;
+  #envCdf: GPUTexture;
+  #envTable: EnvironmentTable | null = null;
 
   private constructor(device: GPUDevice, pool: VDBGridPool, layouts: [GPUBindGroupLayout, GPUBindGroupLayout], trace: GPUComputePipeline, present: GPURenderPipeline) {
     this.#device = device;
@@ -105,6 +117,37 @@ export class PathTracer {
     this.#display = device.createBuffer({ label: "demo-18 display", size: DISPLAY_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.#totals = device.createBuffer({ label: "demo-18 counters", size: TOTALS_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.#totalsRead = device.createBuffer({ label: "demo-18 counters (read)", size: TOTALS_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    // no map yet: 1 x 1 stand-ins (never read: the kernel's map bit is off)
+    [this.#envMap, this.#envCdf] = this.#environmentTextures(1, 1, 2, 6);
+  }
+
+  #environmentTextures(w: number, h: number, tw: number, th: number): [GPUTexture, GPUTexture] {
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+    return [
+      this.#device.createTexture({ label: "demo-18 environment", size: [w, h], format: "rgba32float", usage }),
+      this.#device.createTexture({ label: "demo-18 environment table", size: [tw, th], format: "r32float", usage }),
+    ];
+  }
+
+  /**
+   * Sets the environment map (linear radiance, row 0 at the zenith) and builds its sampling table; `null` drops it.
+   * Returns the table (the checks repeat the kernel's samples on the CPU with it).
+   */
+  setEnvironment(map: EquirectMap | null): EnvironmentTable | null {
+    this.#envMap.destroy();
+    this.#envCdf.destroy();
+    this.#traceGroup = null;
+    if (!map) {
+      [this.#envMap, this.#envCdf] = this.#environmentTextures(1, 1, 2, 6);
+      this.#envTable = null;
+      return null;
+    }
+    const table = environmentTable(map);
+    [this.#envMap, this.#envCdf] = this.#environmentTextures(map.width, map.height, table.tableWidth, table.tableHeight);
+    this.#device.queue.writeTexture({ texture: this.#envMap }, new Float32Array(map.data), { bytesPerRow: map.width * 16 }, [map.width, map.height]);
+    this.#device.queue.writeTexture({ texture: this.#envCdf }, new Float32Array(table.data), { bytesPerRow: table.tableWidth * 4 }, [table.tableWidth, table.tableHeight]);
+    this.#envTable = table;
+    return table;
   }
 
   /**
@@ -120,6 +163,8 @@ export class PathTracer {
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "unfilterable-float" } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "unfilterable-float" } },
       ],
     });
     const presentLayout = device.createBindGroupLayout({
@@ -131,7 +176,7 @@ export class PathTracer {
     });
     // A skipped binding or a WGSL error would only show as a frame of zeros: catch it here.
     device.pushErrorScope("validation");
-    const traceModule = device.createShaderModule({ label: "demo-18 trace", code: patch(vdbModuleWgsl(MODULE_OPTIONS) + TRACE_WGSL) });
+    const traceModule = device.createShaderModule({ label: "demo-18 trace", code: patch(vdbModuleWgsl(MODULE_OPTIONS) + TRACE_WGSL + ENVIRONMENT_WGSL) });
     const presentModule = device.createShaderModule({ label: "demo-18 present", code: PRESENT_WGSL });
     const trace = await device.createComputePipelineAsync({
       label: "demo-18 trace",
@@ -192,7 +237,8 @@ export class PathTracer {
     f.set(input.sigma, 36);
     f.set([input.phase.g, input.phase.gBack, input.phase.back], 40);
     u.set([this.width, this.height, this.samples, input.seed ?? 1], 44);
-    u.set([input.grid, input.maxScatters, MODES.indexOf(input.mode ?? "path"), (input.jitter === false ? 0 : 1) | (input.bounds === "global" ? 2 : 0)], 48);
+    u.set([input.grid, input.maxScatters, MODES.indexOf(input.mode ?? "path"), (input.jitter === false ? 0 : 1) | (input.bounds === "global" ? 2 : 0) | (input.environment && this.#envTable ? 4 : 0)], 48);
+    f.set([input.environment?.intensity ?? 1, this.#envTable && this.#envTable.total > 0 ? 1 : 0], 52);
     this.#device.queue.writeBuffer(this.#frame, 0, data);
 
     // The bind group points at pool.buffer, so it is stale whenever the pool's version moved.
@@ -205,6 +251,8 @@ export class PathTracer {
           { binding: 1, resource: { buffer: this.#frame } },
           { binding: 2, resource: { buffer: this.#accumulation! } },
           { binding: 3, resource: { buffer: this.#totals } },
+          { binding: 4, resource: this.#envMap.createView() },
+          { binding: 5, resource: this.#envCdf.createView() },
         ],
       });
       this.#boundVersion = this.#pool.version;
@@ -280,5 +328,7 @@ export class PathTracer {
     this.#display.destroy();
     this.#totals.destroy();
     this.#totalsRead.destroy();
+    this.#envMap.destroy();
+    this.#envCdf.destroy();
   }
 }

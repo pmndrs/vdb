@@ -83,6 +83,11 @@ interface State {
   };
 }
 
+interface EnvironmentChecks {
+  twin: { samples: number; agree: number; maxDirError: number; maxPdfError: number };
+  furnace: { mean: number; pooledZ: number; truncated: number };
+}
+
 test.use({ viewport: { width: 640, height: 360 } });
 test.setTimeout(600_000);
 
@@ -200,6 +205,34 @@ test.describe("demo 18 — path-traced cloud", () => {
     expect(c.counters.bricks.lookups, detail).toBeLessThan(c.counters.global.lookups * 0.9);
     expect(Math.abs(c.counters.bricks.scatters / c.counters.global.scatters - 1), detail).toBeLessThan(0.1);
     expect(errors, detail).toEqual([]);
+  });
+
+  test("environment map (EX1f-d): the kernel samples it as environment.ts does, and MIS keeps the furnace at 1", async ({ page }) => {
+    const errors = collectErrors(page);
+    const state = await open(page, `${BASE}&sky=map`, "done");
+    const env = (state.info as unknown as { environment: EnvironmentChecks }).environment;
+    console.log(`demo 18 environment: ${JSON.stringify(env)}`);
+    const detail = JSON.stringify(env) + `\nerrors: ${errors.join("\n")}`;
+    expect(state.error, detail).toBeUndefined();
+    expect(state.uncaptured, detail).toEqual([]);
+    expect((state.info as unknown as { sky: string }).sky, detail).toBe("map");
+    expect(state.info.snapshot!.spread, detail).toBeGreaterThan(20);
+    // the twin: the same texel, radiance and density for (nearly) every draw; directions to f32 rounding
+    expect(env.twin.samples, detail).toBe(64 * 36);
+    expect(env.twin.agree / env.twin.samples, detail).toBeGreaterThanOrEqual(0.995);
+    // white furnace under a constant map: light samples plus weighted escapes still return the map
+    expect(env.furnace.truncated, detail).toBeLessThan(1e-3);
+    expect(Math.abs(env.furnace.pooledZ), detail).toBeLessThan(4);
+    expect(Math.abs(env.furnace.mean - 1), detail).toBeLessThan(0.02);
+    expect(errors, detail).toEqual([]);
+  });
+
+  test("fail-before: an escape that ignores the MIS weight counts the map twice", async ({ page }) => {
+    const state = await open(page, `${BASE}&sky=map&mutate=mis`, "done");
+    const env = (state.info as unknown as { environment: EnvironmentChecks }).environment;
+    console.log(`demo 18 environment mutated: ${JSON.stringify(env)}`);
+    expect(state.error, JSON.stringify(state.error)).toBeUndefined();
+    expect(env.furnace.pooledZ).toBeGreaterThan(6);
   });
 
   test("fail-before: a halved bound breaks the trackers and the checks see it", async ({ page }) => {

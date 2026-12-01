@@ -30,6 +30,12 @@ import { vdbBrickMajorant, vdbDeltaTrack, vdbRatioTrack, vdbSampleTrilinearCpu, 
 import type { VDBGridInfo } from "@pmndrs/vdb";
 import { MAX_LOOKUPS, PIXEL_FLOATS, SHADOW_CUTOFF } from "./shader.js";
 import type { PathCounters, PathTracer, TraceInput, Vec3 } from "./tracer.js";
+import { bakeSky, sampleEnvironment, type EnvironmentTable, type EquirectMap } from "./environment.js";
+
+function normalize(v: Vec3): Vec3 {
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return [v[0] / n, v[1] / n, v[2] / n];
+}
 
 export interface CheckHarness {
   tracer: PathTracer;
@@ -256,6 +262,56 @@ export async function runChecks(h: CheckHarness): Promise<Checks> {
     unbiased: { ...agreement(pairs), meanBricks, meanGlobal },
     counters: { bricks: bricks.counters, global: global.counters },
   };
+}
+
+export interface EnvironmentChecks {
+  /** The kernel's map samples against environment.ts's, draw for draw: same texel, radiance, density, direction. */
+  twin: { samples: number; agree: number; maxDirError: number; maxPdfError: number };
+  /** White furnace under a constant map: light samples and escapes weighted by MIS must still add up to 1. */
+  furnace: { mean: number; pooledZ: number; truncated: number };
+}
+
+/**
+ * EX1f-d: the environment map. `setMap` hands the kernel a map and returns its table (`PathTracer.setEnvironment`);
+ * the page's own map is set again afterwards by the caller.
+ */
+export async function runEnvironmentChecks(h: CheckHarness, setMap: (map: EquirectMap) => EnvironmentTable): Promise<EnvironmentChecks> {
+  const [width, height] = [h.tracer.width, h.tracer.height];
+  //* 1. The sampling twin, on a map with a sun.
+  const toSun = normalize([0.4, 0.6, -0.5]);
+  const map = bakeSky({ width: 96, height: 48, zenith: [0.07, 0.17, 0.5], horizon: [0.38, 0.52, 0.78], ground: [0.1, 0.095, 0.085], toSun, sun: [10, 9.2, 8], sunRadius: 0.04 });
+  const table = setMap(map);
+  const seed = 31;
+  const sampled = await render(h, { ...h.base, mode: "environment", jitter: false, seed, environment: { intensity: 1 } }, 1);
+  const twin = { samples: 0, agree: 0, maxDirError: 0, maxPdfError: 0 };
+  for (let p = 0; p < width * height; p++) {
+    const rand = kernelRandom(p, 0, seed);
+    const cpu = sampleEnvironment(map, table, [rand(), rand(), rand(), rand()]);
+    const o = p * PIXEL_FLOATS;
+    const dirError = Math.hypot(sampled.pixels[o]! - cpu.dir[0], sampled.pixels[o + 1]! - cpu.dir[1], sampled.pixels[o + 2]! - cpu.dir[2]);
+    const pdfError = Math.abs(sampled.pixels[o + 3]! - cpu.pdf) / Math.max(cpu.pdf, 1e-30);
+    const radiance = [0, 1, 2].every((c) => sampled.pixels[o + 4 + c] === Math.fround(cpu.radiance[c]!));
+    twin.samples++;
+    twin.maxDirError = Math.max(twin.maxDirError, dirError);
+    twin.maxPdfError = Math.max(twin.maxPdfError, pdfError);
+    if (dirError < 1e-4 && pdfError < 1e-5 && radiance) twin.agree++;
+  }
+  //* 2. White furnace under a constant map (K6.R2: this is the test that sees a wrong MIS weight).
+  const white = { width: 16, height: 8, data: new Float32Array(16 * 8 * 4).fill(1) };
+  setMap(white);
+  const grey = 4 / (h.volume.side * h.volume.peak);
+  const n = h.samples;
+  const furnaceRender = await render(h, { ...h.base, sigma: [grey, grey, grey], albedo: 1, sun: [0, 0, 0], maxScatters: 1024, environment: { intensity: 1 }, seed: 33 });
+  const pairs: [number, number, number][] = [];
+  let mean = 0;
+  let truncated = 0;
+  for (let p = 0; p < furnaceRender.pixels.length; p += PIXEL_FLOATS) {
+    const s = luminanceStats(furnaceRender.pixels, p, n);
+    pairs.push([s.mean, 1, s.variance]);
+    mean += s.mean / (width * height);
+    truncated += furnaceRender.pixels[p + 7]! / (n * width * height);
+  }
+  return { twin, furnace: { mean, pooledZ: agreement(pairs).pooledZ, truncated } };
 }
 
 /** The kernel's random stream for (pixel, sample, seed): shader.ts `seedRandom` and `rand`, in 32-bit integers. */

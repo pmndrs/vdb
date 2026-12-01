@@ -18,17 +18,23 @@
  * readback), checks.ts (`?test=1`: the trackers against the tools' CPU twins and against Beer-Lambert, a white
  * furnace, the phase function, bricks vs global).
  *
+ * "Sky" (EX1f-d) swaps the procedural sky and its sun (a delta light) for an environment map with the sun in it as a
+ * small disc: the kernel samples the map at each bounce and weights that light sample against the phase-sampled
+ * escape by multiple importance sampling (environment.ts, environment-wgsl.ts). `?env=<url>` loads a Radiance `.hdr`.
+ *
  * Query: `?asset=wdas|smoke|sphere|bunny`, `?bounds=global|4|8|16|32|64`, `?view=image|steps|lookups|nulls`,
- * `?phase=dual|hg`, `?tint=grey|warm|cool`, `?presentation=readback` (+ `?spp=N` samples before it shows,
+ * `?phase=dual|hg`, `?tint=grey|warm|cool`, `?sky=gradient|map`, `?env=<.hdr url>`, `?presentation=readback` (+ `?spp=N` samples before it shows,
  * `?size=WxH`), `?still=1`, `?panel=0`, `?test=1` (runs the checks into `__DEMO18__.info.checks`, on `?asset=`
- * and then on each of `?also=smoke,wdas`; `?mutate=majorant` breaks the trackers on purpose).
+ * and then on each of `?also=smoke,wdas`; `?mutate=majorant` breaks the trackers on purpose, `?mutate=mis` the
+ * environment's MIS weight).
  */
 import "../webgpu-gate.js";
 import { fixtureUrl, HOSTED } from "../assets.js";
 import { VDBGridPool, vdbCheckModule, type VDBGridInfo } from "@pmndrs/vdb";
 import { NvdbFile, buildFromVdb, parseVdb, vdbValueRange } from "@pmndrs/vdb/tools";
 import { MiB, PRESENTATION, STILL, fetchWithProgress, mountShowcase, params, probe, snapshotOf, type Control } from "../showcase-ui.js";
-import { runChecks, runTrackerChecks, type TrackerChecks } from "./checks.js";
+import { runChecks, runEnvironmentChecks, runTrackerChecks, type EnvironmentChecks, type TrackerChecks } from "./checks.js";
+import { bakeSky, decodeRgbe, type EquirectMap } from "./environment.js";
 import { createPresenter } from "./presenter.js";
 import { MAX_LOOKUPS, VIEWS, type View } from "./shader.js";
 import { MODULE_OPTIONS, PathTracer, type PathCounters, type TraceInput, type Vec3 } from "./tracer.js";
@@ -122,6 +128,8 @@ const look = {
   /** Anisotropy of the (forward) lobe. */
   anisotropy: numberParam("g", 0.8),
   tint: params.get("tint") && TINTS[params.get("tint")!] ? params.get("tint")! : "grey",
+  /** The procedural sky with the sun as a delta light, or an environment map sampled with MIS. */
+  sky: (params.get("sky") === "map" || params.has("env") ? "map" : "gradient") as "gradient" | "map",
   sunElevation: 38,
   sunAzimuth: 140,
   bounces: numberParam("bounces", 128),
@@ -132,6 +140,14 @@ const look = {
 const SUN_COLOR: Vec3 = [1.0, 0.92, 0.8];
 const SUN_STRENGTH = 10;
 const SKY = { zenith: [0.07, 0.17, 0.5] as Vec3, horizon: [0.38, 0.52, 0.78] as Vec3, ground: [0.1, 0.095, 0.085] as Vec3 };
+/** The sun's angular radius in the baked map (a little over twice the real sun's, so a 512-wide map resolves it). */
+const SUN_RADIUS = 0.012;
+
+function sunDirection(): Vec3 {
+  const e = (look.sunElevation * Math.PI) / 180;
+  const a = (look.sunAzimuth * Math.PI) / 180;
+  return [Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)];
+}
 
 async function main(): Promise<void> {
   //* 1. The host's device, with the limits the pool may grow into, and where the frames go.
@@ -153,6 +169,18 @@ async function main(): Promise<void> {
   const pool = await VDBGridPool.create(device, { label: "demo-18 volumes" });
   ui.status("compiling the path tracer…", null);
   const tracer = await PathTracer.create(device, pool, presenter.format, TEST ? mutation() : undefined);
+
+  //* The environment map: a `.hdr` from `?env=`, or the procedural sky and sun baked into one (again when the sun moves).
+  const envUrl = params.get("env");
+  const loadedMap: EquirectMap | null = envUrl ? decodeRgbe(new Uint8Array(await (await fetch(envUrl)).arrayBuffer())) : null;
+  let mapKey = "";
+  function syncEnvironment(): void {
+    const key = look.sky === "gradient" ? "none" : loadedMap ? "file" : `${look.sunElevation},${look.sunAzimuth}`;
+    if (key === mapKey) return;
+    mapKey = key;
+    if (look.sky === "gradient") tracer.setEnvironment(null);
+    else tracer.setEnvironment(loadedMap ?? bakeSky({ width: 512, height: 256, ...SKY, toSun: sunDirection(), sun: SUN_COLOR.map((c) => c * SUN_STRENGTH), sunRadius: SUN_RADIUS }));
+  }
 
   //* 3. Volumes load on demand and stay in the pool; the kernel picks one by id.
   const volumes = new Map<string, Volume>();
@@ -235,8 +263,7 @@ async function main(): Promise<void> {
     const forward = back.map((v) => -v) as Vec3;
     const right = normalize(cross(forward, [0, 1, 0]));
     const up = cross(right, forward);
-    const e = (look.sunElevation * Math.PI) / 180;
-    const a = (look.sunAzimuth * Math.PI) / 180;
+    const map = look.sky === "map";
     return {
       grid: volume.id,
       camera: { eye, right, up, forward, tanHalfFov: Math.tan(FOV / 2) },
@@ -245,9 +272,11 @@ async function main(): Promise<void> {
       phase: { g: look.anisotropy, ...PHASES[look.phase] },
       bounds: look.bounds === "global" ? "global" : "bricks",
       albedo: look.albedo,
-      toSun: [Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)],
-      sun: SUN_COLOR.map((c) => c * SUN_STRENGTH) as Vec3,
+      toSun: sunDirection(),
+      // with the map, the sun is a disc in it (sampled with the sky), not a delta light
+      sun: map ? [0, 0, 0] : (SUN_COLOR.map((c) => c * SUN_STRENGTH) as Vec3),
       sky: SKY,
+      environment: map ? { intensity: 1 } : undefined,
       maxScatters: look.bounces,
     };
   }
@@ -263,7 +292,7 @@ async function main(): Promise<void> {
    * these, not `look`: a control can change `look` while a frame is in flight, and that frame (and its samples)
    * still belong to the old settings. The new ones show with the first sample traced with them.
    */
-  const shown = { bounds: look.bounds, phase: look.phase, tint: look.tint, view: look.view };
+  const shown = { bounds: look.bounds, phase: look.phase, tint: look.tint, sky: look.sky, view: look.view };
 
   /** Records and submits one frame: one more sample per pixel (unless `sample` is false), then the present pass. */
   async function renderFrame(o: { sample?: boolean; present?: boolean; input?: TraceInput } = {}): Promise<void> {
@@ -276,7 +305,8 @@ async function main(): Promise<void> {
       applyBounds(volume, look.bounds);
       if (restart) {
         tracer.reset();
-        Object.assign(shown, { bounds: look.bounds, phase: look.phase, tint: look.tint });
+        syncEnvironment();
+        Object.assign(shown, { bounds: look.bounds, phase: look.phase, tint: look.tint, sky: look.sky });
       }
       restart = false;
       redraw = false;
@@ -315,6 +345,7 @@ async function main(): Promise<void> {
       bounds: shown.bounds,
       phase: shown.phase,
       tint: shown.tint,
+      sky: shown.sky,
       hasBrickMajorant: info.hasBrickMajorant,
       majorantBuilt: info.majorantBuilt,
       majorantDims: dims,
@@ -331,6 +362,7 @@ async function main(): Promise<void> {
       `${state.adapter || "WebGPU"}\n` +
         `${volume.asset.label} · ${info.type} · ${MiB(pool.byteLength)} pool\n` +
         `bounds: ${bounds}\n` +
+        `sky: ${shown.sky === "map" ? `environment map${loadedMap ? ` (${loadedMap.width} × ${loadedMap.height})` : " (the sky and sun, baked)"}, sampled with MIS` : "gradient, the sun as a point light"}\n` +
         `${tracer.width} × ${tracer.height} · ${tracer.samples} samples per pixel${tracer.samples >= MAX_SAMPLES ? " (done)" : ""}\n` +
         (c
           ? `per path: ${c.steps.toFixed(1)} steps through the bounds · ${c.lookups.toFixed(1)} density lookups (${(c.lookups - c.scatters).toFixed(1)} null) · ${c.scatters.toFixed(1)} bounces` +
@@ -385,6 +417,16 @@ async function main(): Promise<void> {
       ],
       look.phase,
       (v) => ((look.phase = v), changed()),
+    );
+    ui.select(
+      "sky",
+      "sky",
+      [
+        { value: "gradient", label: "gradient and a point sun" },
+        { value: "map", label: loadedMap ? "the .hdr map (MIS)" : "environment map with a sun disc (MIS)" },
+      ],
+      look.sky,
+      (v) => ((look.sky = v as "gradient" | "map"), changed()),
     );
     ui.range("anisotropy", "anisotropy", -0.5, 0.95, 0.01, look.anisotropy, (v) => ((look.anisotropy = v), changed()));
     ui.range("elevation", "sun elevation", -10, 90, 1, look.sunElevation, (v) => ((look.sunElevation = v), changed()), (v) => `${v}°`);
@@ -471,6 +513,10 @@ async function main(): Promise<void> {
     const samples = numberParam("checkSpp", 16);
     const only = params.get("checks") === "trackers";
     const checks = only ? null : await runChecks({ tracer, volume, base: traceInput(), samples, sample });
+    // EX1f-d: the environment map's sampling twin and a furnace under a constant map (then the page's own map again)
+    const environment: EnvironmentChecks | null = only ? null : await runEnvironmentChecks({ tracer, volume, base: traceInput(), samples, sample }, (m) => tracer.setEnvironment(m)!);
+    mapKey = "";
+    syncEnvironment();
     // The trackers on every volume asked for (one kernel, one pool: the other volumes are just more grid ids).
     const trackers: Record<string, TrackerChecks> = {};
     for (const key of [volume.asset.key, ...(params.get("also") ?? "").split(",").filter(Boolean)]) {
@@ -491,7 +537,7 @@ async function main(): Promise<void> {
     restart = true;
     for (let i = 0; i < numberParam("spp", 8); i++) await renderFrame({ present: false });
     await renderFrame({ sample: false });
-    state.info = { ...state.info, checks, trackers, snapshot: presenter.last ? snapshotOf(presenter.last, canvas.width, canvas.height) : null };
+    state.info = { ...state.info, checks, environment, trackers, snapshot: presenter.last ? snapshotOf(presenter.last, canvas.width, canvas.height) : null };
     (state as unknown as { done: boolean }).done = true;
   } else if (PRESENTATION === "direct" && !STILL) {
     // Progressive: one sample per pixel per animation frame, until the image is done.
@@ -542,6 +588,14 @@ async function main(): Promise<void> {
 function mutation(): ((wgsl: string) => string) | undefined {
   const name = params.get("mutate");
   if (!name) return undefined;
+  if (name === "mis") {
+    // the escape gathers the map with weight 1 although the light samples gather it too: light counted twice
+    return (wgsl) => {
+      const patched = wgsl.replace("weight = misWeight(phasePdf, envPdf(d));", "weight = 1.0;");
+      if (patched === wgsl) throw new Error("?mutate=mis matched nothing in the kernel");
+      return patched;
+    };
+  }
   if (name !== "majorant") throw new Error(`unknown ?mutate=${name}`);
   return (wgsl) => {
     const patched = wgsl.replaceAll("let m = s.z * sigma;", "let m = s.z * sigma * 0.5;").replaceAll("let m = s.z * top;", "let m = s.z * top * 0.5;");
