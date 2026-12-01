@@ -654,7 +654,8 @@ class FrameRenderer implements VDBFrameRenderer {
     fw.set(U, 0, "octaves", vdbFrameScatteringOctaves(s));
     fw.set(U, 0, "lighting", [0, s.multipleScattering === "two-sided" ? 1 : 0, 0, 0]);
     // K6.4: spectral, slot groups in use ('frame' rewrites the groups in #frameGrid)
-    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? 1 : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), 0]);
+    // w: K7.4b-a the internal diffusionBeam (the 1D diffusion total's beam term)
+    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? 1 : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), (s as VDBFrameInternalSettings).diffusionBeam ? 1 : 0]);
     // K6.2b: the environment kernels this update runs (reduced on the GPU; no readback)
     this.#env.prepare(frame.environment, s);
     // K6.Q1c (D37 (5)): the ambient ring is fixed (K6.Q1a turned it per frame with jitter + temporal)
@@ -975,7 +976,7 @@ class FrameRenderer implements VDBFrameRenderer {
             fw.f32[base + 2] = o[2];
           }
     }
-    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? groups : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), 0]);
+    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? groups : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), (s as VDBFrameInternalSettings).diffusionBeam ? 1 : 0]);
     fw.set(U, 0, "gridLayout", [count, resolution, vdbFrameAtlasLayout(resolution, resolution, resolution * cascades).columns, shadowSlots]);
     fw.set(U, 0, "lighting", [ms, twoSided ? 1 : 0, count > 0 ? 1 : 0, diffusion ? 1 : 0]);
     fw.set(U, 0, "framePhase", phase);
@@ -1026,7 +1027,7 @@ class FrameRenderer implements VDBFrameRenderer {
         : { kind: scattering, signature: [] };
     // K6.Q1: the shadowed ambient's pairs and directions
     // K7.15: whether the sky up / down marches run (his frameSkyMarch is in his signature too)
-    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole];
+    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole, (s as VDBFrameInternalSettings).diffusionBeam ? 1 : 0]; // K7.4b-a: the march total
     for (let i = 0; i < shadowSlots; i++) signature.push(...lights.sorted[i]!.slice(0, 4));
     // K6.5b: the slot lights' occluder maps (view, matrices, bias, flags, revision); a map without a revision changes
     // every update

@@ -169,7 +169,7 @@ export const VDB_FRAME_UNIFORMS = vdbUniformStruct("VdbFrameUniforms", [
   // K6.3: octaves (count, a, b, c)
   { name: "octaves", type: "vec4f" },
   // K6.4: spectral (0/1), spectral slot groups in use (1–4; the transmittance stack holds 3 per group and cascade); K7.4c: the
-  // scattered light's exit (internal msExit: 0 isotropic, 1 dipole, 2 hg, 3 hg-chroma); spare
+  // scattered light's exit (internal msExit: 0 isotropic, 1 dipole, 2 hg, 3 hg-chroma); K7.4b-a: w the internal diffusionBeam (0/1)
   { name: "spectral", type: "vec4f" },
   // K6.2 'frame' lighting: the world shadow grid cascades (his createGridUniforms; xyz, w unused)
   { name: "gridMin", type: "vec4f", count: VDB_FRAME_MAX_CASCADES },

@@ -562,7 +562,8 @@ fn vdbFrameSpectralGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, 
     probe += direction * stepLength;
     traveled += stepLength;
   }
-  let t = vdbFrameSpectralShadowTransmittance(d, ms, octaves);
+  // K7.4b-a: spectral.w the internal diffusionBeam
+  let t = vdbFrameSpectralShadowTransmittanceBeam(d, ms, octaves, vdbFrame.spectral.w > 0.5);
 ${depth ? "  vdbFrameSpectralMarchDepth = d.x;\n" : ""}  return VdbFrameSpectralMarch(t.x, t.y, d.z, d.y);
 }
 `;
@@ -826,7 +827,8 @@ fn vdbFrameGridMarch(origin: vec3f, direction: vec3f, maxDistance: f32, jitter: 
     probe += direction * stepLength;
     traveled += stepLength;
   }
-  let t = vdbFrameShadowTransmittance(depths, ms, octaves);
+  // K7.4b-a: spectral.w the internal diffusionBeam
+  let t = vdbFrameShadowTransmittanceBeam(depths, ms, octaves, vdbFrame.spectral.w > 0.5);
   return VdbFrameGridMarchResult(vec4f(t.x, t.y, depths.z, depths.y), depths.x);
 }
 

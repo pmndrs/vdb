@@ -246,6 +246,15 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * exit acts (media whose g differs per channel: `phaseGExponent`); green and grey media exit as `'isotropic'`.
    */
   msExit: "isotropic" | "dipole" | "hg" | "hg-chroma";
+  /**
+   * K7.4b-a (V320, issue #25): the 1D diffusion total (multipleScattering `true`, and 'neural' in 'volume' lighting, which
+   * runs as diffusion there) takes the beam term of 'two-sided': total = max(his total, direct + the scattered fluence of
+   * the particular solution p · beam), weighted by smoothstep(0.75, 1, σ_tr / σ_t), so absorbing media (albedo ≤ ~0.5,
+   * where his total is the direct light, V228) scatter too; 0 at albedo 1. Both lightings, grey and spectral (twins:
+   * `vdbFrameDiffusionBeam`). Not 'multi-scale' yet. Default false (his total): an A/B setting until the
+   * absorbing-bunny report rows settle it.
+   */
+  diffusionBeam: boolean;
 }
 
 /** His v0.26 defaults (`FrameRenderer.js` L191–246, as `VDBFrameRenderer.settings`), plus `occlusion: true` and the K6.Q1 ambient occlusion (on since D35). */
@@ -304,6 +313,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     mlpFeatures: "voxel",
     densityFilter: "trilinear",
     msExit: "isotropic",
+    diffusionBeam: false,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,

@@ -110,6 +110,8 @@ export type TwinMutation =
   | "mie"
   | "octaves"
   | "two-sided"
+  // K7.4b-a: the transmittance twins without the internal diffusionBeam (?beam=1)
+  | "beam"
   | "mlp-mip"
   | "mlp-weights"
   | "mlp-depth"

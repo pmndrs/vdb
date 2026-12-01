@@ -1409,3 +1409,7 @@ From v1; details in docs/archive/handoffs/.
   one event per leaf must push small chunks, and a single push of a whole grid gives none. `pool.replaceRange` ranges
   are queue writes: in an update that also grows the pool they would land before the growth's encoder copy and be
   overwritten, so the pool stages such grids whole (test it with a growth in the same update).
+- K7.4b-a: `diffusionBeam` (internal) is read through `vdbFrame.spectral.w` in the 'frame' transmittance marches and the 'volume'
+  gathers' shadow marches, NOT in 'multi-scale' (its own public struct) nor the isotropic sky / environment diffusion. The
+  twins' march total and the spectral entry swap: `vdbFrameUnpackSpectralGroup` gives slot entries as (x total, y direct),
+  the reverse of the march result. A worktree-isolated agent's Bash refused a python heredoc that edits files: use Edit.

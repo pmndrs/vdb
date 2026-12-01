@@ -131,6 +131,8 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
      * `ambientDirections`, as the kernel). Default true.
      */
     skyMarch?: boolean;
+    /** K7.4b-a (internal `diffusionBeam`): every march's diffusion total takes the beam term (the kernel's march). */
+    diffusionBeam?: boolean;
   } = {},
 ): VDBFrameSpectralTransmittanceTargets3d {
   const ones: VDBFrameSpectralTransmittanceTargets3d = [
@@ -155,7 +157,7 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
   }
   if (!(near > 0)) return ones;
   const noise = vdbFrameNoise(jitter, vdbFrameGridFragCoord(grid.resolution, grid.columns, cascade, cell));
-  const march = (dir: Vec3, maxDistance: number, out?: { opticalDepth: Vec3 }) => vdbFrameSpectralGridMarch(sampleAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves, out);
+  const march = (dir: Vec3, maxDistance: number, out?: { opticalDepth: Vec3 }) => vdbFrameSpectralGridMarch(sampleAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves, out, !!o.diffusionBeam);
   const slot = (i: number): VDBFrameSpectralMarch => {
     if (i >= Math.min(lights.length, 6)) return unmarched();
     const l = lights[i]!;

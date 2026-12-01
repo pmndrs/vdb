@@ -249,9 +249,41 @@ export function vdbFrameShadowMarchDepth(depths: Vec3, multipleScattering: numbe
   return octaves[0] > 0 ? depths[0] * Math.pow(octaves[1], octaves[0]) : vdbFrameShadowDepth(depths, multipleScattering);
 }
 
-/** frameShadowTransmittance: (direct, total); with octaves the total slot holds 1 / (1 + optical depth). */
-export function vdbFrameShadowTransmittance(depths: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff): Vec2 {
-  return [Math.exp(-depths[0]), octaves[0] > 0 ? 1 / (depths[0] + 1) : Math.exp(-vdbFrameShadowDepth(depths, multipleScattering))];
+/**
+ * K7.4b-a (V320, internal `diffusionBeam`): the beam term of the 1D diffusion total, the scattered fluence of the
+ * particular solution p · beam of φ'' − σ_tr² φ = −3 σ_t' σ_s e^(−σ_t z) with a Robin boundary (z₀ = ⅔ transport
+ * lengths) at the light side, from a march's path depths (extinction x, effective e, reduced r): per unit of extinction
+ * q = e / x (σ_tr / σ_t), absorption a from q² = 3 a (a + r / x), transport t = a + r / x, scattering s = 1 − a;
+ * p = 3 t s / (q² − 1), φ = p (e^(−x) − K e^(−q x)) with K = (1 + 2 / 3t) / (1 + 2q / 3t). Weighted by
+ * smoothstep(0.75, 1, q), so it acts only where his total adds little or nothing (V228: q ≥ 1 adds nothing) and is 0
+ * at albedo 1 (q = 0). q within 0.01 of 1 is moved to 1.01 (as 'two-sided' moves k).
+ */
+export function vdbFrameDiffusionBeam(depths: Vec3): number {
+  const x = depths[0];
+  if (!(x > 1e-4)) return 0;
+  const q0 = depths[1] / x;
+  const u = Math.min(Math.max((q0 - 0.75) / 0.25, 0), 1);
+  const w = u * u * (3 - 2 * u);
+  if (!(w > 0)) return 0;
+  const q = Math.abs(1 - q0) < 0.01 ? 1.01 : q0;
+  const r = depths[2] / x;
+  const a = 0.5 * (Math.sqrt(r * r + (4 / 3) * q0 * q0) - r);
+  const t = Math.max(a + r, 1e-6);
+  const s = Math.max(1 - a, 0);
+  const p = (3 * t * s) / (q * q - 1);
+  const k = (1 + 2 / (3 * t)) / (1 + (2 * q) / (3 * t));
+  return w * Math.max(p * (Math.exp(-x) - k * Math.exp(-q * x)), 0);
+}
+
+/**
+ * frameShadowTransmittance: (direct, total); with octaves the total slot holds 1 / (1 + optical depth). K7.4b-a `beam`
+ * (internal `diffusionBeam`; diffusion only): total = max(his total, direct + {@link vdbFrameDiffusionBeam}).
+ */
+export function vdbFrameShadowTransmittance(depths: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam = false): Vec2 {
+  const direct = Math.exp(-depths[0]);
+  if (octaves[0] > 0) return [direct, 1 / (depths[0] + 1)];
+  const total = Math.exp(-vdbFrameShadowDepth(depths, multipleScattering));
+  return [direct, beam && multipleScattering > 0 ? Math.max(total, direct + vdbFrameDiffusionBeam(depths)) : total];
 }
 
 /** frameShadowOpticalDepth: the optical depth back from the octave shadow value 1 / (1 + τ). */
@@ -318,7 +350,7 @@ export function vdbFrameTwoSidedDiffusion(direct: number, frontReduced: number, 
  * length already multiplied by the world step and absorbance (`stepScale`). Returns (direct, total,
  * reduced depth, effective depth), stopping when the march depth exceeds 8.
  */
-export function vdbFrameShadowMarch(scaledExtinctions: readonly number[], albedo: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff): Vec4 {
+export function vdbFrameShadowMarch(scaledExtinctions: readonly number[], albedo: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam = false): Vec4 {
   const depths: Vec3 = [0, 0, 0];
   for (const e of scaledExtinctions) {
     const s = vdbFrameShadowStep(e, vdbFrameShadowAbsorption(e, albedo), multipleScattering);
@@ -327,7 +359,7 @@ export function vdbFrameShadowMarch(scaledExtinctions: readonly number[], albedo
     depths[2] += s[2];
     if (vdbFrameShadowMarchDepth(depths, multipleScattering, octaves) > 8) break;
   }
-  const t = vdbFrameShadowTransmittance(depths, multipleScattering, octaves);
+  const t = vdbFrameShadowTransmittance(depths, multipleScattering, octaves, beam);
   return [t[0], t[1], depths[2], depths[1]];
 }
 

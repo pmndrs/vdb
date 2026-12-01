@@ -242,7 +242,8 @@ const SPECTRAL_MARCH_WGSL = `fn vdbFrameSpectralShadowMarch(vi: u32, origin: vec
     k++;
   }
   let depths = VdbFrameSpectralDepths(unit.x * opticalDepth, unit.y * opticalDepth, unit.z * opticalDepth);
-  let shadow = vdbFrameSpectralShadowTransmittance(depths, multipleScattering, vdbFrame.octaves);
+  // K7.4b-a: spectral.w the internal diffusionBeam
+  let shadow = vdbFrameSpectralShadowTransmittanceBeam(depths, multipleScattering, vdbFrame.octaves, vdbFrame.spectral.w > 0.5);
   return VdbFrameSpectralMarch(shadow.x, shadow.y, depths.z, depths.y);
 }
 `;
@@ -665,7 +666,8 @@ fn vdbFrameShadowMarch(vi: u32, origin: vec3f, localDirection: vec3f, maxLocalDi
     k++;
   }
   // K6.3: octaves march to the last octave's depth and keep 1 / (1 + depth) as the total
-  let shadow = vdbFrameShadowTransmittance(depths, multipleScattering, vdbFrame.octaves);
+  // K7.4b-a: spectral.w the internal diffusionBeam
+  let shadow = vdbFrameShadowTransmittanceBeam(depths, multipleScattering, vdbFrame.octaves, vdbFrame.spectral.w > 0.5);
   return vec4f(shadow.x, shadow.y, depths.z, depths.y);
 }
 

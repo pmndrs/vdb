@@ -212,6 +212,8 @@ async function main(): Promise<void> {
   }
   // K7.4c `?msExit=isotropic|dipole|hg` (K7.4a-2: `|hg-chroma`): the exit of the scene lights' scattered part (internal A/B; default 'isotropic')
   if (params.has("msExit")) Object.assign(cs, { msExit: params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : params.get("msExit") === "hg-chroma" ? "hg-chroma" : "isotropic" });
+  // K7.4b-a `?beam=1`: the 1D diffusion total's beam term (internal diffusionBeam A/B; default off)
+  if (params.has("beam")) Object.assign(cs, { diffusionBeam: params.get("beam") === "1" });
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

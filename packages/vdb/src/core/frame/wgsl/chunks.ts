@@ -386,6 +386,39 @@ fn vdbFrameShadowTransmittance(depths: vec3f, multipleScattering: f32, octaves: 
   }
   return vec2f(exp(-depths.x), exp(-vdbFrameShadowDepth(depths, multipleScattering)));
 }
+// K7.4b-a (V320, internal diffusionBeam): the beam term of the 1D diffusion total, the scattered fluence of the
+// particular solution p * beam with a Robin boundary, from the path depths (extinction x, effective e, reduced r); per
+// unit of extinction q = e / x, a the absorption, t = a + r / x, s = 1 - a; p = 3 t s / (q^2 - 1),
+// p (exp(-x) - K exp(-q x)), K = (1 + 2 / 3t) / (1 + 2q / 3t); weighted by smoothstep(0.75, 1, q) (0 at albedo 1)
+fn vdbFrameDiffusionBeam(depths: vec3f) -> f32 {
+  let x = depths.x;
+  if (!(x > 1e-4)) {
+    return 0.0;
+  }
+  let q0 = depths.y / x;
+  let u = clamp((q0 - 0.75) / 0.25, 0.0, 1.0);
+  let w = u * u * (3.0 - 2.0 * u);
+  if (!(w > 0.0)) {
+    return 0.0;
+  }
+  let q = select(q0, 1.01, abs(1.0 - q0) < 0.01);
+  let r = depths.z / x;
+  let a = 0.5 * (sqrt(r * r + (4.0 / 3.0) * q0 * q0) - r);
+  let t = max(a + r, 1e-6);
+  let s = max(1.0 - a, 0.0);
+  let p = (3.0 * t * s) / (q * q - 1.0);
+  let k = (1.0 + 2.0 / (3.0 * t)) / (1.0 + (2.0 * q) / (3.0 * t));
+  return w * max(p * (exp(-x) - k * exp(-q * x)), 0.0);
+}
+// K7.4b-a: frameShadowTransmittance with the beam term (beam: the internal diffusionBeam, diffusion only):
+// total = max(his total, direct + vdbFrameDiffusionBeam)
+fn vdbFrameShadowTransmittanceBeam(depths: vec3f, multipleScattering: f32, octaves: vec4f, beam: bool) -> vec2f {
+  let t = vdbFrameShadowTransmittance(depths, multipleScattering, octaves);
+  if (!beam || octaves.x > 0.0 || !(multipleScattering > 0.0)) {
+    return t;
+  }
+  return vec2f(t.x, max(t.y, t.x + vdbFrameDiffusionBeam(depths)));
+}
 // frameIsotropicDiffusion: two-sided slab total of isotropic light (white furnace), z0 = 2/3
 fn vdbFrameIsotropicDiffusion(frontReduced: f32, backReduced: f32, frontEffective: f32) -> f32 {
   return (backReduced + 2.0 / 3.0) * 2.0 / (frontReduced + backReduced + 4.0 / 3.0) * exp(-frontEffective);
@@ -556,6 +589,19 @@ fn vdbFrameSpectralShadowTransmittance(d: VdbFrameSpectralDepths, multipleScatte
     return VdbFrameSpectralShadow(exp(-d.x), vec3f(1.0) / (d.x + vec3f(1.0)));
   }
   return VdbFrameSpectralShadow(exp(-d.x), exp(-vdbFrameSpectralShadowDepth(d, multipleScattering)));
+}
+// K7.4b-a: frameSpectralShadowTransmittance with the beam term of each channel (vdbFrameShadowTransmittanceBeam)
+fn vdbFrameSpectralShadowTransmittanceBeam(d: VdbFrameSpectralDepths, multipleScattering: f32, octaves: vec4f, beam: bool) -> VdbFrameSpectralShadow {
+  let t = vdbFrameSpectralShadowTransmittance(d, multipleScattering, octaves);
+  if (!beam || octaves.x > 0.0 || !(multipleScattering > 0.0)) {
+    return t;
+  }
+  let b = vec3f(
+    vdbFrameDiffusionBeam(vec3f(d.x.x, d.y.x, d.z.x)),
+    vdbFrameDiffusionBeam(vec3f(d.x.y, d.y.y, d.z.y)),
+    vdbFrameDiffusionBeam(vec3f(d.x.z, d.y.z, d.z.z)),
+  );
+  return VdbFrameSpectralShadow(t.x, max(t.y, t.x + b));
 }
 // frameIsotropicDiffusion of each channel
 fn vdbFrameIsotropicDiffusion3(frontReduced: vec3f, backReduced: vec3f, frontEffective: vec3f) -> vec3f {

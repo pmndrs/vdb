@@ -328,7 +328,9 @@ const ALBEDO = params.get("albedo") === null ? null : Number(params.get("albedo"
 const MS_EXIT = (params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : params.get("msExit") === "hg-chroma" ? "hg-chroma" : "isotropic") as VDBFrameMsExit;
 const MS_EXIT_CODE = vdbFrameMsExitCode(MS_EXIT);
 const MS_EXIT_TWIN = MUTATE === "ms-exit" ? 0 : MS_EXIT_CODE;
-const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
+// K7.4b-a `?beam=1`: the internal diffusionBeam (the 1D diffusion total's beam term); `?mutate=beam`: the twins without it
+const DIFFUSION_BEAM = params.get("beam") === "1";
+const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
 // K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain (`mlpFeatures`, internal). `?squash=<s>` scales the frame probes'
 // volumes by s along world y, so the last cascade gets non-cubic voxels (0.3: 1 x 1/4 x 1 of the largest side); without it
 // the probe's voxels are cubes and 'cubic' is the K6.3 chain. The twin computes the reduction from the cascade's voxel
@@ -1514,6 +1516,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
           const t = vdbFrameTransmittanceVoxel3d(gridAt, layout, cc, [x, y, z], slotLights, [0, 1, 0], MUTATE === "diffusion" ? 0 : msValue, -1, transmittanceOccluder, {
             octaves: MUTATE === "octaves" ? [0, 0, 0, 0] : MS_OCTAVES,
             twoSided: MS_MODE === "two-sided" && MUTATE !== "two-sided",
+            diffusionBeam: DIFFUSION_BEAM && MUTATE !== "beam",
             slotTotal,
             ambientDirections: MUTATE === "ao-pairs" ? AO_DIRECTIONS.slice(0, -1) : AO_DIRECTIONS,
             // K6.Q1d: the fifth target (?mutate=ao-phase: the twin drops b)
@@ -2013,6 +2016,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
             const t = vdbFrameSpectralTransmittanceVoxel3d(gridAt, layout, cc, [x, y, z], slotLights, [0, 1, 0], MUTATE === "diffusion" ? 0 : msValue, -1, twinGroup, {
               octaves: MUTATE === "octaves" ? [0, 0, 0, 0] : MS_OCTAVES,
               twoSided: MS_MODE === "two-sided" && MUTATE !== "two-sided",
+              diffusionBeam: DIFFUSION_BEAM && MUTATE !== "beam",
               visibility: transmittanceOccluder,
               sceneSlots,
               // K6.Q1a: group 0's sky entry holds the visibilities (?mutate=ao-pairs: one pair fewer)

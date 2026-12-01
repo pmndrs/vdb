@@ -1,0 +1,151 @@
+/**
+ * K7.4b-a (issue #25, V320): the internal `diffusionBeam` setting gives his 1D diffusion total the beam term of 'two-sided'
+ * (the particular solution p · beam with a Robin boundary), so absorbing media (albedo ≤ ~0.5, where his total is the
+ * direct light: V228) scatter. Off is his total bit for bit; albedo 1 is unchanged on (weight 0). The GPU kernels read the
+ * same twins (`vdbFrameShadowTransmittanceBeam` / `vdbFrameSpectralShadowTransmittanceBeam` in core/frame/wgsl/chunks.ts).
+ */
+import { describe, expect, it } from "vitest";
+import {
+  vdbFrameDiffusionBeam,
+  vdbFrameShadowDepth,
+  vdbFrameShadowMarch,
+  vdbFrameShadowStep,
+  vdbFrameShadowTransmittance,
+  vdbFrameSpectralShadowMarch,
+  vdbFrameSpectralTransmittanceVoxel3d,
+  vdbFrameTransmittanceVoxel3d,
+  vdbFrameUnpackSpectralGroup,
+  type VDBFrameGridLayout,
+} from "../../src/tools/internal.js";
+
+type V3 = [number, number, number];
+type V4 = [number, number, number, number];
+
+// m = 1 − ḡ of his dual-lobe 0.8 / −0.3 / 0.2 (0.42) and of HG 0.8 (0.2)
+const DUAL = 0.42;
+const HG = 0.2;
+/** The march depths of a homogeneous path of optical depth x (extinction 1 per unit) at albedo α. */
+const depthsAt = (x: number, albedo: number, m: number): V3 => {
+  const s = vdbFrameShadowStep(1, 1 - albedo, m);
+  return [s[0] * x, s[1] * x, s[2] * x];
+};
+
+describe("K7.4b-a diffusion beam term", () => {
+  it("is the half-space diffusion solution: φ'' − σ_tr² φ = −3 σ_t' σ_s e^(−x) and the Robin boundary at the light side", () => {
+    for (const [albedo, m] of [
+      [0.5, DUAL],
+      [0.5, HG],
+      [0.4, DUAL],
+      [0.3, HG],
+    ] as const) {
+      const a = 1 - albedo;
+      const t = a + albedo * m; // σ_t' per unit of extinction
+      const q = Math.sqrt(3 * a * t); // σ_tr / σ_t
+      const u = Math.min(Math.max((q - 0.75) / 0.25, 0), 1);
+      const w = u * u * (3 - 2 * u);
+      expect(w).toBeGreaterThan(0);
+      const phi = (x: number) => vdbFrameDiffusionBeam(depthsAt(x, albedo, m)) / w;
+      const h = 1e-3;
+      for (const x of [0.25, 0.5, 1, 2, 4]) {
+        const d2 = (phi(x + h) - 2 * phi(x) + phi(x - h)) / (h * h);
+        const source = 3 * t * albedo * Math.exp(-x);
+        expect(d2 - q * q * phi(x) + source).toBeCloseTo(0, 4);
+      }
+      // the Robin boundary φ(0) = 2 D φ'(0), D = 1 / (3 σ_t'): B(x) = φ − 2D φ' extrapolated to 0 from x0 and 2 x0 (the
+      // twin returns 0 below x = 1e-4)
+      const robin = (x: number) => phi(x) - (2 / (3 * t)) * ((phi(x + h) - phi(x - h)) / (2 * h));
+      const x0 = 4e-3;
+      expect(2 * robin(x0) - robin(2 * x0)).toBeCloseTo(0, 4);
+      expect(phi(1)).toBeGreaterThan(0);
+    }
+  });
+
+  it("off is his total bit for bit; on keeps his total at albedo 1 (the min rule) and adds light where his total is the direct light", () => {
+    for (const m of [DUAL, HG]) {
+      for (const x of [0.1, 0.7, 2, 5]) {
+        for (const albedo of [1, 0.9, 0.5, 0.3]) {
+          const d = depthsAt(x, albedo, m);
+          const his: [number, number] = [Math.exp(-d[0]), Math.exp(-vdbFrameShadowDepth(d, m))];
+          expect(vdbFrameShadowTransmittance(d, m)).toEqual(his);
+          expect(vdbFrameShadowTransmittance(d, m, undefined, false)).toEqual(his);
+          const on = vdbFrameShadowTransmittance(d, m, undefined, true);
+          expect(on[0]).toBe(his[0]);
+          if (albedo >= 0.9) expect(on[1]).toBe(his[1]);
+          else expect(on[1]).toBeGreaterThan(his[0] * (1 + 1e-3));
+          // ms off (0) never takes the term
+          expect(vdbFrameShadowTransmittance(d, 0, undefined, true)).toEqual(vdbFrameShadowTransmittance(d, 0));
+        }
+      }
+    }
+  });
+
+  // one cascade, 8³ voxels over a 2-unit box; a smooth blob, absorbing (albedo 0.5) or white (albedo 1)
+  const grid: VDBFrameGridLayout = { count: 1, resolution: 8, columns: 8, atlasSize: [64, 8], gridMin: [[-1, -1, -1]], gridSize: [[2, 2, 2]], gridVoxel: [[0.25, 0.25, 0.25]] };
+  const blobAt = (albedo: number) => (_c: number, uvw: V3) => {
+    const d = Math.hypot(uvw[0] - 0.5, uvw[1] - 0.45, uvw[2] - 0.55);
+    const e = Math.max(0, 1 - d * 2.4) * 6;
+    return [e, e * (1 - albedo)] as [number, number];
+  };
+  const lights: V4[] = [
+    [-0.4, 0.8, 0.45, 1],
+    [0.8, 0.9, 0.3, 2],
+    [-0.5, 1.2, -0.6, 3],
+  ];
+  const cells: V3[] = [];
+  for (let x = 1; x < 7; x += 2) for (let y = 1; y < 7; y += 2) for (let z = 1; z < 7; z += 2) cells.push([x, y, z]);
+
+  it("slot totals of the transmittance twin: off = no option; albedo 0.5 on > ms off; albedo 1 on = off", () => {
+    let brighter = 0;
+    for (const cell of cells) {
+      const absorbing = blobAt(0.5);
+      const none = vdbFrameTransmittanceVoxel3d(absorbing, grid, 0, cell, lights, [0, 1, 0], DUAL, -1, null, {});
+      const off = vdbFrameTransmittanceVoxel3d(absorbing, grid, 0, cell, lights, [0, 1, 0], DUAL, -1, null, { diffusionBeam: false });
+      expect(off).toEqual(none);
+      const msOff = vdbFrameTransmittanceVoxel3d(absorbing, grid, 0, cell, lights, [0, 1, 0], 0, -1, null, {});
+      const on = vdbFrameTransmittanceVoxel3d(absorbing, grid, 0, cell, lights, [0, 1, 0], DUAL, -1, null, { diffusionBeam: true });
+      // slot totals: t0.zw (slots 0, 1), t1.x (slot 2); directs t2.xyz
+      const totals = (t: typeof on) => [t[0][2], t[0][3], t[1][0]];
+      const directs = (t: typeof on) => [t[2][0], t[2][1], t[2][2]];
+      for (let i = 0; i < 3; i++) {
+        // V228: diffusion at albedo 0.5 is the direct light (his total), so off equals ms off
+        expect(totals(none)[i]).toBeCloseTo(totals(msOff)[i]!, 12);
+        expect(directs(on)[i]).toBe(directs(none)[i]);
+        expect(totals(on)[i]).toBeGreaterThanOrEqual(totals(none)[i]!);
+        if (directs(on)[i]! < 0.999 && totals(on)[i]! > totals(msOff)[i]! * 1.01) brighter++;
+      }
+      const white = blobAt(1);
+      expect(vdbFrameTransmittanceVoxel3d(white, grid, 0, cell, lights, [0, 1, 0], DUAL, -1, null, { diffusionBeam: true })).toEqual(
+        vdbFrameTransmittanceVoxel3d(white, grid, 0, cell, lights, [0, 1, 0], DUAL, -1, null, {}),
+      );
+    }
+    expect(brighter).toBeGreaterThan(cells.length);
+  });
+
+  it("the spectral twins of a grey medium equal the grey twins with the term on (transmittance and 'volume' march)", () => {
+    const greyAt = blobAt(0.5);
+    const spectralAt = (c: number, uvw: V3) => {
+      const [e, a] = greyAt(c, uvw);
+      return { extinction: [e, e, e] as V3, absorption: [a, a, a] as V3 };
+    };
+    for (const cell of cells.slice(0, 12)) {
+      const grey = vdbFrameTransmittanceVoxel3d(greyAt, grid, 0, cell, lights, [0, 1, 0], DUAL, -1, null, { diffusionBeam: true });
+      const groups = [0, 1].map((g) => {
+        const t = vdbFrameSpectralTransmittanceVoxel3d(spectralAt, grid, 0, cell, lights, [0, 1, 0], DUAL, -1, g, { diffusionBeam: true });
+        return vdbFrameUnpackSpectralGroup(t[0], t[1], t[2]);
+      });
+      const slot = (i: number) => (i === 0 ? groups[0]!.b : i === 1 ? groups[1]!.a : groups[1]!.b);
+      for (let c = 0; c < 3; c++) {
+        expect(slot(0).x[c]).toBeCloseTo(grey[0][2], 12);
+        expect(slot(1).x[c]).toBeCloseTo(grey[0][3], 12);
+        expect(slot(2).x[c]).toBeCloseTo(grey[1][0], 12);
+      }
+    }
+    const steps = [0.3, 0.5, 0.8, 0.6, 0.4];
+    for (const beam of [false, true]) {
+      const g = vdbFrameShadowMarch(steps, [0.5, 0.5, 0.5], DUAL, undefined, beam);
+      const s = vdbFrameSpectralShadowMarch(steps, [1, 1, 1], [0.5, 0.5, 0.5], DUAL, undefined, beam);
+      for (let c = 0; c < 3; c++) expect(s.y[c]).toBeCloseTo(g[1], 12);
+    }
+    expect(vdbFrameShadowMarch(steps, [0.5, 0.5, 0.5], DUAL, undefined, true)[1]).toBeGreaterThan(vdbFrameShadowMarch(steps, [0.5, 0.5, 0.5], DUAL)[1] * 1.05);
+  });
+});

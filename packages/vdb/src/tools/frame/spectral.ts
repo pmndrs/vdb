@@ -22,6 +22,7 @@ import {
   vdbFrameShadowDepth,
   vdbFrameShadowOpticalDepth,
   vdbFrameShadowTotal,
+  vdbFrameShadowTransmittance,
   vdbFrameTwoSidedDiffusion,
   vdbFrameMaxScatteringOctaves,
   type Vec2,
@@ -117,9 +118,12 @@ export function vdbFrameSpectralShadowMarchDepth(depths: VDBFrameSpectralDepths,
 }
 
 /** frameSpectralShadowTransmittance: (direct, total) of each channel; octaves: total is 1 / (1 + τ). */
-export function vdbFrameSpectralShadowTransmittance(depths: VDBFrameSpectralDepths, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff): VDBFrameSpectralShadow {
-  const d = vdbFrameSpectralShadowDepth(depths, multipleScattering);
-  return { x: map3((c) => Math.exp(-depths.x[c]!)), y: map3((c) => (octaves[0] > 0 ? 1 / (depths.x[c]! + 1) : Math.exp(-d[c]!))) };
+export function vdbFrameSpectralShadowTransmittance(depths: VDBFrameSpectralDepths, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam = false): VDBFrameSpectralShadow {
+  // K7.4b-a `beam` (internal `diffusionBeam`): the grey vdbFrameShadowTransmittance of each channel
+  return {
+    x: map3((c) => Math.exp(-depths.x[c]!)),
+    y: map3((c) => vdbFrameShadowTransmittance([depths.x[c]!, depths.y[c]!, depths.z[c]!], multipleScattering, octaves, beam)[1]),
+  };
 }
 
 /** frameSpectralOctaveLight: Σₙ albedoⁿ bⁿ phase(g cⁿ) exp(−aⁿ τ) of each channel (each octave is one more scattering). */
@@ -224,6 +228,7 @@ export function vdbFrameSpectralGridMarch(
   multipleScattering: number,
   octaves: Vec4 = vdbFrameOctavesOff,
   out?: { opticalDepth: Vec3 },
+  beam = false,
 ): VDBFrameSpectralMarch {
   const depths: VDBFrameSpectralDepths = { x: [0, 0, 0], y: [0, 0, 0], z: [0, 0, 0] };
   let traveled = 0;
@@ -244,7 +249,7 @@ export function vdbFrameSpectralGridMarch(
     }
     traveled += step;
   }
-  const t = vdbFrameSpectralShadowTransmittance(depths, multipleScattering, octaves);
+  const t = vdbFrameSpectralShadowTransmittance(depths, multipleScattering, octaves, beam);
   if (out) out.opticalDepth = [depths.x[0], depths.x[1], depths.x[2]];
   return { x: t.x, y: t.y, z: depths.z, w: depths.y };
 }
@@ -688,7 +693,7 @@ export function vdbFrameInjectIsotropicIrradiance(p: VDBFrameInjectLightInputs):
  * depth for the volume's spectrum; stops when every channel's march depth is past 8. Returns (direct, total,
  * reduced, effective) of each channel. The grey twin is `vdbFrameShadowMarch`.
  */
-export function vdbFrameSpectralShadowMarch(scaledExtinctions: readonly number[], spectrum: Vec3, albedo: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff): VDBFrameSpectralMarch {
+export function vdbFrameSpectralShadowMarch(scaledExtinctions: readonly number[], spectrum: Vec3, albedo: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam = false): VDBFrameSpectralMarch {
   const unit = vdbFrameSpectralShadowUnit(spectrum, albedo, multipleScattering);
   let opticalDepth = 0;
   for (const e of scaledExtinctions) {
@@ -696,7 +701,7 @@ export function vdbFrameSpectralShadowMarch(scaledExtinctions: readonly number[]
     if (Math.min(...vdbFrameSpectralShadowMarchDepth(vdbFrameSpectralShadowDepths(unit, opticalDepth), multipleScattering, octaves)) > 8) break;
   }
   const depths = vdbFrameSpectralShadowDepths(unit, opticalDepth);
-  const t = vdbFrameSpectralShadowTransmittance(depths, multipleScattering, octaves);
+  const t = vdbFrameSpectralShadowTransmittance(depths, multipleScattering, octaves, beam);
   return { x: t.x, y: t.y, z: depths.z, w: depths.y };
 }
 

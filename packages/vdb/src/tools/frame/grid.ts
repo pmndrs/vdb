@@ -498,6 +498,7 @@ export function vdbFrameGridMarch(
   multipleScattering: number,
   octaves: Vec4 = vdbFrameOctavesOff,
   out?: { opticalDepth: number },
+  beam = false,
 ): Vec4 {
   const depths: Vec3 = [0, 0, 0];
   let traveled = 0;
@@ -516,7 +517,8 @@ export function vdbFrameGridMarch(
     for (let c = 0; c < 3; c++) probe[c] = probe[c]! + direction[c]! * step;
     traveled += step;
   }
-  const t = vdbFrameShadowTransmittance(depths, multipleScattering, octaves);
+  // K7.4b-a `beam` (internal `diffusionBeam`): the beam term of the 1D diffusion total
+  const t = vdbFrameShadowTransmittance(depths, multipleScattering, octaves, beam);
   if (out) out.opticalDepth = depths[0];
   return [t[0], t[1], depths[2], depths[1]];
 }

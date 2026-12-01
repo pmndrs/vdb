@@ -303,7 +303,29 @@ const K74B_PROBES: { name: string; query: string; scattered: boolean }[] = [
   { name: "'multi-scale', albedo 0.5", query: "?probe=frame&albedo=0.5&ms=multi-scale", scattered: false },
   { name: "diffusion, albedo 0.9", query: "?probe=frame&albedo=0.9", scattered: true },
   { name: "'two-sided', albedo 0.5", query: "?probe=frame&albedo=0.5&ms=two-sided", scattered: true },
+  // K7.4b-a (issue #25): the internal diffusionBeam gives diffusion the beam term (GPU and twin both take it)
+  { name: "diffusion + beam, albedo 0.5 (K7.4b-a)", query: "?probe=frame&albedo=0.5&beam=1", scattered: true },
 ];
+
+// K7.4b-a: the spectral 'frame' probe has no scattered-voxel count: GPU = twin on its transmittance stack with the beam term,
+// and the twins without it (`?mutate=beam`) fail the same comparison (fail-before)
+for (const [mutate, fails] of [["none", false], ["beam", true]] as const) {
+  test(`K7.4b-a probe: spectral 'frame' transmittance, diffusion + beam, albedo 0.5, mutate=${mutate}: ${fails ? "fails" : "GPU = twin"}`, async ({ page }) => {
+    test.setTimeout(900_000);
+    const errors = collectErrors(page);
+    const r = await run(page, `?probe=frame&albedo=0.5&beam=1&spectral=1&mutate=${mutate}`);
+    expect(r.error, detail(r)).toBeUndefined();
+    const t = r.transmittanceStats!;
+    console.log(`[k6-core] K7.4b-a spectral beam mutate=${mutate} on ${r.adapter}: transmittance over ${t.over} / ${t.compared}`);
+    if (fails) expect(t.over, detail(r)).toBeGreaterThan(Math.floor(t.compared * 0.001));
+    else {
+      expect(r.uncaptured, detail(r)).toEqual([]);
+      expect(r.warnings, detail(r)).toEqual([]);
+      expect(t.over, detail(r)).toBeLessThanOrEqual(Math.floor(t.compared * 0.001));
+      expect(errors).toEqual([]);
+    }
+  });
+}
 
 for (const p of K74B_PROBES) {
   test(`K7.4b probe: 'frame' transmittance, ${p.name}: scattered light ${p.scattered ? "present" : "none"}, twin parity`, async ({ page }) => {
