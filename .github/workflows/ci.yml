@@ -90,14 +90,17 @@ jobs:
   # The e2e suite on SwiftShader passed the 60-minute job cap after K6.8, so it runs in shards beside the check job.
   # Playwright shards by file (the config is not fullyParallel), so one long file (k6-core) sets the floor: shard 2/4
   # hit the 60-minute cap on 2026-11-30. Six shards and a 90-minute cap since then.
+  # 2026-12-01: twelve shards with ONE worker each. With two workers a demo page compiling its shaders beside a heavy
+  # WDAS demo (15, 16, 17: 8-10 minutes each) starved on the 4-core runner: demos 07, 09 and 02 each timed out waiting
+  # for their page in shard 1/6, three tries in a row, on three of four runs, and passed when rerun.
   e2e:
-    name: e2e ${{ matrix.shard }}/6
+    name: e2e ${{ matrix.shard }}/12
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
       BAKE_MODE: local
       WEBVDB_REQUIRE_FIXTURES: "1"
@@ -138,7 +141,7 @@ jobs:
       # WebGPU runs on SwiftShader (software Vulkan) via the flags in
       # playwright.config.ts, so the GPU demos and parity harness are real.
       - name: E2E tests
-        run: pnpm test:e2e --shard=${{ matrix.shard }}/6
+        run: pnpm test:e2e --shard=${{ matrix.shard }}/12 --workers=1
 
       - name: Upload Playwright report
         if: failure()
