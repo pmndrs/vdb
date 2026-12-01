@@ -587,6 +587,10 @@ export * from "./reference/index.js";
 // D36: helpers that are not public API (they were exported before 0.2): the byte length of a `.wvdb` LOD prefix (range
 // requests use `wvdbLodByteRange`), the `Content-Length` of a `.nvdb` response, and the FpN leaf codec factory.
 export { nvdbResponseLength } from "./nvdb-stream.js";
+// K4.22a-c1: partial grids from the stream reader (leaves not all in yet; internal until the pool and the sparse
+// source use them, K4.22a-c).
+export type { NvdbPartialGrid, NvdbStreamReaderInternalOptions } from "./nvdb-stream.js";
+export { NvdbPartialFiller } from "./nvdb-partial.js";
 export { vdbMakeFpNLeafCodec } from "./nanovdb/index.js";
 export { wvdbPrefixLength } from "./wvdb/read.js";
 // K7.C1: the LZ4 Blosc writer under `writeNvdb({ codec: 'blosc' })` (frames byte-equal to NanoVDB v14's).

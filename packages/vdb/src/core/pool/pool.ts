@@ -57,6 +57,9 @@ import {
   watchDevice,
 } from "./limits.js";
 
+/** `replaceRange` writes only past GridData (NanoVDB's 672-byte `GridData`), which the grid record is made from. */
+const REPLACE_RANGE_MIN_OFFSET = 672;
+
 /**
  * A dense grid of upper (and optionally lower) bounds over a grid's index space, one f32 per brick of
  * `2^brickLog2` voxels per side, x fastest (§5.1). Built by `tools` (`vdbBrickMajorant`); the pool only
@@ -222,6 +225,8 @@ interface GridState {
   capacity: number;
   image: RangeState;
   pendingImage: Uint32Array | null;
+  /** K4.22a-c1 `replaceRange`: word ranges of `image` to write into the resident image at the next update. */
+  pendingRanges: { image: Uint32Array; from: number; to: number }[];
   /** The image last written, kept while a growth is unconfirmed so a rollback can stage it again. */
   retainedImage: Uint32Array | null;
   /** +1 per `replace`: tells a rollback whether the old buffer still holds this grid's current image. */
@@ -647,6 +652,7 @@ export class VDBGridPool {
       capacity,
       image: { range: null, resident: false },
       pendingImage: image,
+      pendingRanges: [],
       retainedImage: null,
       imageSerial: 0,
       imageRevision: 0,
@@ -697,10 +703,66 @@ export class VDBGridPool {
     }
     grid.header = header;
     grid.pendingImage = image;
+    grid.pendingRanges = [];
     grid.imageSerial++;
     grid.affines = composeGridAffines(header, grid.transform);
     if (rebuild) this.#installMajorant(grid, rebuild);
     else this.#dropMajorant(grid);
+    this.#touch(id);
+    grid.imageRevision = this.#revision;
+  }
+
+  /**
+   * Internal (K4.22a-c1, streamed partial grids): stages bytes `[byteOffset, byteOffset + byteLength)` of
+   * `image` for grid `id`, where `image` is the grid's current image with only those bytes changed (same
+   * size, same GridData). The next `update` writes just those bytes; nothing is allocated or moved, the
+   * majorant and transform stay, and `imageRevision` moves. When the grid has no resident image yet (or a
+   * whole image is still staged) it stages the whole image instead. The pool holds `image` by reference
+   * until the update that writes it (as `replace` does).
+   *
+   * @param id The grid's pool id.
+   * @param image The grid's whole image, updated in that range.
+   * @param byteOffset First changed byte, a multiple of 4.
+   * @param byteLength Changed bytes, a multiple of 4.
+   */
+  replaceRange(id: number, image: Uint32Array, byteOffset: number, byteLength: number): void {
+    this.#checkAlive();
+    const grid = this.#grid(id);
+    if (!(image instanceof Uint32Array) || image.byteLength !== grid.header.byteLength) {
+      throw new VDBError(
+        "VDB_BAD_OPTION",
+        `replaceRange: the image must be grid ${id}'s image (${grid.header.byteLength} bytes), got ${image?.byteLength} bytes; use replace() for a new image.`,
+      );
+    }
+    if (
+      !Number.isInteger(byteOffset) ||
+      !Number.isInteger(byteLength) ||
+      byteOffset < 0 ||
+      byteLength < 0 ||
+      byteOffset % 4 !== 0 ||
+      byteLength % 4 !== 0 ||
+      byteOffset + byteLength > image.byteLength
+    ) {
+      throw new VDBError(
+        "VDB_BAD_OPTION",
+        `replaceRange: byteOffset ${byteOffset} and byteLength ${byteLength} must be multiples of 4 within the ${image.byteLength}-byte image.`,
+      );
+    }
+    if (byteOffset < REPLACE_RANGE_MIN_OFFSET) {
+      // GridData feeds the record (affines, bbox, type, stats): a range write must not change it.
+      throw new VDBError(
+        "VDB_BAD_OPTION",
+        `replaceRange: byteOffset ${byteOffset} is inside the ${REPLACE_RANGE_MIN_OFFSET}-byte GridData; use replace() to change it.`,
+      );
+    }
+    if (byteLength === 0) return;
+    grid.imageSerial++; // a rollback to a buffer copied before this must stage the whole image again
+    if (grid.pendingImage || !grid.image.range || !grid.image.resident) {
+      grid.pendingImage = image;
+      grid.pendingRanges = [];
+    } else {
+      grid.pendingRanges.push({ image, from: byteOffset >>> 2, to: (byteOffset + byteLength) >>> 2 });
+    }
     this.#touch(id);
     grid.imageRevision = this.#revision;
   }
@@ -904,6 +966,14 @@ export class VDBGridPool {
       if (needIds <= this.#capacity && this.#tryPlace(unplaced)) {
         // Placed in gaps freed since staging.
       } else {
+        // The relayout copies resident ranges in the encoder, which runs after this update's queue writes: a
+        // range write would land first and be overwritten by the copy. Stage those grids whole (not copied).
+        for (const g of this.#grids) {
+          if (g && g.pendingRanges.length > 0) {
+            g.pendingImage = g.pendingRanges[g.pendingRanges.length - 1]!.image;
+            g.pendingRanges = [];
+          }
+        }
         try {
           this.#relayout(encoder, needIds);
         } catch (e) {
@@ -1326,7 +1396,13 @@ export class VDBGridPool {
         write(queue, this.#buffer, g.image.range.offset, g.pendingImage);
         if (keep) g.retainedImage = g.pendingImage;
         g.pendingImage = null;
+        g.pendingRanges = [];
         g.image.resident = true;
+      } else if (g.pendingRanges.length > 0 && g.image.range) {
+        const base = g.image.range.offset;
+        for (const r of g.pendingRanges) write(queue, this.#buffer, base + r.from * 4, r.image.subarray(r.from, r.to));
+        if (keep) g.retainedImage = g.pendingRanges[g.pendingRanges.length - 1]!.image;
+        g.pendingRanges = [];
       }
       const m = g.majorant;
       if (m?.pending && m.range) {

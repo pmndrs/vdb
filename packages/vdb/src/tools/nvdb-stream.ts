@@ -56,6 +56,8 @@ import {
   type NvdbGridMetadata,
   type ParsedFileMetaData,
 } from "./nvdb-file.js";
+import { NvdbPartialFiller, nvdbPartialHeaderBytes } from "./nvdb-partial.js";
+import { gridTypeIds } from "./cpu/stride-tables.js";
 
 export { NvdbFormatError };
 
@@ -121,6 +123,48 @@ export interface NvdbStreamGrid {
   lod: number | null;
   /** The name without its `.lod<N>` suffix (the full grid's name). */
   baseName: string;
+}
+
+/**
+ * A grid whose internal nodes are in but whose leaves are not all in yet
+ * (K4.22a-c1, internal): see {@link NvdbStreamReaderInternalOptions.partialGrids}.
+ */
+export interface NvdbPartialGrid {
+  partial: true;
+  /** Grid number in the file (counted across segments). */
+  index: number;
+  /** The grid's metadata from its FileMetaData (GridData's own fields not yet checked). */
+  metadata: NvdbGridMetadata;
+  /**
+   * The grid's full-size image, samplable now: leaves below `arrived` are the
+   * real ones, every later leaf is a stand-in with its lower node's average in
+   * every voxel, its lower node's stats and no active voxel. A LIVE view of
+   * the reader's buffer: the next `push` writes into it; copy what you keep.
+   */
+  image: Uint32Array;
+  /** Byte address of the first leaf that has not fully arrived (bytes from here are stand-ins). */
+  arrived: number;
+  /** Leaves fully in, of `leafCount`. */
+  leavesArrived: number;
+  leafCount: number;
+  /** File bytes pushed when the event was made. */
+  bytesReceived: number;
+  bytesTotal: number | null;
+  lod: number | null;
+  baseName: string;
+}
+
+/** Internal options of {@link NvdbStreamReader} (K4.22a-c1; not on the public type). */
+export interface NvdbStreamReaderInternalOptions extends NvdbStreamReaderOptions {
+  /**
+   * Emit {@link NvdbPartialGrid} events through `onPartialGrid`: at the end of a
+   * `push` that left a codec-NONE FLOAT grid with its internal nodes in and some
+   * leaves missing, one event for that grid (the push's complete grids still come
+   * back from `push`). Other codecs and grid types emit no partial events.
+   */
+  partialGrids?: boolean;
+  /** Receives partial grids; called before `push` returns. */
+  onPartialGrid?: (grid: NvdbPartialGrid) => void;
 }
 
 const DEFAULT_MAX_GRID_BYTES = 1 << 30;
@@ -192,9 +236,16 @@ export class NvdbStreamReader {
   #emitted = 0;
   #failed: Error | null = null;
   readonly #grids: NvdbGridMetadata[] = [];
+  readonly #onPartial: ((grid: NvdbPartialGrid) => void) | null;
+  /** Codec NONE + partialGrids: the stand-in leaf filler of the grid being filled. */
+  #filler: NvdbPartialFiller | null = null;
+  /** No partial events for the current grid (unsupported type or no leaves). */
+  #noPartial = false;
 
   /** @param options Size limits, a known total size and a progress callback. */
   constructor(options: NvdbStreamReaderOptions = {}) {
+    const internal = options as NvdbStreamReaderInternalOptions;
+    this.#onPartial = internal.partialGrids && internal.onPartialGrid ? internal.onPartialGrid : null;
     this.#maxGridBytes = options.maxGridBytes ?? DEFAULT_MAX_GRID_BYTES;
     this.#maxNameBytes = options.maxNameBytes ?? DEFAULT_MAX_NAME_BYTES;
     if (!Number.isSafeInteger(this.#maxGridBytes) || this.#maxGridBytes < GRID_DATA_SIZE) {
@@ -250,9 +301,11 @@ export class NvdbStreamReader {
   push(chunk: Uint8Array): NvdbStreamGrid[] {
     if (this.#failed) throw this.#failed;
     const out: NvdbStreamGrid[] = [];
+    let partial: NvdbPartialGrid | null = null;
     try {
       let at = 0;
       while (at < chunk.byteLength) {
+        this.#filler?.restore();
         const take = Math.min(chunk.byteLength - at, this.#target.byteLength - this.#filled);
         this.#target.set(chunk.subarray(at, at + take), this.#filled);
         this.#filled += take;
@@ -262,12 +315,49 @@ export class NvdbStreamReader {
       }
       // A zero-length target (an empty name) completes without bytes.
       while (this.#target.byteLength === 0 && this.#filled === 0 && this.#phase !== "header") this.#advance(out);
+      if (this.#onPartial && chunk.byteLength > 0) partial = this.#partialEvent();
     } catch (err) {
       this.#failed = err instanceof VDBToolsError ? err : new NvdbFormatError((err as Error).message);
       throw this.#failed;
     }
+    if (partial) this.#onPartial!(partial);
     if (this.#onProgress && chunk.byteLength > 0) this.#onProgress(this.progress);
     return out;
+  }
+
+  /** The partial event of the grid being filled, or null (K4.22a-c1). */
+  #partialEvent(): NvdbPartialGrid | null {
+    if (this.#phase !== "grid" || this.#codec !== NvdbCodec.NONE || this.#noPartial) return null;
+    const index = this.#segmentFirst() + this.#gridInSegment;
+    const { meta, name } = this.#pending[this.#gridInSegment]!;
+    if (!this.#filler) {
+      if (this.#filled < nvdbPartialHeaderBytes()) return null;
+      const label = `grid #${index} ("${name}")`;
+      // A grid type without stand-in leaves, or no leaves: never partial. Otherwise wait for the leaf array.
+      if (meta.gridTypeId !== gridTypeIds.FLOAT) {
+        this.#noPartial = true;
+        return null;
+      }
+      this.#filler = NvdbPartialFiller.tryCreate(this.#target, this.#filled, meta.gridTypeId, label);
+      if (!this.#filler) return null;
+    }
+    const { arrived, leavesArrived } = this.#filler.fill(this.#filled);
+    if (leavesArrived === this.#filler.leafCount) return null;
+    const { baseName, lod } = parseNvdbLodName(name);
+    const t = this.#target;
+    return {
+      partial: true,
+      index,
+      metadata: this.#grids[index]!,
+      image: new Uint32Array(t.buffer, t.byteOffset, t.byteLength >>> 2),
+      arrived,
+      leavesArrived,
+      leafCount: this.#filler.leafCount,
+      bytesReceived: this.#received,
+      bytesTotal: this.bytesTotal,
+      lod,
+      baseName,
+    };
   }
 
   /** Declares the end of the stream; throws `NvdbFormatError` if it stopped inside a segment. */
@@ -433,6 +523,7 @@ export class NvdbStreamReader {
     const k = this.#gridInSegment;
     const index = this.#segmentFirst() + k;
     const { meta, name } = this.#pending[k]!;
+    this.#filler = null;
     const record = finishGridRecord(meta, name, index, bytes);
     this.#grids[index] = record.metadata;
     const { baseName, lod } = parseNvdbLodName(name);
@@ -448,6 +539,8 @@ export class NvdbStreamReader {
 
   #startGrid(): void {
     const { meta } = this.#pending[this.#gridInSegment]!;
+    this.#filler = null;
+    this.#noPartial = false;
     if (this.#codec === NvdbCodec.ZIP) this.#expect("zipPrefix", this.#scratch.subarray(0, ZIP_PREFIX));
     else if (this.#codec === NvdbCodec.BLOSC) {
       // gridSize was checked against maxGridBytes with its FileMetaData; chunks decode into this.

@@ -1404,3 +1404,8 @@ From v1; details in docs/archive/handoffs/.
   Chrome on the GPU 19 of 32 lost the device, and the script then hung without writing its report (killed at the cap): check
   `pgrep -fl headless` for other repos' browsers first, and give ad-hoc runs a kill timer.
 - `starters/` (EX1e) is outside `pnpm-workspace.yaml` on purpose: each starter depends on the PUBLISHED `@pmndrs/vdb` and `three` 0.187 (exact pins, bumped by hand at a release), so `pnpm typecheck`/`test` never see them. Check one by copying it to the scratchpad and running `npm install && npx tsc --noEmit && npx vite build`. R3F 9.8 has no `/webgpu` entry: `<Canvas gl={async (props) => { const r = new WebGPURenderer(props); await r.init(); return r }}>`. Home-page starter links use text `code`, not `source` (the site spec counts `source` links on demo pages).
+- K4.22a-c1: `NvdbPartialGrid.image` is a LIVE view of the reader's buffer (stand-in leaves past `arrived`, real bytes
+  stashed): copy it or upload it before the next `push`. A partial event is made once per `push`, so a test that wants
+  one event per leaf must push small chunks, and a single push of a whole grid gives none. `pool.replaceRange` ranges
+  are queue writes: in an update that also grows the pool they would land before the growth's encoder copy and be
+  overwritten, so the pool stages such grids whole (test it with a growth in the same update).
