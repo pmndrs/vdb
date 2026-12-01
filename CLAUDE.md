@@ -1403,3 +1403,4 @@ From v1; details in docs/archive/handoffs/.
   run. `time-hardware.mjs --only=brick --orbit=0` runs its 32 page loads in ~2 minutes, but with another session's headless
   Chrome on the GPU 19 of 32 lost the device, and the script then hung without writing its report (killed at the cap): check
   `pgrep -fl headless` for other repos' browsers first, and give ad-hoc runs a kill timer.
+- `starters/` (EX1e) is outside `pnpm-workspace.yaml` on purpose: each starter depends on the PUBLISHED `@pmndrs/vdb` and `three` 0.187 (exact pins, bumped by hand at a release), so `pnpm typecheck`/`test` never see them. Check one by copying it to the scratchpad and running `npm install && npx tsc --noEmit && npx vite build`. R3F 9.8 has no `/webgpu` entry: `<Canvas gl={async (props) => { const r = new WebGPURenderer(props); await r.init(); return r }}>`. Home-page starter links use text `code`, not `source` (the site spec counts `source` links on demo pages).
