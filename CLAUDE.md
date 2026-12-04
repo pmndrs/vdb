@@ -1421,3 +1421,8 @@ From v1; details in docs/archive/handoffs/.
 - Demo 18 `?bounds=nodes` compiles a second, vendored-reader module (`NODE_MAX_OPTIONS`) the first time it is asked for
   (`tracer.prepare(bounds)` before `trace`); it has no `majorantGlobal`, so the walk's `startWalk` is a separate WGSL snippet
   per module (`WALK_BRICKS_WGSL` / `WALK_NODE_MAX_WGSL`).
+- K7.4b-a1: k6-scene's `ms` defaults to `1` (diffusion), not the library's 'neural': a "do default frames move" question
+  needs `&ms=neural` rows (and 'volume' too, where 'neural' and 'multi-scale' run as diffusion). On the bunny groups the
+  references converge in seconds on Metal (albedo 0.5: ~3 s), so a missing reference cache costs little there; smoke's MS
+  reference runs to its 300 s cap. An absorbing 'frame' row that lands near 0 % bias can be the 64³ grid's dark direct
+  light cancelling a too-strong term: read the 'volume' row (no grid) beside it.

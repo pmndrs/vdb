@@ -251,8 +251,8 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * runs as diffusion there) takes the beam term of 'two-sided': total = max(his total, direct + the scattered fluence of
    * the particular solution p · beam), weighted by smoothstep(0.75, 1, σ_tr / σ_t), so absorbing media (albedo ≤ ~0.5,
    * where his total is the direct light, V228) scatter too; 0 at albedo 1. Both lightings, grey and spectral (twins:
-   * `vdbFrameDiffusionBeam`). Not 'multi-scale' yet. Default false (his total): an A/B setting until the
-   * absorbing-bunny report rows settle it.
+   * `vdbFrameDiffusionBeam`). Not 'multi-scale' yet. Default true since K7.4b-a1 (D45): the absorbing-bunny rows
+   * ('frame' diffusion bias −57 → +1 %, 'volume' ms on −47 → +24 %; albedo-1 frames byte-identical). `false` is his total.
    */
   diffusionBeam: boolean;
 }
@@ -313,7 +313,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     mlpFeatures: "voxel",
     densityFilter: "trilinear",
     msExit: "isotropic",
-    diffusionBeam: false,
+    diffusionBeam: true,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,

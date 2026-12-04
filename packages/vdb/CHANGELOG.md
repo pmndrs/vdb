@@ -6,6 +6,15 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ## [Unreleased]
 
+### Breaking (defaults and outputs that change)
+
+- Froxel renderer: the 1D diffusion total now adds the beam term of 'two-sided' (internal `diffusionBeam`, default on;
+  K7.4b-a1, D45), so absorbing media (albedo below about 0.65) get scattered light under diffusion. Frames move where
+  diffusion runs on such a medium: `multipleScattering: true` in either lighting, and `'neural'` / `'multi-scale'` in
+  'volume' lighting (they run as diffusion there). The default ('frame' lighting, `'neural'`) and every albedo-1 medium
+  are unchanged byte for byte. For his total set `diffusionBeam = false` on
+  `renderer.settings` (an internal setting: set it through a cast).
+
 ## [0.2.0] - 2026-11-30
 
 The froxel renderer moves into the engine-free core (WGSL compute kernels; `@pmndrs/vdb/three` becomes a thin

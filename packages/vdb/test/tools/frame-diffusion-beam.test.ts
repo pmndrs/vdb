@@ -149,3 +149,11 @@ describe("K7.4b-a diffusion beam term", () => {
     expect(vdbFrameShadowMarch(steps, [0.5, 0.5, 0.5], DUAL, undefined, true)[1]).toBeGreaterThan(vdbFrameShadowMarch(steps, [0.5, 0.5, 0.5], DUAL)[1] * 1.05);
   });
 });
+
+// K7.4b-a1 (D45): the renderer's default is on (absorbing media scatter under diffusion; albedo-1 frames do not move)
+describe("diffusionBeam default (D45)", () => {
+  it("is on in the core renderer's defaults", async () => {
+    const { vdbFrameDefaultSettings } = await import("../../src/core/frame/settings.js");
+    expect((vdbFrameDefaultSettings() as unknown as { diffusionBeam: boolean }).diffusionBeam).toBe(true);
+  });
+});
