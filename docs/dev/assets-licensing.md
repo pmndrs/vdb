@@ -17,6 +17,10 @@ Owner decision, 2026-11-30 (issue #38): the Stanford bunny derivatives and the s
 the examples site (`accepted`). `car.glb` and the rows no demo loads were not part of that decision and stay `pending`.
 Hosted files are served from the Pages site only: none of them is in the repository or in an npm package.
 
+EX1f-d (#68, owner approved new maps, 2026-12-04): demo 18 reads Radiance `.hdr` only (it may not import three's
+UltraHDR loader), so it gets two CC0 Poly Haven skies of its own (`fixtures/skies/`, the `kloofendal_…` and `belfast_…`
+rows below), not copies of the skies above.
+
 | Asset | Size | Likely origin (unverified guess) | Source | Licence | Status |
 |---|---|---|---|---|---|
 | `sky-midday-HDR.jpg` (+ `-1K`) | 576 KB | HDRI site (Poly Haven?), UltraHDR JPEG | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
@@ -24,6 +28,8 @@ Hosted files are served from the Pages site only: none of them is in the reposit
 | `sky-dusk-HDR.jpg` (+ `-1K`) | 444 KB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
 | `sky-night-HDR.jpg` (+ `-1K`) | 568 KB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
 | `shore-HDR.jpg` (+ `-1K`) | 2.2 MB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
+| `kloofendal_43d_clear_puresky_1k.hdr` | 1.2 MB | Poly Haven HDRI (demo 18, EX1f-d; not from his repo) | Poly Haven, "Kloofendal 43d Clear (Pure Sky)" by Greg Zaal, <https://polyhaven.com/a/kloofendal_43d_clear_puresky>; file <https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloofendal_43d_clear_puresky_1k.hdr> (Radiance `.hdr`, 1024 × 512; downloaded 2026-12-04, md5 as the Poly Haven API lists, sha256 `de7ba9d0b070470dbb70d0144294c8708068df353537b26ab59c394707e84377`); git-ignored `fixtures/skies/` | CC0 1.0 (Poly Haven: every asset CC0) | ok |
+| `belfast_sunset_puresky_1k.hdr` | 1.2 MB | Poly Haven HDRI (demo 18, EX1f-d; not from his repo) | Poly Haven, "Belfast Sunset (Pure Sky)": photography Dimitrios Savva, processing Greg Zaal, sky edits Jarod Guest, <https://polyhaven.com/a/belfast_sunset_puresky>; file <https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/belfast_sunset_puresky_1k.hdr> (Radiance `.hdr`, 1024 × 512; downloaded 2026-12-04, md5 as the Poly Haven API lists, sha256 `cec532d8dd382bcdca98d7010fa951a782f3295f98e8bd72ee453be8d0a64e98`); git-ignored `fixtures/skies/` | CC0 1.0 (Poly Haven: every asset CC0) | ok |
 | `desert-HDR.jpg` (+ `-1K`) | 1.1 MB | HDRI site (Poly Haven?) | | | pending |
 | `grassland-HDR.jpg` (+ `-1K`) | 1.7 MB | HDRI site (Poly Haven?) | | | pending |
 | `townsquare-HDR.jpg` (+ `-1K`) | 2.2 MB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |

@@ -4,9 +4,9 @@
   "limits": { "maxFileMB": 95, "maxTotalMB": 900 },
   "release": {
     "repo": "pmndrs/vdb",
-    "tag": "examples-assets-v2",
+    "tag": "examples-assets-v3",
     "asset": "examples-assets.tar",
-    "sha256": "2f548b41c5fc61be34d3525a97faabc88802d815c0595e1cad310705a50763d0",
+    "sha256": "2bd0eb3688e6cbc1aed0c178f2f68d9338d917e1886766c973283a0b93249267",
     "$comment": "Owner: after `node scripts/examples-assets.mjs --pack`, put the printed sha256 here (CI checks the downloaded tarball against it)."
   },
   "groups": [
@@ -195,6 +195,32 @@
       "usedBy": [13],
       "licensingRows": ["townsquare-HDR.jpg"],
       "files": ["gallery/townsquare-HDR.jpg"]
+    },
+    {
+      "id": "polyhaven-sky-clear",
+      "title": "HDR sky: Kloofendal 43d Clear (Pure Sky), 1k",
+      "author": "Greg Zaal (Poly Haven)",
+      "source": "https://polyhaven.com/a/kloofendal_43d_clear_puresky",
+      "sourceNote": "Radiance .hdr, 1024 × 512, as downloaded from https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloofendal_43d_clear_puresky_1k.hdr (2026-12-04; sha256 de7ba9d0b070470dbb70d0144294c8708068df353537b26ab59c394707e84377)",
+      "licence": "CC0 1.0",
+      "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "modified": null,
+      "usedBy": [18],
+      "licensingRows": ["kloofendal_43d_clear_puresky_1k.hdr"],
+      "files": ["skies/kloofendal_43d_clear_puresky_1k.hdr"]
+    },
+    {
+      "id": "polyhaven-sky-sunset",
+      "title": "HDR sky: Belfast Sunset (Pure Sky), 1k",
+      "author": "Dimitrios Savva (photography), Greg Zaal (processing), Jarod Guest (sky edits); Poly Haven",
+      "source": "https://polyhaven.com/a/belfast_sunset_puresky",
+      "sourceNote": "Radiance .hdr, 1024 × 512, as downloaded from https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/belfast_sunset_puresky_1k.hdr (2026-12-04; sha256 cec532d8dd382bcdca98d7010fa951a782f3295f98e8bd72ee453be8d0a64e98)",
+      "licence": "CC0 1.0",
+      "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "modified": null,
+      "usedBy": [18],
+      "licensingRows": ["belfast_sunset_puresky_1k.hdr"],
+      "files": ["skies/belfast_sunset_puresky_1k.hdr"]
     },
     {
       "id": "gallery-car",

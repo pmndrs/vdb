@@ -43,6 +43,8 @@ fixtures/flip
 
 # Gallery assets pending licence review (docs/dev/assets-licensing.md); local only, never committed
 fixtures/gallery
+# EX1f-d: demo 18's Poly Haven .hdr skies (CC0; examples/assets.manifest.json, hosted from the asset release)
+fixtures/skies
 
 # Fetched fixture dirs (no trailing slash: worktrees symlink them)
 fixtures/vdb-samples

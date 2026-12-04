@@ -1432,3 +1432,7 @@ From v1; details in docs/archive/handoffs/.
   references converge in seconds on Metal (albedo 0.5: ~3 s), so a missing reference cache costs little there; smoke's MS
   reference runs to its 300 s cap. An absorbing 'frame' row that lands near 0 % bias can be the 64³ grid's dark direct
   light cancelling a too-strong term: read the 'volume' row (no grid) beside it.
+- Demo 18 `?sky=map` (EX1f-d) traces the hosted Poly Haven `.hdr` when `fixtures/skies/` has it and bakes the
+  procedural sky only without it (CI): the same query gives a different map locally and on CI. A check that needs the
+  baked sky passes `?sky=baked`; read `info.skySource.kind` (`file` / `baked`) before comparing numbers across machines.
+  The skies are git-ignored like the other fixtures: a worktree needs `fixtures/skies` linked from the main checkout.

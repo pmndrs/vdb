@@ -39,13 +39,17 @@ describe("examples asset manifest", () => {
   it("the repository's licensing table ships the accepted skies and the bunny, not the car (#38)", () => {
     const { shipped, skipped } = shippedGroups(manifest, readLicensing());
     const ids = shipped.map((g: { id: string }) => g.id);
-    for (const id of ["stanford-bunny", "gallery-sky-midday", "gallery-sky-cloudy", "gallery-sky-dusk", "gallery-sky-night", "gallery-shore", "gallery-townsquare"]) expect(ids, id).toContain(id);
+    for (const id of ["stanford-bunny", "gallery-sky-midday", "gallery-sky-cloudy", "gallery-sky-dusk", "gallery-sky-night", "gallery-shore", "gallery-townsquare", "polyhaven-sky-clear", "polyhaven-sky-sunset"]) expect(ids, id).toContain(id);
     expect(skipped.map((s: { group: { id: string } }) => s.group.id)).toEqual(["gallery-car"]);
   });
 
   it("an accepted group states its terms, and the bunny carries Stanford's credit line", () => {
-    const html = renderAttribution(manifest, readLicensing()) as string;
-    for (const g of manifest.groups.filter((x: { licensingRows?: string[]; id: string }) => x.licensingRows && x.id !== "jangafx-cloudpack" && x.id !== "gallery-car")) {
+    const licensing = readLicensing() as Record<string, string>;
+    const html = renderAttribution(manifest, licensing) as string;
+    // groups whose rows are `accepted` (the CloudPack and demo 18's Poly Haven skies are `ok`: CC0, no decision needed)
+    const accepted = manifest.groups.filter((x: { licensingRows?: string[]; id: string }) => x.licensingRows?.some((r) => licensing[r] === "accepted"));
+    expect(accepted.length).toBeGreaterThanOrEqual(7);
+    for (const g of accepted) {
       expect(g.terms, g.id).toMatch(/owner's decision \(2026-11-30\)/);
       expect(g.source, g.id).toBeTruthy();
     }

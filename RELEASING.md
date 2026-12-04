@@ -97,14 +97,18 @@ with `fixtureUrl("wdas/x.nvdb")` (`examples/src/demos/assets.ts`): Vite `BASE_UR
       imported first by every demo (`e2e/no-webgpu.spec.ts`). **[agent]**
 - [x] Publish the asset tarball (the CI cannot fetch WDAS and friends), then run the workflow by hand. **[owner]**
       Done 2026-11-26: `examples-assets-v1` (sha256 `c3e6c63f…5bf5`, 327 files, 296.5 MB; the pending gallery groups skipped).
-      **To do (#38):** the manifest now pins `examples-assets-v2` (sha256 `2f548b41…63d0`, 336 files, 319.1 MB: v1 plus
-      the bunny files and the six skies). Upload it before (or right after) the commit that pins it reaches `main`:
-      until the release exists `pages.yml` fails at the download and the live site stays on its last deploy.
+      `examples-assets-v2` (sha256 `2f548b41…63d0`, 336 files, 319.1 MB: v1 plus the bunny files and the six skies)
+      uploaded 2026-11-29 (#38).
+      **To do (#68, EX1f-d):** the manifest now pins `examples-assets-v3` (sha256 `2bd0eb36…249267`, 338 files,
+      321.4 MB: v2 plus demo 18's two CC0 Poly Haven `.hdr` skies in `skies/`). Packed on the owner's Mac into
+      `~/.cache/pmndrs-vdb-examples/examples-assets-v3/examples-assets.tar`. Upload it before (or right after) the
+      commit that pins it reaches `main`: until the release exists `pages.yml` fails at the download and the live
+      site stays on its last deploy.
       ```sh
       node scripts/examples-assets.mjs --pack        # needs the local fixtures; writes artifacts/examples-assets/
       # put the printed sha256 into examples/assets.manifest.json (release.sha256) and commit it
-      gh release create examples-assets-v2 artifacts/examples-assets/examples-assets.tar \
-        --repo pmndrs/vdb --title "Examples assets v2" \
+      gh release create examples-assets-v3 ~/.cache/pmndrs-vdb-examples/examples-assets-v3/examples-assets.tar \
+        --repo pmndrs/vdb --title "Examples assets v3" \
         --notes "Volumes for the hosted examples (scripts/examples-assets.mjs --pack). Licences: examples/attribution.html."
       ```
       `pages.yml` downloads `examples-assets.tar` from that release, checks its sha256 against the manifest and fails

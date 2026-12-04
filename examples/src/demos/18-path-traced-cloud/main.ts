@@ -20,10 +20,12 @@
  *
  * "Sky" (EX1f-d) swaps the procedural sky and its sun (a delta light) for an environment map with the sun in it as a
  * small disc: the kernel samples the map at each bounce and weights that light sample against the phase-sampled
- * escape by multiple importance sampling (environment.ts, environment-wgsl.ts). `?env=<url>` loads a Radiance `.hdr`.
+ * escape by multiple importance sampling (environment.ts, environment-wgsl.ts). The maps are Radiance `.hdr` files: the
+ * site hosts two CC0 Poly Haven skies (`fixtures/skies/`, examples/assets.manifest.json); without them "map" bakes the
+ * procedural sky and sun into one. `?env=<url>` loads any `.hdr`.
  *
  * Query: `?asset=wdas|smoke|sphere|bunny`, `?bounds=global|4|8|16|32|64`, `?view=image|steps|lookups|nulls`,
- * `?phase=dual|hg`, `?tint=grey|warm|cool`, `?sky=gradient|map`, `?env=<.hdr url>`, `?presentation=readback` (+ `?spp=N` samples before it shows,
+ * `?phase=dual|hg`, `?tint=grey|warm|cool`, `?sky=gradient|map|sunset|baked`, `?env=<.hdr url>`, `?presentation=readback` (+ `?spp=N` samples before it shows,
  * `?size=WxH`), `?still=1`, `?panel=0`, `?test=1` (runs the checks into `__DEMO18__.info.checks`, on `?asset=`
  * and then on each of `?also=smoke,wdas`; `?mutate=majorant` breaks the trackers on purpose, `?mutate=mis` the
  * environment's MIS weight).
@@ -117,6 +119,19 @@ const numberParam = (name: string, fallback: number): number => {
   return params.has(name) && Number.isFinite(v) ? v : fallback;
 };
 
+/**
+ * The skies: the gradient with a delta sun; "map", a Radiance `.hdr` (`?env=<url>`, else the CC0 Poly Haven clear sky
+ * the site hosts; without that file, the procedural sky baked into a map); "sunset", the second hosted `.hdr`;
+ * "baked", the procedural sky baked into a map (its sun follows the sliders). Every map is sampled with MIS.
+ */
+type Sky = "gradient" | "map" | "sunset" | "baked";
+const SKIES: readonly Sky[] = ["gradient", "map", "sunset", "baked"];
+/** The hosted `.hdr` skies (examples/assets.manifest.json, `polyhaven-sky-*`; git-ignored `fixtures/skies/` locally). */
+const SKY_FILES: Record<"map" | "sunset", { url: string; label: string }> = {
+  map: { url: fixtureUrl("skies/kloofendal_43d_clear_puresky_1k.hdr"), label: "clear midday (Poly Haven, CC0)" },
+  sunset: { url: fixtureUrl("skies/belfast_sunset_puresky_1k.hdr"), label: "sunset (Poly Haven, CC0)" },
+};
+
 /** The adjustable state (controls write it, the frame reads it). */
 const look = {
   asset: params.get("asset") ?? "",
@@ -130,7 +145,7 @@ const look = {
   anisotropy: numberParam("g", 0.8),
   tint: params.get("tint") && TINTS[params.get("tint")!] ? params.get("tint")! : "grey",
   /** The procedural sky with the sun as a delta light, or an environment map sampled with MIS. */
-  sky: (params.get("sky") === "map" || params.has("env") ? "map" : "gradient") as "gradient" | "map",
+  sky: (params.has("env") ? "map" : SKIES.includes(params.get("sky") as Sky) ? params.get("sky") : "gradient") as Sky,
   sunElevation: 38,
   sunAzimuth: 140,
   bounces: numberParam("bounces", 128),
@@ -171,16 +186,38 @@ async function main(): Promise<void> {
   ui.status("compiling the path tracer…", null);
   const tracer = await PathTracer.create(device, pool, presenter.format, TEST ? mutation() : undefined);
 
-  //* The environment map: a `.hdr` from `?env=`, or the procedural sky and sun baked into one (again when the sun moves).
+  //* The environment map: a `.hdr` (`?env=`, or a hosted sky), or the procedural sky and sun baked into one (again when
+  //* the sun moves). The hosted files are optional (git-ignored locally, CI has none): probe, and bake without them.
   const envUrl = params.get("env");
-  const loadedMap: EquirectMap | null = envUrl ? decodeRgbe(new Uint8Array(await (await fetch(envUrl)).arrayBuffer())) : null;
+  const skyUrl = (sky: "map" | "sunset"): string => (sky === "map" && envUrl ? envUrl : SKY_FILES[sky].url);
+  const skyOffered = { map: Boolean(envUrl) || (await probe(SKY_FILES.map.url)), sunset: !envUrl && (await probe(SKY_FILES.sunset.url)) };
+  if (look.sky === "sunset" && !skyOffered.sunset) look.sky = "map";
+  const skyMaps = new Map<"map" | "sunset", EquirectMap>();
+  /** Fetches and decodes a sky's `.hdr` once (nothing for a sky without a file: it bakes). */
+  async function loadSky(sky: Sky): Promise<void> {
+    if ((sky !== "map" && sky !== "sunset") || !skyOffered[sky] || skyMaps.has(sky)) return;
+    ui.status(`loading the ${sky === "map" && envUrl ? ".hdr map" : SKY_FILES[sky].label} sky…`, null);
+    const bytes = await fetchWithProgress(skyUrl(sky), (got, total) => ui.status(`loading the sky… ${MiB(got)}`, total ? got / total : null));
+    skyMaps.set(sky, decodeRgbe(new Uint8Array(bytes)));
+    ui.status("");
+  }
+  await loadSky(look.sky);
+  /** The map the frame was traced with: "file" (a decoded `.hdr`), "baked" or none ("gradient"). */
+  let skySource: { kind: "gradient" | "file" | "baked"; url: string | null; size: [number, number] | null } = { kind: "gradient", url: null, size: null };
   let mapKey = "";
   function syncEnvironment(): void {
-    const key = look.sky === "gradient" ? "none" : loadedMap ? "file" : `${look.sunElevation},${look.sunAzimuth}`;
+    const file = look.sky === "map" || look.sky === "sunset" ? (skyMaps.get(look.sky) ?? null) : null;
+    const key = look.sky === "gradient" ? "none" : file ? `file:${look.sky}` : `${look.sunElevation},${look.sunAzimuth}`;
     if (key === mapKey) return;
     mapKey = key;
-    if (look.sky === "gradient") tracer.setEnvironment(null);
-    else tracer.setEnvironment(loadedMap ?? bakeSky({ width: 512, height: 256, ...SKY, toSun: sunDirection(), sun: SUN_COLOR.map((c) => c * SUN_STRENGTH), sunRadius: SUN_RADIUS }));
+    if (look.sky === "gradient") {
+      tracer.setEnvironment(null);
+      skySource = { kind: "gradient", url: null, size: null };
+      return;
+    }
+    const map = file ?? bakeSky({ width: 512, height: 256, ...SKY, toSun: sunDirection(), sun: SUN_COLOR.map((c) => c * SUN_STRENGTH), sunRadius: SUN_RADIUS });
+    tracer.setEnvironment(map);
+    skySource = { kind: file ? "file" : "baked", url: file ? skyUrl(look.sky as "map" | "sunset") : null, size: [map.width, map.height] };
   }
 
   //* 3. Volumes load on demand and stay in the pool; the kernel picks one by id.
@@ -265,7 +302,7 @@ async function main(): Promise<void> {
     const forward = back.map((v) => -v) as Vec3;
     const right = normalize(cross(forward, [0, 1, 0]));
     const up = cross(right, forward);
-    const map = look.sky === "map";
+    const map = look.sky !== "gradient";
     return {
       grid: volume.id,
       camera: { eye, right, up, forward, tanHalfFov: Math.tan(FOV / 2) },
@@ -294,7 +331,7 @@ async function main(): Promise<void> {
    * these, not `look`: a control can change `look` while a frame is in flight, and that frame (and its samples)
    * still belong to the old settings. The new ones show with the first sample traced with them.
    */
-  const shown = { bounds: look.bounds, phase: look.phase, tint: look.tint, sky: look.sky, view: look.view };
+  const shown = { bounds: look.bounds, phase: look.phase, tint: look.tint, sky: look.sky, view: look.view, skySource };
 
   /** Records and submits one frame: one more sample per pixel (unless `sample` is false), then the present pass. */
   async function renderFrame(o: { sample?: boolean; present?: boolean; input?: TraceInput } = {}): Promise<void> {
@@ -308,7 +345,7 @@ async function main(): Promise<void> {
       if (restart) {
         tracer.reset();
         syncEnvironment();
-        Object.assign(shown, { bounds: look.bounds, phase: look.phase, tint: look.tint, sky: look.sky });
+        Object.assign(shown, { bounds: look.bounds, phase: look.phase, tint: look.tint, sky: look.sky, skySource });
       }
       restart = false;
       redraw = false;
@@ -350,6 +387,7 @@ async function main(): Promise<void> {
       phase: shown.phase,
       tint: shown.tint,
       sky: shown.sky,
+      skySource: shown.skySource,
       hasBrickMajorant: info.hasBrickMajorant,
       majorantBuilt: info.majorantBuilt,
       majorantDims: dims,
@@ -366,7 +404,7 @@ async function main(): Promise<void> {
       `${state.adapter || "WebGPU"}\n` +
         `${volume.asset.label} · ${info.type} · ${MiB(pool.byteLength)} pool\n` +
         `bounds: ${bounds}\n` +
-        `sky: ${shown.sky === "map" ? `environment map${loadedMap ? ` (${loadedMap.width} × ${loadedMap.height})` : " (the sky and sun, baked)"}, sampled with MIS` : "gradient, the sun as a point light"}\n` +
+        `sky: ${shown.skySource.kind === "gradient" ? "gradient, the sun as a point light" : `environment map${shown.skySource.kind === "file" ? ` (${shown.skySource.url!.split("/").pop()}, ${shown.skySource.size!.join(" × ")})` : " (the sky and sun, baked)"}, sampled with MIS`}\n` +
         `${tracer.width} × ${tracer.height} · ${tracer.samples} samples per pixel${tracer.samples >= MAX_SAMPLES ? " (done)" : ""}\n` +
         (c
           ? `per path: ${c.steps.toFixed(1)} steps through the bounds · ${c.lookups.toFixed(1)} density lookups (${(c.lookups - c.scatters).toFixed(1)} null) · ${c.scatters.toFixed(1)} bounces` +
@@ -422,16 +460,19 @@ async function main(): Promise<void> {
       look.phase,
       (v) => ((look.phase = v), changed()),
     );
-    ui.select(
-      "sky",
-      "sky",
-      [
-        { value: "gradient", label: "gradient and a point sun" },
-        { value: "map", label: loadedMap ? "the .hdr map (MIS)" : "environment map with a sun disc (MIS)" },
-      ],
-      look.sky,
-      (v) => ((look.sky = v as "gradient" | "map"), changed()),
-    );
+    const skyOptions: { value: Sky; label: string }[] = [{ value: "gradient", label: "gradient and a point sun" }];
+    if (envUrl) skyOptions.push({ value: "map", label: "the .hdr map (MIS)" });
+    else if (skyOffered.map) skyOptions.push({ value: "map", label: `${SKY_FILES.map.label}, MIS` });
+    if (skyOffered.sunset) skyOptions.push({ value: "sunset", label: `${SKY_FILES.sunset.label}, MIS` });
+    // without a file "map" bakes; with one, the baked sky (its sun follows the sliders) is a choice of its own
+    skyOptions.push(skyOffered.map ? { value: "baked", label: "baked sky with a sun disc (MIS)" } : { value: "map", label: "environment map with a sun disc (MIS)" });
+    ui.select<Sky>("sky", "sky", skyOptions, look.sky === "baked" && !skyOffered.map ? "map" : look.sky, (v) => {
+      // the frame keeps the old sky until the new map is decoded
+      loadSky(v).then(
+        () => ((look.sky = v), changed()),
+        (e) => ui.fail(e),
+      );
+    });
     ui.range("anisotropy", "anisotropy", -0.5, 0.95, 0.01, look.anisotropy, (v) => ((look.anisotropy = v), changed()));
     ui.range("elevation", "sun elevation", -10, 90, 1, look.sunElevation, (v) => ((look.sunElevation = v), changed()), (v) => `${v}°`);
     ui.range("azimuth", "sun azimuth", -180, 180, 1, look.sunAzimuth, (v) => ((look.sunAzimuth = v), changed()), (v) => `${v}°`);
@@ -519,7 +560,7 @@ async function main(): Promise<void> {
     const only = params.get("checks") === "trackers";
     const checks = only ? null : await runChecks({ tracer, volume, base: traceInput(), samples, sample });
     // EX1f-d: the environment map's sampling twin and a furnace under a constant map (then the page's own map again)
-    const environment: EnvironmentChecks | null = only ? null : await runEnvironmentChecks({ tracer, volume, base: traceInput(), samples, sample }, (m) => tracer.setEnvironment(m)!);
+    const environment: EnvironmentChecks | null = only ? null : await runEnvironmentChecks({ tracer, volume, base: traceInput(), samples, sample }, (m) => tracer.setEnvironment(m)!, look.sky === "map" || look.sky === "sunset" ? (skyMaps.get(look.sky) ?? null) : null);
     mapKey = "";
     syncEnvironment();
     // The trackers on every volume asked for (one kernel, one pool: the other volumes are just more grid ids).

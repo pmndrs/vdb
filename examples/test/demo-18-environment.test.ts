@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { vdbReferenceEnvironmentSampler, vdbRefEnvSample } from "../../packages/vdb/src/tools/reference/environment.js";
 import { bakeSky, decodeRgbe, environmentPdf, environmentTable, misWeight, sampleEnvironment, texelOf, texelPdf, type EquirectMap } from "../src/demos/18-path-traced-cloud/environment.js";
@@ -269,4 +273,66 @@ describe("demo 18 environment: MIS weights", () => {
     }
     expect(sum / n / exact).toBeCloseTo(1, 2);
   });
+});
+
+// EX1f-d: the two CC0 Poly Haven skies the site hosts for demo 18 (git-ignored `fixtures/skies/`; skipped without them,
+// as on CI). The files must be the bytes the manifest names (its `sourceNote` sha256) and decode to a usable map.
+describe("demo 18 environment: the hosted .hdr skies", () => {
+  const repo = fileURLToPath(new URL("../../", import.meta.url));
+  const manifest = JSON.parse(readFileSync(path.join(repo, "examples/assets.manifest.json"), "utf8")) as { groups: { id: string; sourceNote?: string; files: string[] }[] };
+  const skies = manifest.groups.filter((g) => g.id.startsWith("polyhaven-sky-"));
+
+  it("are listed in the manifest with a sha256 each", () => {
+    expect(skies.map((g) => g.files)).toEqual([["skies/kloofendal_43d_clear_puresky_1k.hdr"], ["skies/belfast_sunset_puresky_1k.hdr"]]);
+    for (const g of skies) expect(g.sourceNote).toMatch(/sha256 [0-9a-f]{64}/);
+  });
+
+  for (const g of skies) {
+    const file = path.join(repo, "fixtures", g.files[0]!);
+    it.skipIf(!existsSync(file))(`${g.files[0]} is the recorded file and decodes to a 1024 × 512 map the table samples`, () => {
+      const bytes = readFileSync(file);
+      expect(createHash("sha256").update(bytes).digest("hex")).toBe(/sha256 ([0-9a-f]{64})/.exec(g.sourceNote!)![1]);
+      const map = decodeRgbe(new Uint8Array(bytes));
+      expect([map.width, map.height]).toEqual([1024, 512]);
+      expect(map.data.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
+      const table = environmentTable(map);
+      expect(table.total).toBeGreaterThan(0);
+      // the table equals the reference renderer's on the real map too
+      const ref = vdbReferenceEnvironmentSampler({ width: map.width, height: map.height, data: map.data } as Parameters<typeof vdbReferenceEnvironmentSampler>[0]);
+      expect(table.data).toEqual(ref.data);
+      // NEE + phase sampling (isotropic, MIS) of the map equals its integral
+      const lum = (c: ArrayLike<number>, k = 0) => 0.2126 * c[k]! + 0.7152 * c[k + 1]! + 0.0722 * c[k + 2]!;
+      let exact = 0;
+      for (let y = 0; y < map.height; y++) {
+        const omega = table.data[(map.height + 4) * table.tableWidth + y]!;
+        for (let x = 0; x < map.width; x++) exact += lum(map.data, (y * map.width + x) * 4) * omega;
+      }
+      exact /= 4 * Math.PI;
+      const phasePdf = 1 / (4 * Math.PI);
+      const rand = random(13);
+      let sum = 0;
+      let sun = 0;
+      const n = 100_000;
+      for (let i = 0; i < n; i++) {
+        const s = sampleEnvironment(map, table, [rand(), rand(), rand(), rand()]);
+        if (s.pdf > 0) sum += (lum(s.radiance) * phasePdf * misWeight(s.pdf, phasePdf)) / s.pdf;
+        if (lum(s.radiance) > 1000) sun++;
+        const z = 1 - 2 * rand();
+        const phi = 2 * Math.PI * rand();
+        const r = Math.sqrt(1 - z * z);
+        const d = [r * Math.cos(phi), z, r * Math.sin(phi)];
+        const [x, y] = texelOf(map, d);
+        sum += (lum(map.data, (y * map.width + x) * 4) * phasePdf * misWeight(phasePdf, environmentPdf(table, d))) / phasePdf;
+      }
+      expect(sum / n / exact).toBeCloseTo(1, 2);
+      if (g.id === "polyhaven-sky-clear") {
+        // a visible sun: over half the light samples land on it, and it stands well above the horizon
+        expect(sun / n).toBeGreaterThan(0.5);
+        let best = 0;
+        for (let k = 1; k < map.width * map.height; k++) if (lum(map.data, k * 4) > lum(map.data, best * 4)) best = k;
+        const elevation = 90 - ((Math.floor(best / map.width) + 0.5) / map.height) * 180;
+        expect(elevation).toBeGreaterThan(30);
+      }
+    });
+  }
 });

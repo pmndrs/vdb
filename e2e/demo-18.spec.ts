@@ -85,8 +85,11 @@ interface State {
 
 interface EnvironmentChecks {
   twin: { samples: number; agree: number; maxDirError: number; maxPdfError: number };
+  twinMap: { samples: number; agree: number; maxDirError: number; maxPdfError: number; width: number; height: number; sunShare: number } | null;
   furnace: { mean: number; pooledZ: number; truncated: number };
 }
+/** EX1f-d: the hosted `.hdr` sky `?sky=map` loads (git-ignored locally; CI has none and the page bakes its sky). */
+const SKY_MAP = "/fixtures/skies/kloofendal_43d_clear_puresky_1k.hdr";
 
 test.use({ viewport: { width: 640, height: 360 } });
 test.setTimeout(600_000);
@@ -209,13 +212,29 @@ test.describe("demo 18 — path-traced cloud", () => {
 
   test("environment map (EX1f-d): the kernel samples it as environment.ts does, and MIS keeps the furnace at 1", async ({ page }) => {
     const errors = collectErrors(page);
+    const hosted = (await page.request.get(SKY_MAP)).ok();
     const state = await open(page, `${BASE}&sky=map`, "done");
     const env = (state.info as unknown as { environment: EnvironmentChecks }).environment;
-    console.log(`demo 18 environment: ${JSON.stringify(env)}`);
-    const detail = JSON.stringify(env) + `\nerrors: ${errors.join("\n")}`;
+    const skySource = (state.info as unknown as { skySource: { kind: string; url: string | null; size: number[] | null } }).skySource;
+    console.log(`demo 18 environment (${hosted ? "hosted .hdr" : "no .hdr: baked"}): ${JSON.stringify({ ...env, skySource })}`);
+    const detail = JSON.stringify({ env, skySource }) + `\nerrors: ${errors.join("\n")}`;
     expect(state.error, detail).toBeUndefined();
     expect(state.uncaptured, detail).toEqual([]);
     expect((state.info as unknown as { sky: string }).sky, detail).toBe("map");
+    if (hosted) {
+      // the page traced with the Poly Haven .hdr, and the kernel samples that real map as environment.ts does
+      expect(skySource.kind, detail).toBe("file");
+      expect(skySource.url, detail).toMatch(/skies\/kloofendal_43d_clear_puresky_1k\.hdr$/);
+      expect(skySource.size, detail).toEqual([1024, 512]);
+      expect(env.twinMap!.samples, detail).toBe(64 * 36);
+      expect(env.twinMap!.agree / env.twinMap!.samples, detail).toBeGreaterThanOrEqual(0.995);
+      // a visible sun: most light samples land on a handful of texels
+      expect(env.twinMap!.sunShare, detail).toBeGreaterThan(0.3);
+    } else {
+      // without the file (CI): the procedural sky baked into a map, no error
+      expect(skySource.kind, detail).toBe("baked");
+      expect(env.twinMap, detail).toBeNull();
+    }
     expect(state.info.snapshot!.spread, detail).toBeGreaterThan(20);
     // the twin: the same texel, radiance and density for (nearly) every draw; directions to f32 rounding
     expect(env.twin.samples, detail).toBe(64 * 36);
