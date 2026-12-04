@@ -49,10 +49,11 @@ import {
   compareNanoVdbTopology,
 } from "./lib/nanovdb-topology.mjs";
 import { VDB_SAMPLES, VDB_SAMPLES_COMMIT } from "./lib/vdb-samples.mjs";
+import { F32_DEFAULT_NANS, canonicalHalfSidecar, halfLeafBlocksHash, nativeQuantizedMatches } from "./lib/native-platform.mjs";
 
 const T = await import("../packages/vdb/dist/tools/index.js");
 const { readLeafQuantum } = await import("../packages/vdb/dist/tools/cpu/read-value.js");
-const { vdbReadValueF32Cpu } = await import("../packages/vdb/dist/tools/cpu/march.js");
+const { vdbReadValueF32Cpu, treeNodes } = await import("../packages/vdb/dist/tools/cpu/march.js");
 const B = await import("../packages/vdb/dist/tools/nanovdb/bytes.js");
 const { VEC3F_LAYOUT } = B;
 const COARSE = await import("../packages/vdb/test/tools/fixtures/native-probes/coarse-first-source.mjs");
@@ -266,8 +267,34 @@ async function sectionHalf(tools) {
     [path.join(edge, "half_edge"), path.join(FIXTURES, "half", "half_edge")],
   ];
   for (const [fresh, fixture] of pairs) {
-    const same = Buffer.compare(await readFile(`${fresh}.sidecar.json`), await readFile(`${fixture}.sidecar.json`)) === 0;
-    checks.push({ sidecar: path.relative(ROOT, `${fixture}.sidecar.json`), identical: same, passed: same });
+    const freshText = await readFile(`${fresh}.sidecar.json`);
+    const fixtureText = await readFile(`${fixture}.sidecar.json`);
+    const identical = Buffer.compare(freshText, fixtureText) === 0;
+    const check = { sidecar: path.relative(ROOT, `${fixture}.sidecar.json`), identical };
+    let same = identical;
+    if (!identical) {
+      // Issue #34: half_edge's +-inf nodes have NaN ave/stddev, whose bits are the CPU's default NaN (arm64
+      // 0x7fc00000, x86_64 0xffc00000), so a Linux x86_64 bake differs from the committed (macOS arm64) sidecar
+      // there and in leafBlocksFnv1a, which hashes those bytes. Compare with every NaN canonical; the committed
+      // hash must be the fresh leaves' hash with their NaNs as one of the two default NaNs (after proving our
+      // hash reproduces native's on the raw fresh bytes).
+      const freshJson = JSON.parse(freshText.toString("utf8"));
+      const fixtureJson = JSON.parse(fixtureText.toString("utf8"));
+      const image = T.NvdbFile.fromArrayBuffer(toBuffer(await readFile(`${fresh}.nvdb`))).gridImage(0);
+      const bytes = new Uint8Array(image.buffer, image.byteOffset, image.byteLength);
+      const leaves = treeNodes(image).filter((n) => n.level === 0).map((n) => n.address);
+      const hashOk = halfLeafBlocksHash(bytes, leaves) === freshJson.native.leafBlocksFnv1a;
+      const committedHashOk = F32_DEFAULT_NANS.some(
+        (nanBits) => halfLeafBlocksHash(bytes, leaves, { nanBits }) === fixtureJson.native.leafBlocksFnv1a,
+      );
+      const sameStats = JSON.stringify(canonicalHalfSidecar(freshJson)) === JSON.stringify(canonicalHalfSidecar(fixtureJson));
+      check.identicalUpToNanBits = hashOk && committedHashOk && sameStats;
+      if (!hashOk) check.error = "our leafBlocksFnv1a of the fresh .nvdb differs from native's";
+      else if (!committedHashOk) check.error = "leafBlocksFnv1a differs beyond NaN bits";
+      same = check.identicalUpToNanBits;
+    }
+    check.passed = same;
+    checks.push(check);
     // The grids themselves are git-ignored fixtures (pnpm fixtures:bake-half): install them for the tests.
     if (same) {
       await mkdir(path.dirname(fixture), { recursive: true });
@@ -479,8 +506,7 @@ async function nativeCoarseFirst(tools, file, probes) {
       const got = T.vdbReadValueCpu(image, p.ijk);
       // Quantized grids: nvdb_probe (built -ffp-contract=off) decodes code * quantum + minimum unfused in f32
       // (vdbReadValueF32Cpu, the WGSL twin); nanoToOpenVDB in the cmake build fuses it (fround of the f64 value).
-      const want = Math.fround(p.value);
-      const okValue = Math.fround(got.value) === want || vdbReadValueF32Cpu(image, p.ijk) === want;
+      const okValue = nativeQuantizedMatches(p.value, got.value, vdbReadValueF32Cpu(image, p.ijk));
       if (!okValue || got.active !== p.active) mismatches.push(`${g.name} ${p.ijk}: native ${p.value}/${p.active}, ours ${got.value}/${got.active}`);
     }
     const vg = converted.grids.find((x) => x.name === g.name);
@@ -496,7 +522,10 @@ async function nativeCoarseFirst(tools, file, probes) {
         active++;
         const ijk = [leaf.origin[0] + (n >> 6), leaf.origin[1] + ((n >> 3) & 7), leaf.origin[2] + (n & 7)];
         const got = T.vdbReadValueCpu(image, ijk);
-        if (!got.active || Math.fround(got.value) !== leaf.values[n]) mismatches.push(`${g.name} ${ijk}: .vdb ${leaf.values[n]}, ours ${got.value}`);
+        // nanovdb_convert decodes quantized grids in f32, fused on arm64 and unfused on x86_64 (issue #34):
+        // either rounding is native's, anything else is a mismatch.
+        const okValue = nativeQuantizedMatches(leaf.values[n], got.value, vdbReadValueF32Cpu(image, ijk));
+        if (!got.active || !okValue) mismatches.push(`${g.name} ${ijk}: .vdb ${leaf.values[n]}, ours ${got.value}`);
       }
     }
     if (BigInt(active) !== vg.activeVoxelCount || active !== Number(nativeGrid.activeVoxelCount)) mismatches.push(`${g.name}: active counts differ`);

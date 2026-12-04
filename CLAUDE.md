@@ -291,6 +291,12 @@ From v1; details in docs/archive/handoffs/.
 - Node stats are GridStats' f64 Welford (K7.H1) and depend on the order: leaf voxels by offset, a node's active tiles then
   its children by slot, the root table in order. A stats change that leaves f32 results equal on the fixtures can still
   be wrong (f32 rounding hides most f64 differences): test the f64 accumulator (`stats-welford.test.ts` has a C++-literal oracle).
+- Native parity on Linux x86_64 vs macOS arm64 (issue #34): native's quantized decode `code * quantum + minimum` is FUSED
+  in the arm64 cmake build and UNFUSED on x86_64 (no FMA in the baseline ISA), so compare native values with
+  `nativeQuantizedMatches` (either rounding), never `Math.fround(f64)` alone. Arithmetic NaNs (inf − inf in GridStats) are
+  0x7fc00000 on arm64 and 0xffc00000 on x86_64: a sidecar that prints f32 bits of NaN stats (half_edge) or hashes them
+  differs by platform; compare with NaNs canonical (`scripts/lib/native-platform.mjs`). A header-only bake
+  (`bake_half.cpp`) reproduces Linux in a minute: `docker run --platform linux/amd64 gcc:14` with the nanovdb headers mounted.
 - Native NanoVDB writes Blosc with `blocksize = 1 << 18`, but Blosc enlarges a forced block size by `typesize` for split
   codecs: the frames hold 1 MiB blocks of four 256 KiB byte planes, not 256 KiB blocks.
 - The native Blosc/LZ4 checks need the v14 build (no Docker): `generators/blosc_frames.c` links `libnanovdb_blosc.a`;
