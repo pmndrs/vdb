@@ -1436,3 +1436,12 @@ From v1; details in docs/archive/handoffs/.
   procedural sky only without it (CI): the same query gives a different map locally and on CI. A check that needs the
   baked sky passes `?sky=baked`; read `info.skySource.kind` (`file` / `baked`) before comparing numbers across machines.
   The skies are git-ignored like the other fixtures: a worktree needs `fixtures/skies` linked from the main checkout.
+- K4.22a-c2: the sparse source's partial rule (`partial: true`, `vdbSrcPartialLevel0`) covers the DENSITY's level-0 read
+  only: the HDDA skip, the pyramid / node-average LODs, mask / albedo / emission and the stochastic voxel still read the
+  image (missing leaves are stand-ins there). A brick-cache miss path must call `vdbSrcPartialLevel0`, not
+  `vdbSrcLevel0`, or a missing leaf reads its stand-in. `setFallback` does not move `version` (no rebuild, no relayout);
+  the slot's `revision` moves.
+- The vendored read accessor zeroes `leaf.address` when a lookup leaves the cached leaf (`iscached0`), so after a tile
+  query the accessor never holds a stale leaf: a mutation of `vdbLeafAddress` that drops its `dim == 1` select is
+  equivalent (k4-partial uses `wgsl-helper-node` and `wgsl-tile-arrived` instead). Tiles and the background answer 0,
+  which the rule counts as arrived; at `arrived` 0 only the `l != 0u` test keeps all-tile cells on the full grid.
