@@ -216,6 +216,15 @@ export function getDim(gridWords: Uint32Array, ijk: Vec3): number {
 
 const DIM_OF_LEVEL = [1, 8, 128, 4096, 4096] as const;
 
+/**
+ * Twin of the opt-in helper `vdbLeafAddress` (K4.22a-c2): the byte offset in the image of the leaf that holds `ijk`,
+ * or 0 when `ijk` lies in a tile or the background.
+ */
+export function leafAddress(gridWords: Uint32Array, ijk: Vec3): number {
+  const path = locate(grid(gridWords), ijk);
+  return path.level === 0 ? path.leaf : 0;
+}
+
 /** Node levels: 0 leaf, 1 lower, 2 upper, 3 root. */
 export type NodeLevel = 0 | 1 | 2 | 3;
 

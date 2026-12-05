@@ -58,6 +58,10 @@ export type VDBModuleProfile = "read" | "sample" | "march" | "majorant";
  *   foreign id reads unrelated words as a tree). It reads 2 pool words (3 in a module of several types; 6 more
  *   with `outside: 'zero'`) where `vdbAccessorInit` reads 5 (15). For a kernel that cannot keep one accessor per
  *   ray; keeping one is cheaper still.
+ * - `'leafAddress'` (any profile, vendored reader; K4.22a-c2): `vdbLeafAddress(acc, ijk) -> u32`, the byte offset
+ *   in the grid's image of the leaf that holds `ijk` (the address `vdbGetDim` walks to), or 0 when `ijk` lies in a
+ *   tile or the background (0 is GridData, never a leaf). The partial-grid rule of the sparse source tests it
+ *   against the bytes that have arrived. CPU twin: `tools` `leafAddress` (internal).
  * With `reader: 'lean'` and a `cache` of `'lower'` or `'lowerLeaf'`, `'fastTrilinear'` emits `vdbSampleFast` as
  * `vdbSample` itself (its taps already are lower-node lookups), so one kernel text serves both readers.
  */
@@ -72,7 +76,8 @@ export type VDBModuleHelper =
   | "majorantGlobal"
   | "deltaTrack"
   | "ratioTrack"
-  | "accessorUnchecked";
+  | "accessorUnchecked"
+  | "leafAddress";
 
 /** Options every binding mode shares. */
 export interface VDBModuleCommonOptions {

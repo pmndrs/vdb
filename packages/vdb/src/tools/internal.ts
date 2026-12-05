@@ -592,6 +592,10 @@ export { nvdbResponseLength } from "./nvdb-stream.js";
 // source use them, K4.22a-c).
 export type { NvdbPartialGrid, NvdbStreamReaderInternalOptions } from "./nvdb-stream.js";
 export { NvdbPartialFiller } from "./nvdb-partial.js";
+// K4.22a-c2: twin of the sparse source's partial-grid rule (`partial: true`) and of the `vdbLeafAddress` helper.
+export { nvdbFileAffinesF32, nvdbPartialSampleCpu, nvdbPartialSampleDetailCpu, nvdbPartialTapsArrived } from "./cpu/partial.js";
+export type { NvdbPartialAffines, NvdbPartialSample, NvdbPartialSampleOptions } from "./cpu/partial.js";
+export { leafAddress } from "./cpu/march.js";
 export { vdbMakeFpNLeafCodec } from "./nanovdb/index.js";
 export { wvdbPrefixLength } from "./wvdb/read.js";
 // K7.C1: the LZ4 Blosc writer under `writeNvdb({ codec: 'blosc' })` (frames byte-equal to NanoVDB v14's).
