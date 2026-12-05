@@ -66,11 +66,19 @@ export {
   sparseRecordOffset,
   sparseRecordStructWgsl,
   sparseSourceWgsl,
+  // K4.22a-c2: the partial record (a field only with `partial`).
+  VDB_SPARSE_NO_FALLBACK,
+  VDB_SPARSE_PARTIAL_FIELD,
+  sparseRecordBytes,
+  sparseRecordFields,
 } from "./source/sparse-wgsl.js";
 export type { SparseBrickBindings } from "./source/sparse-wgsl.js";
 // K3.2f: the sparse source's brick cache (an internal option until the K6.T A/B).
 export { vdbSparseBrickCache, vdbSparseBrickCacheInfo } from "./source/sparse.js";
 export type { VDBSparseSourceInternalOptions, VDBSparseSourceWgslInternalOptions } from "./source/sparse.js";
+// K4.22a-c2: a partial grid's fallback (internal until the streaming A/B, issue #23).
+export { vdbSparseSetFallback } from "./source/sparse.js";
+export type { VDBSparseVolumeFallback } from "./source/sparse.js";
 // Issue #2: `wgsl()` options the kernels pass beyond the public ones (`stochastic`; internal as `densityFilter` is).
 export type { VDBVolumeSourceWgslInternalOptions } from "./source/types.js";
 export { VDBSparseBrickCache, vdbBrickFillWgsl } from "./source/brick-cache.js";

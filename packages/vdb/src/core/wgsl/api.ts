@@ -429,6 +429,17 @@ function helperFunctions(o: ApiOptions): string[] {
     return min(min((*h).next.x, (*h).next.y), min((*h).next.z, (*h).tmax));
 }`);
   }
+  if (o.helpers.includes("leafAddress")) {
+    out.push(`fn vdbLeafAddress(acc: ptr<function, VdbAccessor>, ijk: vec3i) -> u32 {
+    if !(*acc).ok {
+        return 0u;
+    }
+    var inner = (*acc).inner;
+    let dim = vdb_readaccessor_get_dim((*acc).gridType, (*acc).buf, &inner, ijk);
+    (*acc).inner = inner;
+    return select(0u, inner.leaf.address, dim == 1u);
+}`);
+  }
   // P1.16: the lean reader's own helpers (its vdbSampleFast, the unchecked init).
   if (o.reader === "lean") out.push(...leanHelperFunctions(o, carriesBBox(1, o)));
   if (o.reader !== "lean" && o.helpers.includes("fastTrilinear")) {
