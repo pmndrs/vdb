@@ -43,6 +43,7 @@ import {
   GRID_DATA_SIZE,
   assertSafeGridSize,
   checkBloscChunkSize,
+  checkZipExpansion,
   decodeBloscChunk,
   decodeCString,
   finishGridRecord,
@@ -53,10 +54,13 @@ import {
   readFileHeader,
   readFileMetaData,
   validateGridType,
+  withBloscErrors,
   type NvdbGridMetadata,
   type ParsedFileMetaData,
 } from "./nvdb-file.js";
 import { NvdbPartialFiller, nvdbPartialHeaderBytes, nvdbPartialSupported } from "./nvdb-partial.js";
+import { ZlibInflateStream } from "./vdb/inflate.js";
+import { BloscFrameStream } from "./vdb/blosc.js";
 
 export { NvdbFormatError };
 
@@ -157,9 +161,13 @@ export interface NvdbPartialGrid {
 export interface NvdbStreamReaderInternalOptions extends NvdbStreamReaderOptions {
   /**
    * Emit {@link NvdbPartialGrid} events through `onPartialGrid`: at the end of a
-   * `push` that left a codec-NONE FLOAT grid with its internal nodes in and some
-   * leaves missing, one event for that grid (the push's complete grids still come
-   * back from `push`). Other codecs and grid types emit no partial events.
+   * `push` that left a FLOAT grid with its internal nodes in, some leaves missing
+   * and more of it decoded than at the last event, one event for that grid (the
+   * push's complete grids still come back from `push`). Every codec: NONE as
+   * bytes arrive, ZIP as the incremental inflate's output advances (K4.22a-c4:
+   * with this option ZIP grids decode through `ZlibInflateStream`, which also
+   * checks the Adler-32), BLOSC as each Blosc block of a chunk completes. Other
+   * grid types emit no partial events.
    */
   partialGrids?: boolean;
   /** Receives partial grids; called before `push` returns. */
@@ -228,9 +236,16 @@ export class NvdbStreamReader {
   #nextMeta: ParsedFileMetaData | null = null;
   #gridInSegment = 0;
   #received = 0;
-  /** BLOSC: the grid image being filled chunk by chunk, and how much of it is decoded. */
+  /** BLOSC (and ZIP with partial events): the grid image being decoded into, and how much of it is decoded. */
   #gridBuffer: Uint8Array | null = null;
   #gridFilled = 0;
+  /** ZIP with partial events: the incremental inflate of the current grid's payload (K4.22a-c4). */
+  #inflater: ZlibInflateStream | null = null;
+  /** BLOSC with partial events: the current chunk's block-by-block decoder and where its output starts. */
+  #bloscFrame: BloscFrameStream | null = null;
+  #chunkStart = 0;
+  /** Decoded bytes of the current grid at its last partial event (-1: none yet). */
+  #lastPartial = -1;
   #segments = 0;
   #emitted = 0;
   #failed: Error | null = null;
@@ -311,6 +326,7 @@ export class NvdbStreamReader {
         at += take;
         this.#received += take;
         if (this.#filled === this.#target.byteLength) this.#advance(out);
+        else if (take > 0) this.#decodeSome();
       }
       // A zero-length target (an empty name) completes without bytes.
       while (this.#target.byteLength === 0 && this.#filled === 0 && this.#phase !== "header") this.#advance(out);
@@ -324,26 +340,63 @@ export class NvdbStreamReader {
     return out;
   }
 
-  /** The partial event of the grid being filled, or null (K4.22a-c1). */
+  /** Decodes what a payload that is not complete yet allows (ZIP and BLOSC with partial events, K4.22a-c4). */
+  #decodeSome(): void {
+    if (this.#phase === "grid" && this.#inflater) {
+      this.#gridFilled = this.#inflate(false);
+    } else if (this.#phase === "bloscChunk" && this.#bloscFrame) {
+      const { name } = this.#pending[this.#gridInSegment]!;
+      const index = this.#segmentFirst() + this.#gridInSegment;
+      const frame = this.#bloscFrame;
+      this.#gridFilled = this.#chunkStart + withBloscErrors(() => frame.push(this.#target, this.#filled), index, name);
+    }
+  }
+
+  /** Feeds the ZIP payload bytes in so far to the inflater; `last`: they are all in, so the stream must be complete. */
+  #inflate(last: boolean): number {
+    const { name } = this.#pending[this.#gridInSegment]!;
+    const index = this.#segmentFirst() + this.#gridInSegment;
+    const z = this.#inflater!;
+    try {
+      const n = z.push(this.#target, this.#filled);
+      if (last) z.finish();
+      return n;
+    } catch (err) {
+      throw new NvdbFormatError(`NvdbFile: failed to inflate ZIP-compressed grid #${index} ("${name}"): ${(err as Error).message}`);
+    }
+  }
+
+  /** The partial event of the grid being filled, or null (K4.22a-c1; ZIP and BLOSC since K4.22a-c4). */
   #partialEvent(): NvdbPartialGrid | null {
-    if (this.#phase !== "grid" || this.#codec !== NvdbCodec.NONE || this.#noPartial) return null;
+    if (this.#noPartial) return null;
+    let buffer: Uint8Array;
+    let filled: number;
+    if (this.#phase === "grid" && this.#codec === NvdbCodec.NONE) {
+      buffer = this.#target;
+      filled = this.#filled;
+    } else if ((this.#phase === "grid" && this.#inflater) || ((this.#phase === "bloscPrefix" || this.#phase === "bloscChunk") && this.#gridBuffer)) {
+      buffer = this.#gridBuffer!;
+      filled = this.#gridFilled;
+    } else return null;
+    if (filled === this.#lastPartial) return null;
     const index = this.#segmentFirst() + this.#gridInSegment;
     const { meta, name } = this.#pending[this.#gridInSegment]!;
     if (!this.#filler) {
-      if (this.#filled < nvdbPartialHeaderBytes()) return null;
+      if (filled < nvdbPartialHeaderBytes()) return null;
       const label = `grid #${index} ("${name}")`;
       // A grid type without stand-in leaves, or no leaves: never partial. Otherwise wait for the leaf array.
       if (!nvdbPartialSupported(meta.gridTypeId)) {
         this.#noPartial = true;
         return null;
       }
-      this.#filler = NvdbPartialFiller.tryCreate(this.#target, this.#filled, meta.gridTypeId, label);
+      this.#filler = NvdbPartialFiller.tryCreate(buffer, filled, meta.gridTypeId, label);
       if (!this.#filler) return null;
     }
-    const { arrived, leavesArrived } = this.#filler.fill(this.#filled);
+    const { arrived, leavesArrived } = this.#filler.fill(filled);
+    this.#lastPartial = filled;
     if (leavesArrived === this.#filler.leafCount) return null;
     const { baseName, lod } = parseNvdbLodName(name);
-    const t = this.#target;
+    const t = buffer;
     return {
       partial: true,
       index,
@@ -484,6 +537,13 @@ export class NvdbStreamReader {
               `${meta.gridSize}-byte grid (zlib's bound is ${bound}).`,
           );
         }
+        if (this.#onPartial) {
+          // Partial events: inflate as the payload arrives, into the grid's own buffer (K4.22a-c4).
+          checkZipExpansion(size, meta.gridSize, this.#segmentFirst() + this.#gridInSegment, name);
+          this.#gridBuffer = new Uint8Array(meta.gridSize);
+          this.#gridFilled = 0;
+          this.#inflater = new ZlibInflateStream(this.#gridBuffer);
+        }
         this.#expect("grid", new Uint8Array(size));
         return;
       }
@@ -492,6 +552,11 @@ export class NvdbStreamReader {
         const index = this.#segmentFirst() + this.#gridInSegment;
         const size = Number(new DataView(this.#scratch.buffer, 0, ZIP_PREFIX).getBigUint64(0, true));
         checkBloscChunkSize(size, this.#gridBuffer!.byteLength - this.#gridFilled, index, name);
+        if (this.#onPartial) {
+          // Partial events: decode the chunk block by block as it arrives (K4.22a-c4).
+          this.#chunkStart = this.#gridFilled;
+          this.#bloscFrame = new BloscFrameStream(this.#gridBuffer!.subarray(this.#gridFilled), size);
+        }
         this.#expect("bloscChunk", new Uint8Array(size));
         return;
       }
@@ -499,7 +564,15 @@ export class NvdbStreamReader {
         const { name } = this.#pending[this.#gridInSegment]!;
         const index = this.#segmentFirst() + this.#gridInSegment;
         const grid = this.#gridBuffer!;
-        this.#gridFilled += decodeBloscChunk(this.#target, grid.subarray(this.#gridFilled), index, name);
+        const frame = this.#bloscFrame;
+        if (frame) {
+          // The whole frame is in: every block decodes (the checks of decodeBloscChunk, block by block).
+          const n = withBloscErrors(() => frame.push(this.#target, this.#filled), index, name);
+          if (!frame.done) throw new NvdbFormatError(`NvdbFile: BLOSC grid #${index} ("${name}") has a chunk whose blocks do not all decode.`);
+          if (n < 1) throw new NvdbFormatError(`NvdbFile: BLOSC grid #${index} ("${name}") has a chunk that decodes to 0 bytes.`);
+          this.#bloscFrame = null;
+          this.#gridFilled = this.#chunkStart + n;
+        } else this.#gridFilled += decodeBloscChunk(this.#target, grid.subarray(this.#gridFilled), index, name);
         if (this.#gridFilled < grid.byteLength) {
           this.#expect("bloscPrefix", this.#scratch.subarray(0, ZIP_PREFIX));
           return;
@@ -511,6 +584,14 @@ export class NvdbStreamReader {
       case "grid": {
         const { meta, name } = this.#pending[this.#gridInSegment]!;
         const index = this.#segmentFirst() + this.#gridInSegment;
+        if (this.#inflater) {
+          this.#inflate(true);
+          const grid = this.#gridBuffer!;
+          this.#inflater = null;
+          this.#gridBuffer = null;
+          this.#finishGrid(out, grid);
+          return;
+        }
         this.#finishGrid(out, this.#codec === NvdbCodec.ZIP ? inflateZipGrid(this.#target, meta.gridSize, index, name) : this.#target);
         return;
       }
@@ -540,6 +621,10 @@ export class NvdbStreamReader {
     const { meta } = this.#pending[this.#gridInSegment]!;
     this.#filler = null;
     this.#noPartial = false;
+    this.#lastPartial = -1;
+    this.#inflater = null;
+    this.#bloscFrame = null;
+    this.#gridBuffer = null;
     if (this.#codec === NvdbCodec.ZIP) this.#expect("zipPrefix", this.#scratch.subarray(0, ZIP_PREFIX));
     else if (this.#codec === NvdbCodec.BLOSC) {
       // gridSize was checked against maxGridBytes with its FileMetaData; chunks decode into this.

@@ -318,6 +318,352 @@ function adler32(data: Uint8Array): number {
   return ((b << 16) | a) >>> 0;
 }
 
+/** Thrown inside {@link ZlibInflateStream} when the input so far ends mid-item; never escapes it. */
+const NEED_INPUT: unique symbol = Symbol("inflate: need input");
+
+/** Lookup bits of the fast Huffman tables; longer codes take the canonical walk. */
+const LUT_BITS = 9;
+
+interface FastTable extends HuffTable {
+  /** Indexed by the next LUT_BITS input bits (LSB first): (symbol << 4) | code length, or -1 for a longer code. */
+  lut: Int32Array;
+}
+
+function reverseBits(code: number, len: number): number {
+  let r = 0;
+  for (let i = 0; i < len; i++) {
+    r = (r << 1) | (code & 1);
+    code >>>= 1;
+  }
+  return r;
+}
+
+function buildFast(lengths: ArrayLike<number>): FastTable {
+  const table = buildHuffman(lengths) as FastTable;
+  const lut = new Int32Array(1 << LUT_BITS).fill(-1);
+  // Canonical codes, in (length, symbol) order (RFC 1951 §3.2.2).
+  let code = 0;
+  let index = 0;
+  for (let len = 1; len <= MAX_BITS; len++) {
+    const count = table.counts[len]!;
+    for (let k = 0; k < count; k++, code++) {
+      const sym = table.symbols[index + k]!;
+      if (len <= LUT_BITS) {
+        const rev = reverseBits(code, len);
+        for (let fill = rev; fill < 1 << LUT_BITS; fill += 1 << len) lut[fill] = (sym << 4) | len;
+      }
+    }
+    index += count;
+    code <<= 1;
+  }
+  table.lut = lut;
+  return table;
+}
+
+let fixedFast: { litLen: FastTable; dist: FastTable } | undefined;
+
+const enum Mode {
+  ZlibHeader,
+  BlockHeader,
+  Stored,
+  Huffman,
+  Trailer,
+  Done,
+}
+
+/**
+ * Incremental zlib (RFC 1950) decoder into a fixed output buffer (K4.22a-c4).
+ *
+ * The compressed bytes accumulate in one buffer (the caller's: `push(input,
+ * available)` says how many bytes of it are in); every call decodes as far as
+ * those bytes allow and stops at the last whole item (a literal, a match, a
+ * block header, a stored run), so `produced` advances with the input and the
+ * work per call is the new bytes plus at most one block header re-read. The
+ * output buffer is the whole decoded stream, so it is also the LZ77 window:
+ * nothing is copied. Bytes of `output` past `produced` are never read, so a
+ * caller may write there between calls (stand-in leaves, K4.22a-c1); bytes
+ * below it must stay as decoded.
+ *
+ * `finish()` checks the stream ended exactly at `output.length` bytes with a
+ * matching Adler-32 (zlib's `uncompress` checks it; fflate does not). Trailing
+ * bytes after the Adler-32 are ignored, as fflate's `unzlibSync` ignores them.
+ */
+export class ZlibInflateStream {
+  readonly #out: Uint8Array;
+  #in: Uint8Array = new Uint8Array(0);
+  #avail = 0;
+  #pos = 0;
+  #bitBuf = 0;
+  #bitCount = 0;
+  #len = 0;
+  #mode: Mode = Mode.ZlibHeader;
+  #final = false;
+  #stored = 0;
+  #litLen: FastTable | null = null;
+  #dist: FastTable | null = null;
+  #adler = 0;
+  #cpPos = 0;
+  #cpBitBuf = 0;
+  #cpBitCount = 0;
+
+  /** @param output The decoded stream's buffer, exactly its expected size. */
+  constructor(output: Uint8Array) {
+    this.#out = output;
+  }
+
+  /** Decoded bytes so far (a prefix of `output`). */
+  get produced(): number {
+    return this.#len;
+  }
+
+  /** True once the final block and the Adler-32 trailer were read. */
+  get done(): boolean {
+    return this.#mode === Mode.Done;
+  }
+
+  /**
+   * Decodes what the first `available` bytes of `input` allow. `input` must be
+   * the same buffer (or hold the same bytes) on every call, `available` must
+   * not go down.
+   */
+  push(input: Uint8Array, available: number = input.length): number {
+    if (available < this.#avail || available > input.length) {
+      throw new VdbFormatError(`inflate: available input went from ${this.#avail} to ${available} (buffer ${input.length})`);
+    }
+    this.#in = input;
+    this.#avail = available;
+    try {
+      for (;;) {
+        this.#commit();
+        switch (this.#mode) {
+          case Mode.ZlibHeader: {
+            const cmf = this.#byte();
+            const flg = this.#byte();
+            if ((cmf & 0x0f) !== 8) throw new VdbFormatError(`zlib: unsupported compression method ${cmf & 0x0f} (expected 8/deflate)`);
+            if (((cmf << 8) + flg) % 31 !== 0) throw new VdbFormatError("zlib: header checksum (FCHECK) failed");
+            if (flg & 0x20) throw new VdbFormatError("zlib: preset dictionaries (FDICT) are not supported");
+            this.#mode = Mode.BlockHeader;
+            break;
+          }
+          case Mode.BlockHeader: {
+            if (this.#final) {
+              this.#mode = Mode.Trailer;
+              break;
+            }
+            const final = this.#bits(1) === 1;
+            const type = this.#bits(2);
+            if (type === 0) {
+              this.#align();
+              const len = this.#byte() | (this.#byte() << 8);
+              const nlen = this.#byte() | (this.#byte() << 8);
+              if ((len ^ 0xffff) !== nlen) throw new VdbFormatError("inflate: stored-block length/~length mismatch");
+              this.#stored = len;
+              this.#mode = Mode.Stored;
+            } else if (type === 1) {
+              fixedFast ??= {
+                litLen: buildFast(Array.from({ length: 288 }, (_, i) => (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8))),
+                dist: buildFast(new Uint8Array(30).fill(5)),
+              };
+              this.#litLen = fixedFast.litLen;
+              this.#dist = fixedFast.dist;
+              this.#mode = Mode.Huffman;
+            } else if (type === 2) {
+              this.#readDynamic();
+              this.#mode = Mode.Huffman;
+            } else {
+              throw new VdbFormatError(`inflate: invalid block type ${type}`);
+            }
+            this.#final = final;
+            break;
+          }
+          case Mode.Stored: {
+            const n = Math.min(this.#stored, this.#avail - this.#pos);
+            if (n > 0) {
+              this.#reserve(n);
+              this.#out.set(this.#in.subarray(this.#pos, this.#pos + n), this.#len);
+              this.#len += n;
+              this.#pos += n;
+              this.#stored -= n;
+            }
+            if (this.#stored === 0) this.#mode = Mode.BlockHeader;
+            else {
+              this.#commit(); // the bytes copied so far stay copied
+              throw NEED_INPUT;
+            }
+            break;
+          }
+          case Mode.Huffman:
+            this.#huffman();
+            this.#mode = Mode.BlockHeader;
+            break;
+          case Mode.Trailer: {
+            this.#align();
+            const a = ((this.#byte() << 24) | (this.#byte() << 16) | (this.#byte() << 8) | this.#byte()) >>> 0;
+            this.#adler = a;
+            this.#mode = Mode.Done;
+            return this.#len;
+          }
+          case Mode.Done:
+            return this.#len;
+        }
+      }
+    } catch (err) {
+      if (err !== NEED_INPUT) throw err;
+      // Back to the start of the item that did not fit (its output was not written yet).
+      this.#pos = this.#cpPos;
+      this.#bitBuf = this.#cpBitBuf;
+      this.#bitCount = this.#cpBitCount;
+      return this.#len;
+    }
+  }
+
+  /** Checks that the stream is complete, filled `output` exactly and matches its Adler-32. */
+  finish(): void {
+    if (this.#mode !== Mode.Done) {
+      throw new VdbFormatError(`inflate: the compressed data ended after ${this.#len} of ${this.#out.length} output bytes`);
+    }
+    if (this.#len !== this.#out.length) {
+      throw new VdbFormatError(`inflate: the stream decoded to ${this.#len} bytes, expected ${this.#out.length}`);
+    }
+    const actual = adler32(this.#out);
+    if (actual !== this.#adler) {
+      throw new VdbFormatError(
+        `zlib: Adler-32 checksum mismatch (expected ${this.#adler.toString(16)}, got ${actual.toString(16)}) — decompressed output is likely corrupt`,
+      );
+    }
+  }
+
+  #byte(): number {
+    if (this.#pos >= this.#avail) throw NEED_INPUT;
+    return this.#in[this.#pos++]!;
+  }
+
+  #bits(n: number): number {
+    while (this.#bitCount < n) {
+      this.#bitBuf |= this.#byte() << this.#bitCount;
+      this.#bitCount += 8;
+    }
+    const v = this.#bitBuf & ((1 << n) - 1);
+    this.#bitBuf >>>= n;
+    this.#bitCount -= n;
+    return v;
+  }
+
+  #reserve(n: number): void {
+    if (this.#len + n > this.#out.length) {
+      throw new VdbFormatError(`inflate: output exceeds the expected ${this.#out.length} bytes`);
+    }
+  }
+
+  /** One Huffman symbol: the lookup table when LUT_BITS bits are in, else the canonical walk bit by bit. */
+  #symbol(t: FastTable): number {
+    while (this.#bitCount < LUT_BITS && this.#pos < this.#avail) {
+      this.#bitBuf |= this.#in[this.#pos++]! << this.#bitCount;
+      this.#bitCount += 8;
+    }
+    if (this.#bitCount >= LUT_BITS) {
+      const e = t.lut[this.#bitBuf & ((1 << LUT_BITS) - 1)]!;
+      if (e >= 0) {
+        const len = e & 15;
+        this.#bitBuf >>>= len;
+        this.#bitCount -= len;
+        return e >> 4;
+      }
+    }
+    let code = 0;
+    let first = 0;
+    let index = 0;
+    for (let len = 1; len <= MAX_BITS; len++) {
+      code |= this.#bits(1);
+      const count = t.counts[len]!;
+      if (code - first < count) return t.symbols[index + (code - first)]!;
+      index += count;
+      first += count;
+      first <<= 1;
+      code <<= 1;
+    }
+    throw new VdbFormatError("inflate: invalid Huffman code");
+  }
+
+  /** Decodes items of the current Huffman block up to its end-of-block code; commits after each item. */
+  #huffman(): void {
+    const out = this.#out;
+    const litLen = this.#litLen!;
+    const dist = this.#dist!;
+    for (;;) {
+      const sym = this.#symbol(litLen);
+      if (sym < 256) {
+        this.#reserve(1);
+        out[this.#len++] = sym;
+      } else if (sym === 256) {
+        return;
+      } else {
+        const li = sym - 257;
+        if (li >= LENGTH_BASE.length) throw new VdbFormatError(`inflate: invalid length symbol ${sym}`);
+        const length = LENGTH_BASE[li]! + this.#bits(LENGTH_EXTRA[li]!);
+        const dsym = this.#symbol(dist);
+        if (dsym >= DIST_BASE.length) throw new VdbFormatError(`inflate: invalid distance symbol ${dsym}`);
+        const distance = DIST_BASE[dsym]! + this.#bits(DIST_EXTRA[dsym]!);
+        if (distance > this.#len) throw new VdbFormatError(`inflate: back-reference distance ${distance} exceeds output so far`);
+        this.#reserve(length);
+        let src = this.#len - distance;
+        let dst = this.#len;
+        if (distance >= length) out.copyWithin(dst, src, src + length);
+        else for (let i = 0; i < length; i++) out[dst++] = out[src++]!;
+        this.#len += length;
+      }
+      // Commit: the next symbol starts here.
+      this.#commit();
+    }
+  }
+
+  /** Marks the current state as the rollback point: everything before it is decoded and written. */
+  #commit(): void {
+    this.#cpPos = this.#pos;
+    this.#cpBitBuf = this.#bitBuf;
+    this.#cpBitCount = this.#bitCount;
+  }
+
+  /** Drops the bits of the partial byte; whole bytes the bit buffer read ahead go back to the input. */
+  #align(): void {
+    this.#pos -= this.#bitCount >> 3;
+    this.#bitBuf = 0;
+    this.#bitCount = 0;
+  }
+
+  #readDynamic(): void {
+    const hlit = this.#bits(5) + 257;
+    const hdist = this.#bits(5) + 1;
+    const hclen = this.#bits(4) + 4;
+    if (hlit > 286 || hdist > 30) throw new VdbFormatError(`inflate: too many length/distance codes (${hlit}/${hdist})`);
+    const clLengths = new Uint8Array(19);
+    for (let i = 0; i < hclen; i++) clLengths[CL_ORDER[i]!] = this.#bits(3);
+    const clTable = buildFast(clLengths);
+    const lengths = new Uint8Array(hlit + hdist);
+    let i = 0;
+    while (i < lengths.length) {
+      const sym = this.#symbol(clTable);
+      if (sym < 16) lengths[i++] = sym;
+      else {
+        let repeat: number;
+        let value = 0;
+        if (sym === 16) {
+          if (i === 0) throw new VdbFormatError("inflate: repeat code with no previous length");
+          repeat = this.#bits(2) + 3;
+          value = lengths[i - 1]!;
+        } else if (sym === 17) repeat = this.#bits(3) + 3;
+        else if (sym === 18) repeat = this.#bits(7) + 11;
+        else throw new VdbFormatError(`inflate: invalid code-length symbol ${sym}`);
+        if (i + repeat > lengths.length) throw new VdbFormatError("inflate: code-length repeat overruns the table");
+        lengths.fill(value, i, i + repeat);
+        i += repeat;
+      }
+    }
+    this.#litLen = buildFast(lengths.subarray(0, hlit));
+    this.#dist = buildFast(lengths.subarray(hlit));
+  }
+}
+
 /** zlib (RFC 1950) decompression: 2-byte header + DEFLATE stream + Adler-32. */
 export function inflateZlib(data: Uint8Array, maxOut: number = DEFAULT_MAX_OUT): Uint8Array {
   if (data.length < 6) throw new VdbFormatError("zlib: stream too short to contain a header/trailer");

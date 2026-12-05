@@ -503,9 +503,20 @@ function innerMessage(err: Error): string {
  * chunk is rejected; a frame claiming more than `dest` holds fails before decoding.
  */
 export function decodeBloscChunk(frame: Uint8Array, dest: Uint8Array, i: number, name: string): number {
-  let n: number;
+  const n = withBloscErrors(() => decompressBloscInto(frame, dest, frame.length), i, name);
+  if (n < 1) {
+    throw new NvdbFormatError(`NvdbFile: BLOSC grid #${i} ("${name}") has a chunk that decodes to 0 bytes.`);
+  }
+  return n;
+}
+
+/**
+ * Runs a Blosc decode of grid `i` and rethrows its errors in `.nvdb` terms: `VDBUnsupportedError` for an
+ * unsupported frame, `NvdbFormatError` for a malformed one (K4.22a-c4 shares it with the per-block decoder).
+ */
+export function withBloscErrors<T>(decode: () => T, i: number, name: string): T {
   try {
-    n = decompressBloscInto(frame, dest, frame.length);
+    return decode();
   } catch (err) {
     if (err instanceof VDBUnsupportedError) {
       throw new VDBUnsupportedError(`NvdbFile: BLOSC grid #${i} ("${name}"): ${innerMessage(err)}`);
@@ -515,10 +526,19 @@ export function decodeBloscChunk(frame: Uint8Array, dest: Uint8Array, i: number,
     }
     throw err;
   }
-  if (n < 1) {
-    throw new NvdbFormatError(`NvdbFile: BLOSC grid #${i} ("${name}") has a chunk that decodes to 0 bytes.`);
+}
+
+/**
+ * The 1032:1 bound of {@link inflateZipGrid}: deflate cannot expand more, so a larger `gridSize` for a
+ * `compressedSize`-byte payload is a lie, rejected before the grid is allocated.
+ */
+export function checkZipExpansion(compressedSize: number, gridSize: number, i: number, name: string): void {
+  if (gridSize > compressedSize * 1032 + 64) {
+    throw new NvdbFormatError(
+      `NvdbFile: ZIP grid #${i} ("${name}") declares ${gridSize} bytes but its ${compressedSize}-byte payload ` +
+        `cannot inflate to more than ${compressedSize * 1032 + 64} (deflate expands at most 1032:1) — the file's metadata is untrustworthy.`,
+    );
   }
-  return n;
 }
 
 /**
@@ -572,12 +592,7 @@ function readBloscGrid(
 export function inflateZipGrid(compressed: Uint8Array, gridSize: number, i: number, name: string): Uint8Array {
   // Cap the declared size before allocating: deflate cannot expand more than 1032:1, so a gridSize beyond
   // that bound for this payload is a lie (a tiny file declaring a huge grid would otherwise allocate it).
-  if (gridSize > compressed.byteLength * 1032 + 64) {
-    throw new NvdbFormatError(
-      `NvdbFile: ZIP grid #${i} ("${name}") declares ${gridSize} bytes but its ${compressed.byteLength}-byte payload ` +
-        `cannot inflate to more than ${compressed.byteLength * 1032 + 64} (deflate expands at most 1032:1) — the file's metadata is untrustworthy.`,
-    );
-  }
+  checkZipExpansion(compressed.byteLength, gridSize, i, name);
   const outBound = new Uint8Array(gridSize + 1);
   let decompressed: Uint8Array;
   try {

@@ -177,70 +177,176 @@ function checkBloscHeader(frame: Uint8Array, maxBytes: number, expectedCbytes: n
 
 /** Decodes every block of a compressed (not memcpy'd) frame into `out`, which is exactly `nbytes` long. */
 function decodeBlocks(frame: Uint8Array, header: BloscHeader, out: Uint8Array): void {
-  const { flags, typesize, nbytes, blocksize, cbytes } = header;
-  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-  const codec = (flags >> 5) & 0x7;
+  const plan = blockPlan(frame, header);
+  for (let b = 0; b < plan.nblocks; b++) decodeBlock(frame, plan, b, out, header.cbytes);
+}
 
+/** What the block decoder needs of a compressed frame (header fields, the block-start table's end, the scratch). */
+interface BlockPlan {
+  header: BloscHeader;
+  view: DataView;
+  codec: number;
+  nblocks: number;
+  tableEnd: number;
+  dontSplit: boolean;
+  /** Unshuffle scratch (one block, never larger than the output), or null without shuffle. */
+  scratch: Uint8Array | null;
+}
+
+function blockPlan(frame: Uint8Array, header: BloscHeader): BlockPlan {
+  const { flags, typesize, nbytes, blocksize, cbytes } = header;
   const nblocks = Math.ceil(nbytes / blocksize);
   const tableEnd = HEADER_SIZE + 4 * nblocks;
   if (tableEnd > cbytes) {
     throw new VdbFormatError(`blosc block-start table (${nblocks} blocks) does not fit in cbytes=${cbytes}`);
   }
-
   const shuffle = (flags & FLAG_SHUFFLE) !== 0 && typesize > 1;
-  const dontSplit = (flags & FLAG_DONT_SPLIT) !== 0;
-  // Never larger than the output: blocksize <= maxBytes, and a block never exceeds nbytes.
-  const scratch = shuffle ? new Uint8Array(Math.min(blocksize, nbytes)) : null;
+  return {
+    header,
+    view: new DataView(frame.buffer, frame.byteOffset, frame.byteLength),
+    codec: (flags >> 5) & 0x7,
+    nblocks,
+    tableEnd,
+    dontSplit: (flags & FLAG_DONT_SPLIT) !== 0,
+    // Never larger than the output: blocksize <= maxBytes, and a block never exceeds nbytes.
+    scratch: shuffle ? new Uint8Array(Math.min(blocksize, nbytes)) : null,
+  };
+}
 
-  for (let b = 0; b < nblocks; b++) {
-    const bstart = view.getInt32(HEADER_SIZE + 4 * b, true);
-    if (bstart < tableEnd || bstart + 4 > cbytes) {
-      throw new VdbFormatError(`blosc block-start[${b}]=${bstart} is outside [${tableEnd}, ${cbytes - 4}]`);
+/**
+ * Decodes block `b` of a compressed frame into its place in `out` (the frame's whole output) when the
+ * frame's first `available` bytes hold all of it; returns false, writing nothing, when they do not
+ * yet. The block-start table must be in (`available >= plan.tableEnd`).
+ */
+function decodeBlock(frame: Uint8Array, plan: BlockPlan, b: number, out: Uint8Array, available: number): boolean {
+  const { header, view, codec, tableEnd, scratch } = plan;
+  const { typesize, nbytes, blocksize, cbytes } = header;
+  const bstart = view.getInt32(HEADER_SIZE + 4 * b, true);
+  if (bstart < tableEnd || bstart + 4 > cbytes) {
+    throw new VdbFormatError(`blosc block-start[${b}]=${bstart} is outside [${tableEnd}, ${cbytes - 4}]`);
+  }
+  const leftover = b === plan.nblocks - 1 && nbytes % blocksize !== 0;
+  const bsize = leftover ? nbytes % blocksize : blocksize;
+  // c-blosc blosc_d: split only if the frame allows it, typesize <= MAX_SPLITS (16),
+  // the block holds >= MIN_BUFFERSIZE (128) elements, and it is not the leftover block.
+  // Frames from before the dont-split flag (c-blosc < 1.14) follow the same rule.
+  const nsplits =
+    !plan.dontSplit && typesize <= MAX_SPLITS && Math.floor(bsize / typesize) >= MIN_BUFFERSIZE && !leftover
+      ? typesize
+      : 1;
+  const neblock = bsize / nsplits;
+  if (!Number.isInteger(neblock)) {
+    throw new VdbFormatError(`blosc block ${b} of ${bsize} bytes does not divide into ${nsplits} splits`);
+  }
+  // Walk the stream sizes first: a block is decoded only once every one of its bytes is in.
+  let p = bstart;
+  for (let s = 0; s < nsplits; s++) {
+    if (p + 4 > cbytes) throw new VdbFormatError(`blosc block ${b} stream ${s} size field is outside cbytes=${cbytes}`);
+    if (p + 4 > available) return false;
+    const csize = view.getInt32(p, true);
+    p += 4;
+    if (csize < 0 || csize > cbytes - p) {
+      throw new VdbFormatError(`blosc stream size ${csize} (block ${b}, stream ${s}) runs past cbytes=${cbytes}`);
     }
-    const leftover = b === nblocks - 1 && nbytes % blocksize !== 0;
-    const bsize = leftover ? nbytes % blocksize : blocksize;
-    // c-blosc blosc_d: split only if the frame allows it, typesize <= MAX_SPLITS (16),
-    // the block holds >= MIN_BUFFERSIZE (128) elements, and it is not the leftover block.
-    // Frames from before the dont-split flag (c-blosc < 1.14) follow the same rule.
-    const nsplits =
-      !dontSplit && typesize <= MAX_SPLITS && Math.floor(bsize / typesize) >= MIN_BUFFERSIZE && !leftover
-        ? typesize
-        : 1;
-    const neblock = bsize / nsplits;
-    if (!Number.isInteger(neblock)) {
-      throw new VdbFormatError(`blosc block ${b} of ${bsize} bytes does not divide into ${nsplits} splits`);
-    }
-    const dest = out.subarray(b * blocksize, b * blocksize + bsize);
-    const target = scratch ? scratch.subarray(0, bsize) : dest;
+    if (p + csize > available) return false;
+    p += csize;
+  }
 
-    let p = bstart;
-    for (let s = 0; s < nsplits; s++) {
-      if (p + 4 > cbytes) throw new VdbFormatError(`blosc block ${b} stream ${s} size field is outside cbytes=${cbytes}`);
-      const csize = view.getInt32(p, true);
-      p += 4;
-      if (csize < 0 || csize > cbytes - p) {
-        throw new VdbFormatError(`blosc stream size ${csize} (block ${b}, stream ${s}) runs past cbytes=${cbytes}`);
+  const dest = out.subarray(b * blocksize, b * blocksize + bsize);
+  const target = scratch ? scratch.subarray(0, bsize) : dest;
+  p = bstart;
+  for (let s = 0; s < nsplits; s++) {
+    const csize = view.getInt32(p, true);
+    p += 4;
+    const src = frame.subarray(p, p + csize);
+    const part = target.subarray(s * neblock, (s + 1) * neblock);
+    if (csize === neblock) {
+      part.set(src);
+    } else if (codec === CODEC_LZ4 || codec === CODEC_BLOSCLZ) {
+      const written = codec === CODEC_LZ4 ? decompressLz4Block(src, part) : decompressBloscLzBlock(src, part);
+      if (written !== neblock) {
+        throw new VdbFormatError(`${CODEC_NAMES[codec]} stream decoded to ${written} bytes, expected ${neblock}`);
       }
-      const src = frame.subarray(p, p + csize);
-      const part = target.subarray(s * neblock, (s + 1) * neblock);
-      if (csize === neblock) {
-        part.set(src);
-      } else if (codec === CODEC_LZ4 || codec === CODEC_BLOSCLZ) {
-        const written = codec === CODEC_LZ4 ? decompressLz4Block(src, part) : decompressBloscLzBlock(src, part);
-        if (written !== neblock) {
-          throw new VdbFormatError(`${CODEC_NAMES[codec]} stream decoded to ${written} bytes, expected ${neblock}`);
-        }
-      } else {
-        const inflated = inflateZlib(src, neblock);
-        if (inflated.length !== neblock) {
-          throw new VdbFormatError(`zlib stream decoded to ${inflated.length} bytes, expected ${neblock}`);
-        }
-        part.set(inflated);
+    } else {
+      const inflated = inflateZlib(src, neblock);
+      if (inflated.length !== neblock) {
+        throw new VdbFormatError(`zlib stream decoded to ${inflated.length} bytes, expected ${neblock}`);
       }
-      p += csize;
+      part.set(inflated);
     }
+    p += csize;
+  }
 
-    if (scratch) unshuffle(scratch.subarray(0, bsize), dest, typesize);
+  if (scratch) unshuffle(scratch.subarray(0, bsize), dest, typesize);
+  return true;
+}
+
+/**
+ * Decodes one Blosc1 frame block by block as its bytes arrive (K4.22a-c4), into the start of `dest`
+ * (the output cap, as {@link decompressBloscInto}). The frame accumulates in the caller's buffer of its
+ * stored size; `push(frame, available)` decodes every block, in output order, whose bytes are all
+ * within the first `available` and returns the decoded prefix length (a memcpy'd frame advances byte by
+ * byte). Blocks are independent, so the output equals {@link decompressBloscInto}'s byte for byte;
+ * bytes of `dest` past the prefix are never read and may be written by the caller between calls.
+ */
+export class BloscFrameStream {
+  readonly #dest: Uint8Array;
+  readonly #expectedCbytes: number | undefined;
+  #header: BloscHeader | null = null;
+  #plan: BlockPlan | null = null;
+  #next = 0;
+  #decoded = 0;
+
+  /**
+   * @param dest Where the frame decodes to; its length caps `nbytes`.
+   * @param expectedCbytes The frame's stored size, which the header's `cbytes` must equal.
+   */
+  constructor(dest: Uint8Array, expectedCbytes?: number) {
+    this.#dest = dest;
+    this.#expectedCbytes = expectedCbytes;
+  }
+
+  /** Decoded bytes so far (a prefix of the frame's output). */
+  get decoded(): number {
+    return this.#decoded;
+  }
+
+  /** The frame's header once its 16 bytes are in, else null. */
+  get header(): BloscHeader | null {
+    return this.#header;
+  }
+
+  /** True once every block (or every memcpy'd byte) is decoded. */
+  get done(): boolean {
+    return this.#header !== null && this.#decoded === this.#header.nbytes;
+  }
+
+  /** Decodes what the first `available` bytes of `frame` (the whole stored frame's buffer) allow. */
+  push(frame: Uint8Array, available: number): number {
+    if (available < HEADER_SIZE) return this.#decoded;
+    if (!this.#header) {
+      // The header is checked against the frame's full stored size, as decompressBloscInto does.
+      this.#header = checkBloscHeader(frame, this.#dest.length, this.#expectedCbytes);
+      if (this.#header.nbytes !== 0 && !(this.#header.flags & FLAG_MEMCPYED)) this.#plan = blockPlan(frame, this.#header);
+    }
+    const { nbytes, blocksize, flags } = this.#header;
+    if (nbytes === 0) return 0;
+    if (flags & FLAG_MEMCPYED) {
+      const n = Math.min(nbytes, available - HEADER_SIZE);
+      if (n > this.#decoded) {
+        this.#dest.set(frame.subarray(HEADER_SIZE + this.#decoded, HEADER_SIZE + n), this.#decoded);
+        this.#decoded = n;
+      }
+      return this.#decoded;
+    }
+    const plan = this.#plan!;
+    if (available < plan.tableEnd) return this.#decoded;
+    const out = this.#dest.subarray(0, nbytes);
+    while (this.#next < plan.nblocks && decodeBlock(frame, plan, this.#next, out, available)) {
+      this.#next++;
+      this.#decoded = Math.min(nbytes, this.#next * blocksize);
+    }
+    return this.#decoded;
   }
 }
 

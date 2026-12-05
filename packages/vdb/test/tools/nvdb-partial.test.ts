@@ -215,10 +215,11 @@ describe("NvdbStreamReader partialGrids (K4.22a-c1)", () => {
     }
   }, 120_000);
 
-  it("emits nothing partial by default, for ZIP, or when one push carries the whole grid", () => {
+  it("emits nothing partial by default, or when one push carries the whole grid", () => {
     const none = new Uint8Array(writeNvdb([A, B]));
     expect(stream(none, 997, { partialGrids: false }).events.some((e) => "partial" in e)).toBe(false);
-    expect(stream(new Uint8Array(writeNvdb([A, B], { codec: "zip" })), 997).events.some((e) => "partial" in e)).toBe(false);
+    // ZIP and BLOSC emit partial events since K4.22a-c4 (nvdb-partial-codecs.test.ts).
+    expect(stream(new Uint8Array(writeNvdb([A, B], { codec: "zip" })), 997, { partialGrids: false }).events.some((e) => "partial" in e)).toBe(false);
     const whole = stream(none, none.length).events;
     expect(whole.map((e) => "partial" in e)).toEqual([false, false]);
   });

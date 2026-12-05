@@ -1442,3 +1442,12 @@ From v1; details in docs/archive/handoffs/.
   four uint16 stats): exact voxels, stats min = max = ave (V430). A stats mutation on bytes 88..94 alone cannot fail a test unless it
   reads them through `nodeStats` (a code of 0 hides a wrong quantum: `quantum: 0` is an equivalent mutant). An FpN leaf's slot is
   the gap to the next leaf's address, not `leaf_size` (96 = header only); the filler validates 32-byte spacing, not `leaf_size`.
+- K4.22a-c4: native NanoVDB and our writer put a whole BLOSC grid in ONE chunk (`MAX_SIZE` 1 GiB), so BLOSC partial events
+  come per Blosc block (1 MiB of output), not per chunk: a grid under 1 MiB, or a Float grid whose leaves all sit in the last
+  block (the coarse-first `procedural-*-blosc` full grid), gives no partial event at all. Smooth ZIP leaves compress to a
+  few KiB (procedural-zip: 45 KB file for 1.99 MB of images): one 4093-byte push can carry the whole leaf array, so test
+  partial events with small pushes (7, 509 B). Count expected BLOSC events from the frames' block ends (`bloscBlockEnds`
+  in `nvdb-partial-codecs.test.ts`): exact at 1-byte pushes, an upper bound for larger ones (a push can finish several blocks).
+- K4.22a-c4: with `partialGrids` ZIP grids decode through our `ZlibInflateStream`, which checks the Adler-32; without it they
+  go through fflate, which does not. A file with a bad Adler-32 reads without the option and fails with it. The inflater
+  rolls back with a thrown non-Error sentinel (`NEED_INPUT`): code inside it must not catch and rewrap errors.
