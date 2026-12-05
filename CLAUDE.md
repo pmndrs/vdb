@@ -1424,6 +1424,7 @@ From v1; details in docs/archive/handoffs/.
   `decodeRgbe` reads `.hdr` (`?env=<url>`); using the hosted skies needs an engine-free UltraHDR decoder (or `.hdr` copies in a
   new asset release). Demo 18's environment sampling restates K6.R2's table (tools internals are off limits to it);
   `examples/test/demo-18-environment.test.ts` keeps the two equal number for number.
+- K4.22a-c3: a partial source's brick cache drops a volume's bricks at every fallback change (`vdbSparseSetFallback`) and every image change, and the marks applied in that same update refill the pages at once (under the new `arrived`): a probe right after an event sees few misses, not the cold cache. A harness that checks the miss path needs the first event (nothing resident) or a WGSL mutation of the miss line. `vdbBrickPageCpu` returns -1 for a base voxel outside the volume's index box (the active bbox, often smaller than the dense block a test grid is built from): the sampler reads the partial rule there; indexing the table with -1 reads a header word.
 - Demo 18 `?bounds=nodes` compiles a second, vendored-reader module (`NODE_MAX_OPTIONS`) the first time it is asked for
   (`tracer.prepare(bounds)` before `trace`); it has no `majorantGlobal`, so the walk's `startWalk` is a separate WGSL snippet
   per module (`WALK_BRICKS_WGSL` / `WALK_NODE_MAX_WGSL`).
