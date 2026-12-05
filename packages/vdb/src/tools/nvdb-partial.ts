@@ -15,12 +15,26 @@
  * aside (`stash`) and put back before the next bytes are written, so the
  * buffer ends as the exact image.
  *
- * Grid types: FLOAT only in this slice (fixed-size leaves with f32 stats).
- * Others report `supported: false` and get no partial events.
+ * Grid types (K4.22a-c5): FLOAT, HALF, FP4, FP8, FP16 and FPN; others get no partial
+ * events ({@link nvdbPartialSupported}). The stand-in is a valid leaf of the grid's own type:
+ *
+ * - FLOAT: every voxel is the lower node's average, stats are the lower node's (copied).
+ * - HALF: every voxel is binary16(average) (exactly what a Half grid stores for it), min / max are
+ *   the lower node's binary16 words, ave / stddev its f32 words.
+ * - FP4 / FP8 / FP16: the leaf's own `minimum` (f32, bytes 80) is the average, every value code is
+ *   0, so every voxel decodes `0 * quantum + average`, exactly the f32 average. The four uint16
+ *   stat codes (bytes 88..94) are 0 too: they read `minimum` (min = max = ave = the average) and
+ *   dev 0. The lower node's min / max cannot be written there (a code is unsigned: it decodes at or
+ *   above `minimum`), so these stats are the stand-in's own content (V430), a tighter bound than
+ *   the lower node's that is still exact for what the leaf holds.
+ * - FPN: as Fp, with bit width 1 (flags 0). A real FpN leaf is 96 + 64 * bits bytes (bits 1..16) and
+ *   the lower node's child offsets give each address, so a leaf's slot is the gap to the next
+ *   leaf's address (the last runs to the grid's end); the 1-bit stand-in (160 bytes) fits any.
  */
 
 import { NvdbFormatError } from "./errors.js";
-import { defineNumber, gridTypeConstantsFor, gridTypeIds, type GridTypeConstants } from "./cpu/stride-tables.js";
+import { defineNumber, gridTypeConstantsForId, gridTypeIds, type GridTypeConstants } from "./cpu/stride-tables.js";
+import { vdbFloatToHalf } from "./nanovdb/half.js";
 
 const GRID_SIZE = defineNumber("PNANOVDB_GRID_SIZE");
 const TREE_SIZE = defineNumber("PNANOVDB_TREE_SIZE");
@@ -36,6 +50,21 @@ const LEAF_OFF_DIF_FLAGS = defineNumber("PNANOVDB_LEAF_OFF_BBOX_DIF_AND_FLAGS");
 const LEAF_OFF_VALUE_MASK = defineNumber("PNANOVDB_LEAF_OFF_VALUE_MASK");
 const LEAF_TABLE_COUNT = defineNumber("PNANOVDB_LEAF_TABLE_COUNT");
 
+/** Grid types that get stand-in leaves (K4.22a-c5): FLOAT, HALF, FP4, FP8, FP16, FPN. */
+export function nvdbPartialSupported(gridTypeId: number): boolean {
+  return (
+    gridTypeId === gridTypeIds.FLOAT ||
+    gridTypeId === gridTypeIds.HALF ||
+    gridTypeId === gridTypeIds.FP4 ||
+    gridTypeId === gridTypeIds.FP8 ||
+    gridTypeId === gridTypeIds.FP16 ||
+    gridTypeId === gridTypeIds.FPN
+  );
+}
+
+/** Smallest FpN leaf (1-bit values): 96 header bytes + 512 bits. */
+const FPN_MIN_LEAF = 96 + 64;
+
 /** Bytes of a grid image that must be in before the leaves can be located (up to the first leaf). */
 export function nvdbPartialHeaderBytes(): number {
   return GRID_SIZE + TREE_SIZE;
@@ -48,6 +77,8 @@ interface LeafSlot {
   origin: [number, number, number];
   /** Byte address of its lower node (stats source). */
   lower: number;
+  /** Bytes the leaf occupies (the type's fixed size, or an FpN leaf's gap to the next leaf). */
+  size: number;
 }
 
 /**
@@ -60,6 +91,7 @@ export class NvdbPartialFiller {
   readonly #grid: Uint8Array;
   readonly #view: DataView;
   readonly #c: GridTypeConstants;
+  readonly #typeId: number;
   readonly #leaves: LeafSlot[];
   /** Index of the first leaf that has not fully arrived. */
   #first = 0;
@@ -67,7 +99,8 @@ export class NvdbPartialFiller {
   #started = false;
   #stash: { at: number; bytes: Uint8Array } | null = null;
 
-  private constructor(grid: Uint8Array, c: GridTypeConstants, leafStart: number, leaves: LeafSlot[]) {
+  private constructor(grid: Uint8Array, c: GridTypeConstants, typeId: number, leafStart: number, leaves: LeafSlot[]) {
+    this.#typeId = typeId;
     this.#grid = grid;
     this.#view = new DataView(grid.buffer, grid.byteOffset, grid.byteLength);
     this.#c = c;
@@ -79,7 +112,7 @@ export class NvdbPartialFiller {
   /**
    * The filler for `grid` (a buffer of the grid's full size, `filled` bytes in),
    * or null when the internal nodes are not all in yet, the grid has no leaves,
-   * or its type has no stand-in leaf in this slice (anything but FLOAT).
+   * or its type has no stand-in leaf ({@link nvdbPartialSupported}).
    *
    * @param grid The grid's full-size buffer.
    * @param filled Bytes of it that have arrived (a prefix).
@@ -87,7 +120,7 @@ export class NvdbPartialFiller {
    * @param label Names the grid in errors.
    */
   static tryCreate(grid: Uint8Array, filled: number, gridTypeId: number, label: string): NvdbPartialFiller | null {
-    if (gridTypeId !== gridTypeIds.FLOAT) return null;
+    if (!nvdbPartialSupported(gridTypeId)) return null;
     if (filled < GRID_SIZE + TREE_SIZE) return null;
     const view = new DataView(grid.buffer, grid.byteOffset, grid.byteLength);
     const tree = GRID_SIZE;
@@ -102,8 +135,9 @@ export class NvdbPartialFiller {
     const leafStart = off(TREE_OFF_LEAF);
     const lowerStart = off(TREE_OFF_LOWER);
     if (filled < leafStart) return null;
-    const c = gridTypeConstantsFor("FLOAT");
-    if (lowerStart + lowerCount * c.lower_size > leafStart || leafStart + leafCount * c.leaf_size > grid.byteLength) {
+    const c = gridTypeConstantsForId(gridTypeId);
+    const isFpN = gridTypeId === gridTypeIds.FPN;
+    if (lowerStart + lowerCount * c.lower_size > leafStart || leafStart + leafCount * (isFpN ? FPN_MIN_LEAF : c.leaf_size) > grid.byteLength) {
       throw new NvdbFormatError(`${label}: the TreeData's lower nodes or leaves do not fit the grid (${grid.byteLength} bytes).`);
     }
     const leaves: LeafSlot[] = [];
@@ -120,10 +154,10 @@ export class NvdbPartialFiller {
           const n = w * 32 + b;
           const rel = view.getBigInt64(lower + c.lower_off_table + n * c.table_stride, true);
           const addr = lower + Number(rel);
-          if (addr < leafStart || addr + c.leaf_size > grid.byteLength || (addr - leafStart) % c.leaf_size !== 0) {
+          if (addr < leafStart || addr + (isFpN ? FPN_MIN_LEAF : c.leaf_size) > grid.byteLength || (addr - leafStart) % (isFpN ? 32 : c.leaf_size) !== 0) {
             throw new NvdbFormatError(`${label}: lower node ${i} slot ${n} points at byte ${addr}, not a leaf.`);
           }
-          leaves.push({ addr, origin: [ox + ((n >> 8) & 15) * 8, oy + ((n >> 4) & 15) * 8, oz + (n & 15) * 8], lower });
+          leaves.push({ addr, origin: [ox + ((n >> 8) & 15) * 8, oy + ((n >> 4) & 15) * 8, oz + (n & 15) * 8], lower, size: c.leaf_size });
         }
       }
     }
@@ -134,7 +168,15 @@ export class NvdbPartialFiller {
     for (let i = 1; i < leaves.length; i++) {
       if (leaves[i]!.addr === leaves[i - 1]!.addr) throw new NvdbFormatError(`${label}: two lower-node slots point at leaf byte ${leaves[i]!.addr}.`);
     }
-    return new NvdbPartialFiller(grid, c, leafStart, leaves);
+    if (isFpN) {
+      // Each leaf's size is the gap to the next one (the last: to the grid's end).
+      for (let i = 0; i < leaves.length; i++) {
+        const end = i + 1 < leaves.length ? leaves[i + 1]!.addr : grid.byteLength;
+        leaves[i]!.size = end - leaves[i]!.addr;
+        if (leaves[i]!.size < FPN_MIN_LEAF) throw new NvdbFormatError(`${label}: FpN leaf at byte ${leaves[i]!.addr} has only ${leaves[i]!.size} bytes.`);
+      }
+    }
+    return new NvdbPartialFiller(grid, c, gridTypeId, leafStart, leaves);
   }
 
   /** Puts back the real bytes of the straddling leaf; call before writing more bytes into the grid. */
@@ -152,9 +194,8 @@ export class NvdbPartialFiller {
    */
   fill(filled: number): { arrived: number; leavesArrived: number } {
     const leaves = this.#leaves;
-    const size = this.#c.leaf_size;
     let first = this.#first;
-    while (first < leaves.length && leaves[first]!.addr + size <= filled) first++;
+    while (first < leaves.length && leaves[first]!.addr + leaves[first]!.size <= filled) first++;
     this.#first = first;
     if (first === leaves.length) return { arrived: this.#grid.byteLength, leavesArrived: first };
     const straddle = leaves[first]!;
@@ -174,18 +215,32 @@ export class NvdbPartialFiller {
     const v = this.#view;
     const c = this.#c;
     const a = leaf.addr;
-    this.#grid.fill(0, a, a + c.leaf_size);
+    const lo = leaf.lower;
+    this.#grid.fill(0, a, a + leaf.size);
     v.setInt32(a + LEAF_OFF_BBOX_MIN, leaf.origin[0], true);
     v.setInt32(a + LEAF_OFF_BBOX_MIN + 4, leaf.origin[1], true);
     v.setInt32(a + LEAF_OFF_BBOX_MIN + 8, leaf.origin[2], true);
-    v.setUint32(a + LEAF_OFF_DIF_FLAGS, 0, true);
-    for (let w = 0; w < LEAF_TABLE_COUNT / 32; w++) v.setUint32(a + LEAF_OFF_VALUE_MASK + w * 4, 0, true);
-    const lo = leaf.lower;
+    // bbox dif and flags, the value mask: 0 (FpN: log2 bit width 0 = 1 bit; no active voxel).
     const ave = v.getFloat32(lo + c.lower_off_ave, true);
-    v.setFloat32(a + c.leaf_off_min, v.getFloat32(lo + c.lower_off_min, true), true);
-    v.setFloat32(a + c.leaf_off_max, v.getFloat32(lo + c.lower_off_max, true), true);
-    v.setFloat32(a + c.leaf_off_ave, ave, true);
-    v.setFloat32(a + c.leaf_off_stddev, v.getFloat32(lo + c.lower_off_stddev, true), true);
-    for (let n = 0; n < LEAF_TABLE_COUNT; n++) v.setFloat32(a + c.leaf_off_table + n * 4, ave, true);
+    const t = this.#typeId;
+    if (t === gridTypeIds.FLOAT) {
+      v.setFloat32(a + c.leaf_off_min, v.getFloat32(lo + c.lower_off_min, true), true);
+      v.setFloat32(a + c.leaf_off_max, v.getFloat32(lo + c.lower_off_max, true), true);
+      v.setFloat32(a + c.leaf_off_ave, ave, true);
+      v.setFloat32(a + c.leaf_off_stddev, v.getFloat32(lo + c.lower_off_stddev, true), true);
+      for (let n = 0; n < LEAF_TABLE_COUNT; n++) v.setFloat32(a + c.leaf_off_table + n * 4, ave, true);
+    } else if (t === gridTypeIds.HALF) {
+      v.setUint16(a + c.leaf_off_min, v.getUint16(lo + c.lower_off_min, true), true);
+      v.setUint16(a + c.leaf_off_max, v.getUint16(lo + c.lower_off_max, true), true);
+      v.setFloat32(a + c.leaf_off_ave, ave, true);
+      v.setFloat32(a + c.leaf_off_stddev, v.getFloat32(lo + c.lower_off_stddev, true), true);
+      const h = vdbFloatToHalf(ave);
+      for (let n = 0; n < LEAF_TABLE_COUNT; n++) v.setUint16(a + c.leaf_off_table + n * 2, h, true);
+    } else {
+      // Fp4 / Fp8 / Fp16 / FpN: leaf minimum (bytes 80) = the average, quantum (84) = 1, every code 0
+      // (value codes and the four uint16 stat codes, left zero by the fill above).
+      v.setFloat32(a + c.leaf_off_min - 8, ave, true);
+      v.setFloat32(a + c.leaf_off_min - 4, 1, true);
+    }
   }
 }

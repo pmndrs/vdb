@@ -1438,3 +1438,7 @@ From v1; details in docs/archive/handoffs/.
   procedural sky only without it (CI): the same query gives a different map locally and on CI. A check that needs the
   baked sky passes `?sky=baked`; read `info.skySource.kind` (`file` / `baked`) before comparing numbers across machines.
   The skies are git-ignored like the other fixtures: a worktree needs `fixtures/skies` linked from the main checkout.
+- K4.22a-c5: a partial Fp stand-in leaf is `minimum` (bytes 80) = the lower node's f32 average, quantum 1, all codes 0 (voxel and the
+  four uint16 stats): exact voxels, stats min = max = ave (V430). A stats mutation on bytes 88..94 alone cannot fail a test unless it
+  reads them through `nodeStats` (a code of 0 hides a wrong quantum: `quantum: 0` is an equivalent mutant). An FpN leaf's slot is
+  the gap to the next leaf's address, not `leaf_size` (96 = header only); the filler validates 32-byte spacing, not `leaf_size`.

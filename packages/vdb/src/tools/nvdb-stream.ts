@@ -56,8 +56,7 @@ import {
   type NvdbGridMetadata,
   type ParsedFileMetaData,
 } from "./nvdb-file.js";
-import { NvdbPartialFiller, nvdbPartialHeaderBytes } from "./nvdb-partial.js";
-import { gridTypeIds } from "./cpu/stride-tables.js";
+import { NvdbPartialFiller, nvdbPartialHeaderBytes, nvdbPartialSupported } from "./nvdb-partial.js";
 
 export { NvdbFormatError };
 
@@ -334,7 +333,7 @@ export class NvdbStreamReader {
       if (this.#filled < nvdbPartialHeaderBytes()) return null;
       const label = `grid #${index} ("${name}")`;
       // A grid type without stand-in leaves, or no leaves: never partial. Otherwise wait for the leaf array.
-      if (meta.gridTypeId !== gridTypeIds.FLOAT) {
+      if (!nvdbPartialSupported(meta.gridTypeId)) {
         this.#noPartial = true;
         return null;
       }
