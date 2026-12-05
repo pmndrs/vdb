@@ -14,24 +14,29 @@ import {
   gridTypeConstantsForId,
   NvdbPartialFiller,
   NvdbStreamReader,
-  nodeStats,
   nvdbBloscPayload,
   vdbBuildFromDense,
+  vdbFloatToHalf,
+  vdbHalfToFloat,
   vdbReadValueCpu,
   vdbReadValueF32Cpu,
-  vdbTreeNodes,
   writeNvdb,
   type NvdbPartialGrid,
   type NvdbStreamGrid,
   type NvdbStreamReaderInternalOptions,
 } from "../../src/tools/internal.js";
 import { BloscFrameStream, decompressBloscInto, readBloscHeader } from "../../src/tools/vdb/blosc.js";
+import { nvdbPartialSupported } from "../../src/tools/nvdb-partial.js";
 
 type V3 = [number, number, number];
 type Event = NvdbStreamGrid | NvdbPartialGrid;
 
 const GRID = defineNumber("PNANOVDB_GRID_SIZE");
-const FLOAT = 1;
+const GRID_TYPE = defineNumber("PNANOVDB_GRID_OFF_GRID_TYPE");
+const LOWER_BBOX = defineNumber("PNANOVDB_LOWER_OFF_BBOX_MIN");
+const LOWER_MASK = defineNumber("PNANOVDB_LOWER_OFF_CHILD_MASK");
+const HALF = 9;
+const FPN = 16;
 const u8 = (a: Uint32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
 const eq = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 const isPartial = (e: Event): e is NvdbPartialGrid => "partial" in e;
@@ -50,30 +55,57 @@ function ball(dims: number, name: string, seed = 0): Uint32Array {
   return vdbBuildFromDense(v, [dims, dims, dims], { gridName: name, origin: [-4, 3, 10] });
 }
 
-/** Leaves in storage order, each lower node's average, the leaf array's start. */
+const typeOf = (full: Uint32Array) => new DataView(full.buffer, full.byteOffset).getUint32(GRID_TYPE, true);
+
+/**
+ * Leaves in storage order with their REAL addresses and sizes (from the lower nodes' child tables: an FpN leaf's
+ * size is the gap to the next leaf, the last runs to the grid's end), and each lower node's f32 average word.
+ */
 function layout(full: Uint32Array) {
-  const c = gridTypeConstantsForId(FLOAT);
+  const typeId = typeOf(full);
+  const c = gridTypeConstantsForId(typeId);
   const dv = new DataView(full.buffer, full.byteOffset, full.byteLength);
-  const leafStart = GRID + Number(dv.getBigUint64(GRID + 0, true));
   const lowerStart = GRID + Number(dv.getBigUint64(GRID + 8, true));
   const lowerCount = dv.getUint32(GRID + 36, true);
-  const leafIndex = new Map<string, number>();
-  let k = 0;
-  for (const n of vdbTreeNodes(full, { tiles: "none" })) if (n.kind === "leaf") leafIndex.set(n.origin.join(","), k++);
+  const found: { addr: number; origin: string }[] = [];
   const lowerAve = new Map<string, number>();
   for (let i = 0; i < lowerCount; i++) {
     const a = lowerStart + i * c.lower_size;
-    const o = [0, 4, 8].map((d) => dv.getInt32(a + d, true) & ~127);
-    lowerAve.set(o.join(","), nodeStats(full, FLOAT, a).ave);
+    const lo = [0, 4, 8].map((d) => dv.getInt32(a + LOWER_BBOX + d, true) & ~127);
+    lowerAve.set(lo.join(","), dv.getFloat32(a + c.lower_off_ave, true));
+    for (let w = 0; w < 4096 / 32; w++) {
+      let bits = dv.getUint32(a + LOWER_MASK + w * 4, true);
+      while (bits !== 0) {
+        const b = 31 - Math.clz32(bits & -bits);
+        bits &= bits - 1;
+        const n = w * 32 + b;
+        const addr = a + Number(dv.getBigInt64(a + c.lower_off_table + n * c.table_stride, true));
+        found.push({ addr, origin: [lo[0]! + ((n >> 8) & 15) * 8, lo[1]! + ((n >> 4) & 15) * 8, lo[2]! + (n & 15) * 8].join(",") });
+      }
+    }
   }
-  return { leafStart, leafSize: c.leaf_size, leafIndex, leafCount: k, lowerAve };
+  found.sort((p, q) => p.addr - q.addr);
+  const leaves = found.map((f, k) => ({
+    ...f,
+    size: typeId === FPN ? (k + 1 < found.length ? found[k + 1]!.addr : full.byteLength) - f.addr : c.leaf_size,
+  }));
+  const last = leaves.at(-1)!;
+  return {
+    typeId,
+    leaves,
+    leafStart: leaves[0]!.addr,
+    leafEnd: last.addr + last.size,
+    leafIndex: new Map(leaves.map((l, k) => [l.origin, k])),
+    leafCount: leaves.length,
+    lowerAve,
+  };
 }
 
 /** The codec-NONE twin: the full image up to `arrived`, stand-ins from there (what a NONE stream's event holds). */
 function noneTwin(full: Uint32Array, arrived: number): Uint8Array {
   const b = u8(full).slice();
   b.fill(0, arrived);
-  const f = NvdbPartialFiller.tryCreate(b, arrived, FLOAT, "twin")!;
+  const f = NvdbPartialFiller.tryCreate(b, arrived, typeOf(full), "twin")!;
   f.fill(arrived);
   return b;
 }
@@ -90,7 +122,9 @@ function checkVoxels(e: NvdbPartialGrid, full: Uint32Array, L: ReturnType<typeof
         const k = L.leafIndex.get([x & ~7, y & ~7, z & ~7].join(","));
         if (k !== undefined && k >= e.leavesArrived) {
           missing++;
-          const ave = L.lowerAve.get([x & ~127, y & ~127, z & ~127].join(","))!;
+          const lowerAve = L.lowerAve.get([x & ~127, y & ~127, z & ~127].join(","))!;
+          // Stand-ins (K4.22a-c5): the lower node's f32 average, binary16 of it for Half.
+          const ave = L.typeId === HALF ? vdbHalfToFloat(vdbFloatToHalf(lowerAve)) : lowerAve;
           if (got.value !== ave || got.active || vdbReadValueF32Cpu(e.image, ijk) !== ave) {
             throw new Error(`missing leaf voxel ${ijk}: ${got.value}/${got.active}, want ${ave}/inactive`);
           }
@@ -112,11 +146,9 @@ function wholeRead(file: Uint8Array): Uint32Array[] {
   return grids;
 }
 
-/** Indices of the file's FLOAT grids (the only type with stand-in leaves in K4.22a-c1). */
-function floatGrids(file: Uint8Array): number[] {
-  const r = new NvdbStreamReader();
-  r.push(file);
-  return r.grids.flatMap((g, i) => (g.gridType === "Float" ? [i] : []));
+/** Indices of the file's grids whose type has stand-in leaves (Float, Half, Fp4 / 8 / 16 / N since K4.22a-c5). */
+function partialGrids(file: Uint8Array): number[] {
+  return wholeRead(file).flatMap((g, i) => (nvdbPartialSupported(typeOf(g)) ? [i] : []));
 }
 
 interface Run {
@@ -146,7 +178,7 @@ function run(file: Uint8Array, step: number, full: Uint32Array[], voxelStep: num
       events.push(g);
       const L = layouts[g.index]!;
       expect(g.leafCount).toBe(L.leafCount);
-      expect(g.arrived).toBe(L.leafStart + g.leavesArrived * L.leafSize);
+      expect(g.arrived).toBe(L.leaves[g.leavesArrived]!.addr);
       expect(g.leavesArrived).toBeGreaterThanOrEqual(lastLeaves.get(g.index) ?? 0);
       lastLeaves.set(g.index, g.leavesArrived);
       if (!eq(u8(g.image), noneTwin(full[g.index]!, g.arrived))) {
@@ -252,19 +284,22 @@ describe("NvdbStreamReader partialGrids for ZIP (K4.22a-c4)", () => {
   });
 
   // The coarse-first parity files (written by our writer, read by native in `parity:native`): smoke's two grids
-  // are FpN (no partial events until FpN stand-ins exist, K4.22a-c C2), procedural's full grid is Float. Its
+  // are FpN, procedural's previews FpN and its full grid Float (all with stand-ins since K4.22a-c5). Procedural's
   // smooth leaves compress so well (the whole file is 45 KB for 1.99 MB of images) that 4093-byte pushes carry
   // the entire leaf array: use 7 and 509.
   for (const name of ["smoke-zip", "smoke-per-grid-zip", "procedural-zip", "procedural-per-grid-zip"]) {
     const path = fixture(`parity/coarse-first/${name}.nvdb`);
-    it.skipIf(!existsSync(path))(`streams the coarse-first ${name} fixture (7 B and 509 B chunks)`, () => {
+    it.skipIf(!existsSync(path))(`streams the coarse-first ${name} fixture (small chunks)`, () => {
       const file = new Uint8Array(readFileSync(path));
       const full = wholeRead(file);
-      const floats = floatGrids(file);
-      for (const step of [7, 509]) {
+      const grids = partialGrids(file);
+      expect(grids.length).toBe(full.length); // FpN and Float: all have stand-ins
+      // Smoke's 1.4 MB FpN grid at 7 B pushes is thousands of events, each twinned on a full copy (~24 s): 509 / 4093.
+      for (const step of name.startsWith("smoke") ? [509, 4093] : [7, 509]) {
         const r = run(file, step, full, 5, 3);
-        for (const i of floats) expect(r.perGrid.get(i) ?? 0).toBeGreaterThan(step === 7 ? 20 : 2);
-        if (floats.length > 0) expect(r.missingSeen).toBeGreaterThan(0);
+        // Procedural's FpN previews' leaf arrays compress to a few hundred bytes: one 509-byte push can carry most.
+        for (const i of grids) expect(r.perGrid.get(i) ?? 0).toBeGreaterThan(step === 7 ? 20 : 0);
+        expect(r.missingSeen).toBeGreaterThan(0);
       }
     }, 240_000);
   }
@@ -304,19 +339,18 @@ function bloscBlockEnds(file: Uint8Array): number[][] {
   return out;
 }
 
-/** The events a FLOAT grid streamed block by block must give: one per block end inside its leaf array. */
+/** The events a grid with stand-ins streamed block by block must give: one per block end inside its leaf array. */
 function expectedBlockEvents(ends: number[], full: Uint32Array): number {
   const L = layout(full);
-  const leafEnd = L.leafStart + L.leafCount * L.leafSize;
   // An event needs the leaf array located (filled >= leafStart) and a leaf still missing (filled < leafEnd).
-  return ends.filter((e) => e >= L.leafStart && e < leafEnd).length;
+  return ends.filter((e) => e >= L.leafStart && e < L.leafEnd).length;
 }
 
-/** Streams a BLOSC file and checks the partial event count of every FLOAT grid against its block ends. */
+/** Streams a BLOSC file and checks the partial event count of every grid with stand-ins against its block ends. */
 function runBlosc(file: Uint8Array, step: number, full: Uint32Array[], voxelStep: number): Run {
   const r = run(file, step, full, voxelStep, 3);
   const ends = bloscBlockEnds(file);
-  for (const i of floatGrids(file)) {
+  for (const i of partialGrids(file)) {
     const want = expectedBlockEvents(ends[i]!, full[i]!);
     const got = r.perGrid.get(i) ?? 0;
     // At most one event per push: byte pushes see every block end, larger ones may complete several blocks at once.
@@ -354,8 +388,8 @@ describe("NvdbStreamReader partialGrids for BLOSC (K4.22a-c4)", () => {
     }
   }, 120_000);
 
-  // Smoke's grids are FpN (no partial events until FpN stand-ins exist); procedural's Float grid has its leaves
-  // in the last 1 MiB block, so it has no event either: these check that partial mode reads them exactly.
+  // FpN previews and grids (stand-ins since K4.22a-c5): an event per 1 MiB block end inside the leaves (procedural's
+  // Float grid has its leaves in the last block, so none), every event byte-equal to the NONE twin.
   for (const name of ["smoke-per-grid-blosc", "procedural-per-grid-blosc"]) {
     const path = fixture(`parity/coarse-first/${name}.nvdb`);
     it.skipIf(!existsSync(path))(`streams the coarse-first ${name} fixture (4093 B chunks)`, () => {
