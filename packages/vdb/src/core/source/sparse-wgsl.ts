@@ -43,12 +43,36 @@ export const VDB_SPARSE_RECORD_FIELDS: readonly RecordField[] = [
   { name: "pyrMip", type: "vec4f", doc: "xyz: mip atlas origin in the packed atlas; w: his atlas width" },
 ];
 
-/** Bytes of one `VdbSrcVolume`. */
+/**
+ * K4.22a-c2: the field a source made with `partial: true` appends (two u32 words per volume read by the partial
+ * rule: the fallback grid and the arrived byte offset; z, w reserved, 0). Absent without `partial`, so the record
+ * and the WGSL of every other source are the K6.7 ones byte for byte.
+ */
+export const VDB_SPARSE_PARTIAL_FIELD: RecordField = {
+  name: "fallback",
+  type: "vec4u",
+  doc: "K4.22a-c partial grid: x fallback pool id (0xffffffff none), y arrived (bytes of the density image), zw 0",
+};
+
+/** The record's fields: the K6.7 list, plus {@link VDB_SPARSE_PARTIAL_FIELD} with `partial`. */
+export function sparseRecordFields(partial = false): readonly RecordField[] {
+  return partial ? [...VDB_SPARSE_RECORD_FIELDS, VDB_SPARSE_PARTIAL_FIELD] : VDB_SPARSE_RECORD_FIELDS;
+}
+
+/** Bytes of one `VdbSrcVolume` (without `partial`). */
 export const VDB_SPARSE_RECORD_BYTES = VDB_SPARSE_RECORD_FIELDS.length * 16;
 
-/** Byte offset of a record field. */
+/** Bytes of one `VdbSrcVolume` of a source with or without `partial`. */
+export function sparseRecordBytes(partial = false): number {
+  return sparseRecordFields(partial).length * 16;
+}
+
+/** `fallbackGrid` when a volume has no fallback (K4.22a-c2). */
+export const VDB_SPARSE_NO_FALLBACK = 0xffffffff;
+
+/** Byte offset of a record field (`fallback`: the partial record's). */
 export function sparseRecordOffset(name: string): number {
-  const i = VDB_SPARSE_RECORD_FIELDS.findIndex((f) => f.name === name);
+  const i = sparseRecordFields(true).findIndex((f) => f.name === name);
   if (i < 0) throw new Error(`sparse record: no field ${name}`);
   return i * 16;
 }
@@ -72,14 +96,18 @@ export interface SparseRecord {
   pyrBase: readonly number[];
   pyrSize: readonly number[];
   pyrMip: readonly number[];
+  /** K4.22a-c2 (`partial` sources only): fallback pool id ({@link VDB_SPARSE_NO_FALLBACK}: none), arrived bytes, 0, 0. */
+  fallback?: readonly [number, number, number, number];
 }
 
-/** Writes `record` at byte `offset` of `bytes` (the packer of the generated struct). */
+/** Writes `record` at byte `offset` of `bytes` (the packer of the generated struct; with `fallback`, the partial record). */
 export function packSparseRecord(bytes: ArrayBuffer, offset: number, record: SparseRecord): void {
-  const u = new Uint32Array(bytes, offset, VDB_SPARSE_RECORD_BYTES / 4);
-  const f = new Float32Array(bytes, offset, VDB_SPARSE_RECORD_BYTES / 4);
-  VDB_SPARSE_RECORD_FIELDS.forEach((field, i) => {
-    const value = record[field.name as keyof SparseRecord];
+  const partial = record.fallback !== undefined;
+  const words = sparseRecordBytes(partial) / 4;
+  const u = new Uint32Array(bytes, offset, words);
+  const f = new Float32Array(bytes, offset, words);
+  sparseRecordFields(partial).forEach((field, i) => {
+    const value = record[field.name as keyof SparseRecord]!;
     for (let c = 0; c < 4; c++) {
       const x = value[c] ?? 0;
       if (field.type === "vec4u") u[i * 4 + c] = x >>> 0;
@@ -88,9 +116,9 @@ export function packSparseRecord(bytes: ArrayBuffer, offset: number, record: Spa
   });
 }
 
-/** The generated struct text. */
-export function sparseRecordStructWgsl(): string {
-  return `struct VdbSrcVolume {\n${VDB_SPARSE_RECORD_FIELDS.map((f) => `    ${f.name}: ${f.type}, // ${f.doc}`).join("\n")}\n}`;
+/** The generated struct text (with `partial`, the K4.22a-c2 record). */
+export function sparseRecordStructWgsl(partial = false): string {
+  return `struct VdbSrcVolume {\n${sparseRecordFields(partial).map((f) => `    ${f.name}: ${f.type}, // ${f.doc}`).join("\n")}\n}`;
 }
 
 /** What the WGSL depends on (the source's compile-time configuration). */
@@ -113,6 +141,11 @@ export interface SparseWgslConfig {
    * K3.2f text byte for byte).
    */
   readonly brickUse?: VDBBrickKernelUse;
+  /**
+   * K4.22a-c2: the partial-grid rule (`vdbSrcPartialLevel0`; the record's `fallback` field). Absent: the WGSL is the
+   * text before it byte for byte. Needs the module helper `'leafAddress'`.
+   */
+  readonly partial?: boolean;
 }
 
 /** The brick cache's bindings (K3.2f): pages, marks, atlas and, for f16, its sampler. */
@@ -209,13 +242,48 @@ fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
 }`;
 }
 
+/**
+ * K4.22a-c2: the level-0 density of a volume whose full grid is partly in (twin `tools` `nvdbPartialSampleCpu`, mode
+ * 'sample'). With a fallback in the record, the trilinear cell's 8 taps are looked up (`vdbLeafAddress`, one loop call
+ * site: SwiftShader compiles 8 inlined walks slowly); if any tap sits in a leaf at a byte offset >= arrived (a missing
+ * leaf), the sample is the fallback grid's trilinear at the same world position (index -> world through the density
+ * grid's affine, world -> index through the fallback's). Tiles and the background count as arrived (address 0).
+ */
+function partialWgsl(cacheAccessor: boolean, call: string): string {
+  const open = cacheAccessor
+    ? `        if vdbSrcAccGrid != g {
+            vdbSrcAcc = vdbAccessorInit(g);
+            vdbSrcAccGrid = g;
+        }
+        var a = vdbSrcAcc;`
+    : `        var a = vdbAccessorInit(g);`;
+  return `
+fn vdbSrcPartialLevel0(v: u32, g: u32, p: vec3f) -> f32 {
+    let fb = ${R}.fallback;
+    if fb.x != 0xffffffffu {
+${open}
+        let b = vec3i(floor(p));
+        var missing = false;
+        for (var k = 0u; k < 8u; k++) {
+            let l = vdbLeafAddress(&a, b + vec3i(vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u)));
+            missing = missing || (l != 0u && l >= fb.y);
+        }${cacheAccessor ? "\n        vdbSrcAcc = a;" : ""}
+        if missing {
+            var f = vdbAccessorInit(fb.x);
+            return ${call}(&f, vdbWorldToIndex(fb.x, vdbIndexToWorld(g, p)));
+        }
+    }
+    return vdbSrcLevel0(g, p);
+}`;
+}
+
 /** The `vdbSrc*` WGSL (without the VDB module, which must precede it in the same shader). */
 export function sparseSourceWgsl(c: SparseWgslConfig): string {
   const { slot } = c;
   const bind = sparseBindings(slot, c.lod, c.brick);
   const out: string[] = [
     `// vdbSparseSource (K6.7): ${c.lod}, ${c.maxVolumes} volumes. Needs the VDB module at group ${slot.group}, binding ${slot.firstBinding}.`,
-    sparseRecordStructWgsl(),
+    sparseRecordStructWgsl(c.partial === true),
     `@group(${slot.group}) @binding(${bind.table}) var<uniform> vdbSrcVolumes: array<VdbSrcVolume, ${c.maxVolumes}>;`,
   ];
   if (bind.pyramid !== null) {
@@ -261,8 +329,11 @@ fn vdbSrcLevel0(g: u32, xyz: vec3f) -> f32 {
 }`,
   );
 
+  // K4.22a-c2: a partial grid's level 0 (the fallback rule; without the brick cache it is the density's level-0 read).
+  if (c.partial) out.push(partialWgsl(c.cacheAccessor, call));
+
   // K3.2f: the level-0 density read (the brick cache's, which falls back to vdbSrcLevel0 on a miss).
-  const level0 = (p: string) => (bb ? `vdbSrcBrickLevel0(v, g, ${p})` : `vdbSrcLevel0(g, ${p})`);
+  const level0 = (p: string) => (bb ? `vdbSrcBrickLevel0(v, g, ${p})` : c.partial ? `vdbSrcPartialLevel0(v, g, ${p})` : `vdbSrcLevel0(g, ${p})`);
   if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes, c.brickUse));
 
   if (c.lod === "node-average") {

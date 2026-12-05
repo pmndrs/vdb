@@ -41,7 +41,7 @@ import { vdbCreateBoxPyramid, warmBoxPyramidPipelines, type VDBBoxPyramid } from
 import { vdbBoxPyramidLayout, vdbPackPyramidBlocks, type VDBBoxPyramidLayout } from "../../tools/frame/pyramid-layout.js";
 import { vdbSparseDensityStats } from "../../tools/frame/sparse.js";
 import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslInternalOptions, VDBVolumeSourceWgslOptions } from "./types.js";
-import { packSparseRecord, sparseBindings, sparseSourceWgsl, SPARSE_FLAG, VDB_SPARSE_RECORD_BYTES, type SparseRecord, type SparseWgslConfig } from "./sparse-wgsl.js";
+import { packSparseRecord, sparseBindings, sparseRecordBytes, sparseSourceWgsl, SPARSE_FLAG, VDB_SPARSE_NO_FALLBACK, type SparseRecord, type SparseWgslConfig } from "./sparse-wgsl.js";
 import { VDBSparseBrickCache, type VDBSparseBrickCounters, type VDBSparseBrickMode } from "./brick-cache.js";
 import { VDB_BRICK_KERNELS, vdbBrickKernelUse, type VDBBrickKernel, type VDBBrickKernels } from "../../tools/frame/brick-cache.js";
 
@@ -118,6 +118,23 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
    * section of the marks buffer; the residency still follows `brickKernels`, so the images do not change. Default false.
    */
   brickMarkStats?: boolean;
+  /**
+   * K4.22a-c2: compile the partial-grid rule in (a volume table field per volume, `vdbSrcPartialLevel0` and the module
+   * helper `'leafAddress'`), so {@link VDBSparseVolumeFallback} fallbacks set by `vdbSparseSetFallback` are read.
+   * Default false: the WGSL, the module and the table are the ones before it byte for byte.
+   */
+  partial?: boolean;
+}
+
+/**
+ * K4.22a-c2 (internal): where a volume's density grid is partly in. `grid`: the pool id of the grid read where a
+ * leaf is missing (a coarse-first preview of the same volume, any voxel size; it must be of a compiled type).
+ * `arrived`: the byte offset within the density grid's image up to which leaves are in; a leaf whose first byte is
+ * at an offset >= `arrived` is missing (NanoVDB's leaves come last, in address order).
+ */
+export interface VDBSparseVolumeFallback {
+  readonly grid: number;
+  readonly arrived: number;
 }
 
 /**
@@ -297,6 +314,9 @@ class SparseVolume implements VDBSparseVolume {
   statsRevision: number;
   readback: Readback | null = null;
   readonly poolIds: number[];
+  /** K4.22a-c2: the partial grid's fallback (null: none) and how often it changed (the slot's `revision`). */
+  fallback: VDBSparseVolumeFallback | null = null;
+  fallbackChanges = 0;
   #versionSeen = { poolRevision: -1, value: 0 };
 
   constructor(source: SparseSource, v: number, ids: VDBSparseVolumeGrids, o: VDBSparseVolumeOptions) {
@@ -345,6 +365,14 @@ class SparseVolume implements VDBSparseVolume {
     return this.#versionSeen.value;
   }
 
+  /**
+   * K4.22a-c2: bumps when the content changes without an image change (a fallback set, moved or cleared) on top of
+   * `version` (equal to `version` without `partial`).
+   */
+  get revision(): number {
+    return this.version + this.fallbackChanges;
+  }
+
   get pyramid(): VDBSparseVolume["pyramid"] {
     const e = this.entry;
     return e ? { layout: e.layout, base: e.base, atlas: e.atlas } : null;
@@ -391,6 +419,7 @@ class SparseVolume implements VDBSparseVolume {
       pyrBase: e?.base ?? [0, 0, 0],
       pyrSize: layout?.dimensions ?? [1, 1, 1],
       pyrMip: [...(e?.atlas ?? [0, 0, 0]), layout?.atlas?.dimensions[0] ?? 1],
+      ...(this.source.partial ? { fallback: [this.fallback?.grid ?? VDB_SPARSE_NO_FALLBACK, this.fallback?.arrived ?? 0, 0, 0] as const } : {}),
     };
   }
 
@@ -406,6 +435,9 @@ class SparseSource implements VDBSparseSource {
   readonly normalize: "none" | "clamp01";
   readonly followImage: boolean;
   readonly maxVolumes: number;
+  /** K4.22a-c2: the partial-grid rule is compiled in. */
+  readonly partial: boolean;
+  readonly #recordBytes: number;
   readonly module: VDBSparseSource["module"];
   readonly boxToSource = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   pyramidBuilds = 0;
@@ -460,15 +492,18 @@ class SparseSource implements VDBSparseSource {
     const fastTrilinear = o.fastTrilinear ?? true;
     const cacheAccessor = o.cacheAccessor ?? true;
     const uniformLimit = (this.#device.limits as { maxUniformBufferBindingSize?: number } | undefined)?.maxUniformBufferBindingSize ?? 65536;
+    if (o.partial !== undefined && typeof o.partial !== "boolean") throw bad("partial must be a boolean.");
+    this.partial = o.partial ?? false;
+    this.#recordBytes = sparseRecordBytes(this.partial);
     const maxVolumes = o.maxVolumes ?? 64;
-    const cap = Math.floor(uniformLimit / VDB_SPARSE_RECORD_BYTES);
-    if (!Number.isInteger(maxVolumes) || maxVolumes < 1 || maxVolumes > cap) throw bad(`maxVolumes must be an integer in [1, ${cap}] (${VDB_SPARSE_RECORD_BYTES} B each in one uniform binding), got ${o.maxVolumes}.`);
+    const cap = Math.floor(uniformLimit / this.#recordBytes);
+    if (!Number.isInteger(maxVolumes) || maxVolumes < 1 || maxVolumes > cap) throw bad(`maxVolumes must be an integer in [1, ${cap}] (${this.#recordBytes} B each in one uniform binding), got ${o.maxVolumes}.`);
     this.maxVolumes = maxVolumes;
     this.#fixedChannels = o.channels ? { ...o.channels } : null;
     if (this.#fixedChannels) Object.assign(this.#channels, { mask: !!o.channels!.mask, albedo: !!o.channels!.albedo, emission: !!o.channels!.emission });
     const brick = o.brickCache ?? "off";
     if (brick !== "off" && brick !== "f32" && brick !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.brickCache)}.`);
-    this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes, ...(brick !== "off" ? { brick } : {}) };
+    this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes, ...(brick !== "off" ? { brick } : {}), ...(this.partial ? { partial: true } : {}) };
     const brickKernels = o.brickKernels ?? "all";
     if (brickKernels !== "all" && brickKernels !== "gather-marks" && brickKernels !== "gather-only") throw bad(`brickKernels must be 'all', 'gather-marks' or 'gather-only', got ${JSON.stringify(o.brickKernels)}.`);
     if (o.brickMarkStats !== undefined && typeof o.brickMarkStats !== "boolean") throw bad("brickMarkStats must be a boolean.");
@@ -478,9 +513,10 @@ class SparseSource implements VDBSparseSource {
     if (skipEmpty) helpers.push("cellBoundTrilinear", "hddaCellEnd");
     if (lod === "node-average") helpers.push("nodeAverage");
     if (fastTrilinear) helpers.push("fastTrilinear");
+    if (this.partial) helpers.push("leafAddress");
     this.module = Object.freeze({ profile: skipEmpty || lod === "node-average" ? "march" : "sample", helpers: Object.freeze(helpers), types: this.#types });
 
-    this.#table = this.#device.createBuffer({ label: `${this.#label} volumes`, size: maxVolumes * VDB_SPARSE_RECORD_BYTES, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+    this.#table = this.#device.createBuffer({ label: `${this.#label} volumes`, size: maxVolumes * this.#recordBytes, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
     if (lod === "coarse-pyramid") {
       this.#sampler = this.#device.createSampler({
         label: `${this.#label} pyramid sampler`,
@@ -614,6 +650,26 @@ class SparseSource implements VDBSparseSource {
     this.#tableDirty = true;
     this.#bricksLayout = true;
     return volume;
+  }
+
+  /** K4.22a-c2: sets or clears a volume's fallback (see {@link vdbSparseSetFallback}). */
+  setFallback(v: number, fallback: VDBSparseVolumeFallback | null): void {
+    this.#check();
+    if (!this.partial) throw bad("setFallback needs a source made with partial: true (the rule is compiled in only then).");
+    const volume = Number.isInteger(v) ? this.#slots[v] : undefined;
+    if (!volume) throw bad(`setFallback: no volume at slot ${v}.`);
+    let next: VDBSparseVolumeFallback | null = null;
+    if (fallback !== null) {
+      if (!fallback || !Number.isInteger(fallback.grid) || fallback.grid < 0 || fallback.grid >= VDB_SPARSE_NO_FALLBACK) throw bad(`setFallback: grid must be a pool grid id, got ${JSON.stringify(fallback?.grid)}.`);
+      if (!Number.isInteger(fallback.arrived) || fallback.arrived < 0 || fallback.arrived > 0xffffffff) throw bad(`setFallback: arrived must be a byte offset (an integer in [0, 2^32)), got ${fallback.arrived}.`);
+      this.#checkTypes([{ id: fallback.grid, type: this.pool.info(fallback.grid).type }], "the fallback grid");
+      next = { grid: fallback.grid, arrived: fallback.arrived };
+    }
+    const prev = volume.fallback;
+    if (prev === next || (prev && next && prev.grid === next.grid && prev.arrived === next.arrived)) return;
+    volume.fallback = next;
+    volume.fallbackChanges++;
+    this.#tableDirty = true;
   }
 
   removeVolume(volume: SparseVolume): void {
@@ -799,8 +855,8 @@ class SparseSource implements VDBSparseSource {
 
     if (this.#tableDirty) {
       this.#tableDirty = false;
-      const bytes = new ArrayBuffer(Math.max(1, this.#slots.length) * VDB_SPARSE_RECORD_BYTES);
-      for (const s of this.volumes) packSparseRecord(bytes, s.v * VDB_SPARSE_RECORD_BYTES, s.record());
+      const bytes = new ArrayBuffer(Math.max(1, this.#slots.length) * this.#recordBytes);
+      for (const s of this.volumes) packSparseRecord(bytes, s.v * this.#recordBytes, s.record());
       this.#device.queue.writeBuffer(this.#table, 0, new Uint8Array(bytes));
     }
     const version = this.version;
@@ -883,7 +939,7 @@ class SparseSource implements VDBSparseSource {
     const b = sparseBindings(checkSlot(slot, "layoutEntries"), this.lod, this.#wgslBase.brick);
     const entries: GPUBindGroupLayoutEntry[] = [
       ...vdbModuleEntries({ slot, visibility }),
-      { binding: b.table, visibility, buffer: { type: "uniform", minBindingSize: this.maxVolumes * VDB_SPARSE_RECORD_BYTES } },
+      { binding: b.table, visibility, buffer: { type: "uniform", minBindingSize: this.maxVolumes * this.#recordBytes } },
     ];
     if (b.pyramid !== null) {
       entries.push({ binding: b.pyramid, visibility, texture: { sampleType: "float", viewDimension: "3d" } });
@@ -935,6 +991,17 @@ class SparseSource implements VDBSparseSource {
  */
 export function vdbSparseSource(pool: VDBGridPool, options: VDBSparseSourceOptions = {}): VDBSparseSource {
   return new SparseSource(pool, options);
+}
+
+/**
+ * K4.22a-c2 (internal): sets (or, with null, clears) volume `v`'s fallback on a source made with `partial: true`.
+ * Values in the volume table: no WGSL change, so `version` does not move; the slot's `revision` does (lighting caches
+ * redraw). Written at the next `update()`.
+ */
+export function vdbSparseSetFallback(source: VDBSparseSource, v: number, fallback: VDBSparseVolumeFallback | null): void {
+  const s = source as unknown as { setFallback?: (v: number, f: VDBSparseVolumeFallback | null) => void };
+  if (typeof s.setFallback !== "function") throw bad("vdbSparseSetFallback: not a core vdbSparseSource.");
+  s.setFallback(v, fallback);
 }
 
 /** K3.2f (internal): the brick cache's counters of a source made with `brickCache` (null when off). */

@@ -70,6 +70,8 @@ const HELPERS: Readonly<Record<VDBModuleHelper, { readonly rank: number }>> = {
   ratioTrack: { rank: 3 },
   // P1.16, the lean reader's unchecked init (appended).
   accessorUnchecked: { rank: 0 },
+  // K4.22a-c2, the leaf address of a voxel (appended).
+  leafAddress: { rank: 0 },
 };
 /** Helpers that never touch the vendored accessor (the lean reader takes them). */
 const LEAN_HELPERS: readonly VDBModuleHelper[] = ["rayClipSupport", "majorantWorld", "majorantGlobal", "deltaTrack", "ratioTrack", "accessorUnchecked"];

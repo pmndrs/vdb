@@ -1451,3 +1451,12 @@ From v1; details in docs/archive/handoffs/.
 - K4.22a-c4: with `partialGrids` ZIP grids decode through our `ZlibInflateStream`, which checks the Adler-32; without it they
   go through fflate, which does not. A file with a bad Adler-32 reads without the option and fails with it. The inflater
   rolls back with a thrown non-Error sentinel (`NEED_INPUT`): code inside it must not catch and rewrap errors.
+- K4.22a-c2: the sparse source's partial rule (`partial: true`, `vdbSrcPartialLevel0`) covers the DENSITY's level-0 read
+  only: the HDDA skip, the pyramid / node-average LODs, mask / albedo / emission and the stochastic voxel still read the
+  image (missing leaves are stand-ins there). A brick-cache miss path must call `vdbSrcPartialLevel0`, not
+  `vdbSrcLevel0`, or a missing leaf reads its stand-in. `setFallback` does not move `version` (no rebuild, no relayout);
+  the slot's `revision` moves.
+- The vendored read accessor zeroes `leaf.address` when a lookup leaves the cached leaf (`iscached0`), so after a tile
+  query the accessor never holds a stale leaf: a mutation of `vdbLeafAddress` that drops its `dim == 1` select is
+  equivalent (k4-partial uses `wgsl-helper-node` and `wgsl-tile-arrived` instead). Tiles and the background answer 0,
+  which the rule counts as arrived; at `arrived` 0 only the `l != 0u` test keeps all-tile cells on the full grid.
