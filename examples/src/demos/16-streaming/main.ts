@@ -173,6 +173,37 @@ interface PartialRun {
   steps: { arrived: number; from: number; to: number; leaves: number }[];
   /** The frame drawn at the first step (the full grid partial, the preview under it). */
   firstFrame: Snapshot | null;
+  /** K4.22a-c (agent E) `?test=1`: the per-step A/B against the final frame (see {@link PartialAb}). */
+  ab?: PartialAb;
+}
+
+/**
+ * K4.22a-c A/B (`?partial=1&test=1`): every partial step's settled frame against the final complete frame, over the
+ * volume's pixels (where the final frame differs from the frame without a volume by more than 2/255). Arm A, "preview
+ * only until the swap", shows the preview's frame at every step (the preview stays until the full grid is whole), so
+ * its PSNR is the preview frame's, the same at every step; arm B is this run's frame at the step.
+ */
+interface PartialAb {
+  /** The volume's pixels. */
+  region: number;
+  /** Arm A: the preview's settled frame vs the final, PSNR (dB) and the share of region pixels within 2/255 (RGB). */
+  previewPsnr: number;
+  previewWithin2: number;
+  /** The brick cache of the source (`?brick=`), 'off' by default. */
+  brick: string;
+  steps: {
+    bytes: number;
+    arrived: number;
+    leaves: number;
+    leafCount: number;
+    /** Arm B: the step's settled frame vs the final. */
+    psnr: number;
+    within2: number;
+    /** The FIRST frame after the step (the brick cache refills over the next frames) vs the final, and frames to settle. */
+    firstPsnr: number;
+    firstWithin2: number;
+    drawn: number;
+  }[];
 }
 
 interface Demo16State {
@@ -240,6 +271,12 @@ const NVDB_PARTIAL = params.get("partial") === "1";
 const FLOAT_BAKE = NVDB_PARTIAL || params.get("bake") === "float";
 /** Smallest `arrived` advance that makes a partial step after the first (bytes). */
 const PARTIAL_STEP = Math.max(0, Number(params.get("partialStep") ?? 262144));
+/** K4.22a-c A/B: `?brick=f32|f16` gives the sparse source the (internal) brick cache. */
+const BRICK = params.get("brick") === "f32" || params.get("brick") === "f16" ? params.get("brick")! : "off";
+/** K4.22a-c A/B: `?lod=none` samples level 0 everywhere (the only level the partial rule covers; default 'coarse-pyramid'). */
+const SPARSE_LOD = params.get("lod") === "none" ? "none" : "coarse-pyramid";
+/** K4.22a-c A/B: `?codec=zip|blosc` writes the float bake with that codec (default 'none'; ZIP / BLOSC stream partial events too). */
+const FLOAT_CODEC = params.get("codec") === "zip" ? "zip" : params.get("codec") === "blosc" ? "blosc" : "none";
 const SPEEDS = [256, 1024, 2048, 4096, 10240] as const;
 const speedLabel = (k: number) => (k === 0 ? "unthrottled" : k < 1024 ? `${k} KiB/s` : `${k / 1024} MiB/s`);
 const SKY_URL = fixtureUrl("gallery/sky-midday-HDR.jpg");
@@ -450,7 +487,7 @@ async function run(): Promise<void> {
           await sleep(30);
           // As the WDAS bake: an FpN preview, an Fp8 full grid (the swap changes the grid type).
           // K4.22a-c6 (`?partial=1` / `?bake=float`): a float full grid and codec NONE (the reader's partial events).
-          if (FLOAT_BAKE) return vdbBakeCoarseFirst(vdb, { previewResolution: 48, fullQuantize: "none", codec: "none" });
+          if (FLOAT_BAKE) return vdbBakeCoarseFirst(vdb, { previewResolution: 48, fullQuantize: "none", codec: FLOAT_CODEC });
           return vdbBakeCoarseFirst(vdb, { previewResolution: 48, fullQuantize: "fp8" });
         });
         shell.status("");
@@ -606,7 +643,7 @@ async function run(): Promise<void> {
   function showGrid(p: VDBGridPool, id: number, image: Uint32Array, types?: VDBGridTypeName[]): void {
     const grids = new VDBGridNode(renderer, p, { profile: "march", helpers: ["cellBoundTrilinear", "hddaCellEnd", "nodeAverage", "fastTrilinear"], types });
     // K4.22a-c6: `?partial=1` compiles the core source's partial-grid fallback (internal option).
-    const sourceOptions = { lod: "coarse-pyramid", images: { density: image }, followImage: true, ...(NVDB_PARTIAL ? { partial: true } : {}) };
+    const sourceOptions = { lod: SPARSE_LOD, images: { density: image }, followImage: true, ...(NVDB_PARTIAL ? { partial: true } : {}), ...(BRICK !== "off" ? { brickCache: BRICK } : {}) };
     const source = vdbSparseSource(grids, { density: id }, sourceOptions as VDBSparseSourceOptions);
     const volume = new VDBFrameVolume(source, { frameRenderer, extinction: 100, angstromExponent: 0, normalizeDensity: true });
     applySettings(volume);
@@ -704,6 +741,11 @@ async function run(): Promise<void> {
 
     let held: Promise<void> | null = null;
     let versionAfterPreview = -1;
+    // K4.22a-c A/B (`?partial=1&test=1`): the frame without a volume, the preview's, the final one, and each step's.
+    const abSteps: { bytes: number; arrived: number; leaves: number; leafCount: number; first: Uint8ClampedArray; settled: Uint8ClampedArray; drawn: number }[] = [];
+    let abPreview: Uint8ClampedArray | null = null;
+    let abFinal: Uint8ClampedArray | null = null;
+    const abEmpty = TEST && NVDB_PARTIAL ? (await serial(() => settle())).pixels : null;
     const speed = controls.speed * 1024;
     t0 = performance.now();
     const throttled = throttle(opened.response, {
@@ -748,6 +790,17 @@ async function run(): Promise<void> {
         });
         held.catch((err: unknown) => shell.fail(err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err)));
       }
+      if (TEST && sparse && !e.complete) {
+        // K4.22a-c A/B: every step's first frame and settled frame (the stream waits for them).
+        const record = { bytes: state.transferred, arrived: run.lastArrived, leaves: e.leavesArrived, leafCount: e.leafCount };
+        held = serial(async () => {
+          if (gen2 !== generation) return;
+          const first = await present();
+          const { pixels: settled, frames } = await settle();
+          if (first && settled) abSteps.push({ ...record, first: new Uint8ClampedArray(first), settled: new Uint8ClampedArray(settled), drawn: frames + 1 });
+        });
+        held.catch((err: unknown) => shell.fail(err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err)));
+      }
     };
 
     const onGrid = (e: VDBCoarseFirstEvent): void => {
@@ -776,6 +829,13 @@ async function run(): Promise<void> {
         await present(); // the first frame (compiles at the first grid)
         const settled = await present(); // a settled frame
         if (e.final && settled) state.finalHash = fnv(settled);
+        if (TEST && NVDB_PARTIAL) {
+          const s = (await settle()).pixels;
+          if (s) {
+            if (e.final) abFinal = new Uint8ClampedArray(s);
+            else abPreview = new Uint8ClampedArray(s);
+          }
+        }
         // `?test=1`: let the first grid's lazy passes (the environment lights' readback) finish compiling before the swap.
         for (let i = 0; TEST && !e.final && i < 8; i++) {
           const before = builds;
@@ -818,6 +878,7 @@ async function run(): Promise<void> {
       const result = await vdbStreamCoarseFirst(p, throttled, streamOptions);
       await held;
       if (gen !== generation) return;
+      if (state.partialRun && abEmpty && abPreview && abFinal) state.partialRun.ab = partialAb(abEmpty, abPreview, abFinal, abSteps);
       state.sameId = result.shown.every((s) => s.id === result.id);
       state.inPlace = p.version === versionAfterPreview;
       state.done = true;
@@ -851,6 +912,48 @@ async function run(): Promise<void> {
     return n > 0 ? sum / n : 0;
   };
   const psnrOf = (mse: number) => (mse > 0 ? 10 * Math.log10((255 * 255) / mse) : 100);
+  /** Share of the `mask` pixels whose RGB are all within 2/255 of `b`. */
+  const within2Of = (a: ArrayLike<number>, b: ArrayLike<number>, mask: Uint8Array): number => {
+    let n = 0;
+    let ok = 0;
+    for (let p = 0; p < mask.length; p++) {
+      if (!mask[p]) continue;
+      n++;
+      if (Math.abs(a[p * 4]! - b[p * 4]!) <= 2 && Math.abs(a[p * 4 + 1]! - b[p * 4 + 1]!) <= 2 && Math.abs(a[p * 4 + 2]! - b[p * 4 + 2]!) <= 2) ok++;
+    }
+    return n > 0 ? ok / n : 1;
+  };
+  /** K4.22a-c: the per-step A/B of `?partial=1&test=1` (see {@link PartialAb}). */
+  function partialAb(
+    empty: Uint8ClampedArray,
+    preview: Uint8ClampedArray,
+    final: Uint8ClampedArray,
+    steps: { bytes: number; arrived: number; leaves: number; leafCount: number; first: Uint8ClampedArray; settled: Uint8ClampedArray; drawn: number }[],
+  ): PartialAb {
+    const mask = new Uint8Array(final.length / 4);
+    let region = 0;
+    for (let p = 0; p < mask.length; p++) {
+      for (let c = 0; c < 3; c++) if (Math.abs(final[p * 4 + c]! - empty[p * 4 + c]!) > 2) mask[p] = 1;
+      region += mask[p]!;
+    }
+    return {
+      region,
+      previewPsnr: psnrOf(mseOf(preview, final, mask)),
+      previewWithin2: within2Of(preview, final, mask),
+      brick: BRICK,
+      steps: steps.map((s) => ({
+        bytes: s.bytes,
+        arrived: s.arrived,
+        leaves: s.leaves,
+        leafCount: s.leafCount,
+        psnr: psnrOf(mseOf(s.settled, final, mask)),
+        within2: within2Of(s.settled, final, mask),
+        firstPsnr: psnrOf(mseOf(s.first, final, mask)),
+        firstWithin2: within2Of(s.first, final, mask),
+        drawn: s.drawn,
+      })),
+    };
+  }
   /**
    * Draws until two frames in a row are byte-identical (the frame renderer's lighting state catches up over a few
    * frames), at most `max`; returns the last frame and how many were drawn. Direct presentation: two frames.

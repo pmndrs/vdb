@@ -225,4 +225,44 @@ test.describe("demo 16 — gallery: streaming", () => {
     console.log(`demo 16 partial: ${run.events} events (${run.rangeEvents} ranges), first at arrived ${run.firstArrived} of ${state.phases.at(-1)!.imageBytes} B, ${run.bytesWritten} B written; final hash ${state.finalHash} = plain ${plain.finalHash}`);
     expect(errors, detail).toEqual([]);
   });
+
+  // K4.22a-c (#23, agent E): the A/B of design step 5. Per partial step, the settled frame (arm B, `?partial=1`) against
+  // the final complete frame over the volume's pixels, beside arm A (preview only until the swap: the preview frame at
+  // every step). With `brick=f32` too: each step drops the volume's bricks, so the FIRST frame after a step is also
+  // recorded (the refill frames). Gate: B is never below A, and B's last step is better than A. That holds with
+  // `lod=none` (level 0 everywhere: the partial rule's reach). With the demo's default 'coarse-pyramid' the pyramid
+  // levels are built from the partial image, whose missing leaves are stand-ins (the lower node's average in every
+  // voxel): arm B is ~16 dB BELOW arm A until ~85 % of the leaves are in (K4.22a-c7), so that row is `test.fail`.
+  for (const [lod, brick, codec] of [
+    ["none", "off", "none"],
+    ["none", "f32", "none"],
+    ["none", "off", "zip"],
+    ["coarse-pyramid", "off", "none"],
+  ] as const) {
+    test(`K4.22a-c A/B partial vs preview-only, per step (lod ${lod}, brick cache ${brick}, codec ${codec})`, async ({ page }) => {
+      test.setTimeout(900_000);
+      test.fail(lod === "coarse-pyramid", "K4.22a-c7: the coarse pyramid reads the partial image's stand-ins, not the preview");
+      const fixture = await page.request.head(SOURCE);
+      test.skip(!fixture.ok(), `fixtures missing (${SOURCE} -> ${fixture.status()}): pnpm fixtures:vdb-samples`);
+      const errors = collectErrors(page);
+      await page.goto(`${DEMO}?${BASE}&gallery=0&partial=1${brick === "off" ? "" : `&brick=${brick}`}${lod === "none" ? "&lod=none" : ""}${codec === "none" ? "" : `&codec=${codec}`}`);
+      await page.waitForFunction(() => window.__DEMO16__?.error !== undefined || window.__DEMO16__?.done === true, undefined, { timeout: 880_000 });
+      const state = (await page.evaluate(() => window.__DEMO16__))!;
+      expect(state.error).toBeUndefined();
+      expect(state.uncaptured).toEqual([]);
+      const ab = state.partialRun?.ab;
+      expect(ab, "no A/B (needs ?test=1&partial=1)").toBeDefined();
+      const rows = ab!.steps.map(
+        (s) =>
+          `| ${s.bytes} | ${s.leaves}/${s.leafCount} | ${ab!.previewPsnr.toFixed(2)} | ${(ab!.previewWithin2 * 100).toFixed(1)} % | ${s.psnr.toFixed(2)} | ${(s.within2 * 100).toFixed(1)} % | ${s.firstPsnr.toFixed(2)} | ${s.drawn} |`,
+      );
+      console.log(
+        `demo 16 A/B (lod ${lod}, brick ${ab!.brick}, codec ${codec}, region ${ab!.region} px):\n| bytes | leaves | PSNR A | ≤2/255 A | PSNR B | ≤2/255 B | first frame B | frames |\n|---|---|---|---|---|---|---|---|\n${rows.join("\n")}`,
+      );
+      expect(ab!.steps.length).toBeGreaterThanOrEqual(3);
+      for (const s of ab!.steps) expect(s.psnr, JSON.stringify(s)).toBeGreaterThanOrEqual(ab!.previewPsnr - 0.05);
+      expect(ab!.steps.at(-1)!.psnr).toBeGreaterThan(ab!.previewPsnr);
+      expect(errors).toEqual([]);
+    });
+  }
 });

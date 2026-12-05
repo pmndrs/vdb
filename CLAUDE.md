@@ -1465,4 +1465,17 @@ From v1; details in docs/archive/handoffs/.
   live view; a host that adds its own frame work per event does it in `onPartial`, after the pool write. The fallback's preview is a SECOND pool id
   (`event.fallback.grid`), removed at the complete step: set `source.setFallback(null)` first (`onPartial` does, with `fallback: null`). Demo 16
   `?partial=1` is a different control from the `.wvdb` `?partial=upsample|…` modes (a value of `1` is the `.nvdb` partial stream); it needs a float
-  codec-NONE bake (`?bake=float` makes the same file without the partial mode: the e2e reference). A WDAS (Fp8) or ZIP bake has no partial events yet.
+  codec-NONE bake (`?bake=float` makes the same file without the partial mode: the e2e reference). Since K4.22a-c4/c5 ZIP, BLOSC and Fp / Half grids emit them too (`?codec=zip|blosc` bakes the float file with that codec).
+- K4.22a-c (E): the partial-grid fallback covers LEVEL 0 density only. A sparse source with `lod: 'coarse-pyramid'` (the
+  default) builds its pyramid from the partial image, whose missing leaves are stand-ins (the lower node's average in every
+  voxel): demo 16 `?partial=1` is ~16 dB WORSE than showing the preview until ~85 % of the leaves are in. Judge partial
+  streaming with `?lod=none` until K4.22a-c7; the demo 16 A/B's coarse-pyramid row is `test.fail` for that.
+- K4.22a-c (E): BLOSC partial events come per 1 MiB Blosc block (our writer: typesize 4 × 2^18), and a small grid's upper
+  nodes (270 KB each; the sphere fog has 8) fill the first MiBs: `sphere_fog` float-blosc gives one partial step, fpn-blosc
+  none. A test that needs several BLOSC steps needs a larger grid.
+- K4.22a-c (E): a "range one word short" mutation of `replaceRange` is seen only by samples whose 8 taps all sit in the
+  LAST arrived leaf (its far corner, base voxel 6 on each axis): a sample whose taps reach the next leaf (missing) takes the
+  fallback and never reads the stale word. The stream probe (`k4-partial-stream.ts`) places 16 such samples per leaf.
+- K4.22a-c (E): to read which grid a partial sample came from, make the preview recognisable (`k4-partial-stream.ts`: the
+  resample plus 2, the full grid in [0, 1]); a resampled preview of a smooth fog can sit close to the stand-ins (lower node
+  averages) nearly everywhere, so "setFallback never called" can pass unseen on it.
