@@ -61,6 +61,7 @@ import {
   type NvdbStreamGrid,
   type NvdbStreamReaderOptions,
 } from "../tools/index.js";
+import type { NvdbPartialGrid, NvdbStreamReaderInternalOptions } from "../tools/nvdb-stream.js";
 
 /** The part of a `VDBGridPool` the loader uses. */
 export interface VDBCoarseFirstPoolLike {
@@ -191,6 +192,67 @@ export interface VDBCoarseFirstResult {
   bytesTotal: number | null;
 }
 
+/**
+ * What the partial mode (K4.22a-c6, internal) needs of a pool beyond {@link VDBCoarseFirstPoolLike}: `replaceRange`,
+ * `flush` (the reader's partial image is a live view: each event's range is written before the next push) and `remove`
+ * (the preview copy the fallback reads, freed at the end). A `VDBGridPool` has them all.
+ */
+export interface VDBCoarseFirstPartialPoolLike {
+  /** `VDBGridPool.replaceRange` (internal): stage bytes `[byteOffset, byteOffset + byteLength)` of `image`. */
+  replaceRange(id: number, image: Uint32Array, byteOffset: number, byteLength: number): void;
+  /** Writes the staged changes to the GPU. */
+  flush(): void;
+  /** Frees grid `id` (`VDBGridPool.remove`). */
+  remove(id: number): void;
+}
+
+/**
+ * One step of the partial mode: the full grid in the pool while its leaves stream in (K4.22a-c6, internal).
+ */
+export interface VDBCoarseFirstPartialEvent {
+  /** The pool id of the full grid (the id every grid of the family is shown in). */
+  id: number;
+  /** True for the first event: the full grid (stand-in leaves in place) replaced the preview in the id. */
+  first: boolean;
+  /** True for the last: the full grid is whole and the fallback is gone. */
+  complete: boolean;
+  /**
+   * The sparse source's fallback for this volume (`source.setFallback(volume, fallback)`, agent A's contract): the
+   * pool id of the preview and the byte address of the first leaf that has not arrived. `null` when `complete`.
+   */
+  fallback: { grid: number; arrived: number } | null;
+  /** Bytes `[from, to)` of the full grid's image written by this event (the whole image for the first). */
+  range: [from: number, to: number];
+  /** Leaves fully in, of `leafCount` (all of them when `complete`). */
+  leavesArrived: number;
+  leafCount: number;
+  /** File bytes received when the event was made. */
+  bytesReceived: number;
+  bytesTotal: number | null;
+}
+
+/**
+ * Internal options of {@link vdbStreamCoarseFirst} (`three/internal.ts`, K4.22a-c6): with `partial` the full grid is
+ * shown while it streams. Needs a pool with `replaceRange`, `flush` and `remove`, and a codec-NONE float full grid
+ * (the reader's partial events, K4.22a-c1); any other stream behaves as without it.
+ *
+ *   1. at the full grid's first partial event the preview is added to the pool a second time (the fallback grid), the
+ *      id's image is replaced by the partial full grid (stand-in leaves) and `onPartial` gets the fallback;
+ *   2. each later event writes only the bytes that became real, `pool.replaceRange(id, image, lastArrived, ...)`;
+ *   3. at the complete grid the tail is written, `onPartial` gets `fallback: null`, and the fallback grid is removed.
+ */
+export interface VDBCoarseFirstInternalOptions extends VDBCoarseFirstOptions {
+  /** Show the full grid while it streams (see above). Default false. */
+  partial?: boolean;
+  /**
+   * Smallest advance of `arrived` (bytes) that makes an event after the first. Default 0 (every reader event). A big
+   * file gets thousands of events at a small chunk size; a host that redraws per event sets a step.
+   */
+  partialStep?: number;
+  /** Called after each partial step's pool calls (and after `flush`): wire `source.setFallback` here. */
+  onPartial?: (event: VDBCoarseFirstPartialEvent) => void;
+}
+
 /** The base density scale of each bound material (the value seen at its first swap, unless `bind.densityScale` says). */
 const baseScale = new WeakMap<object, number>();
 
@@ -289,12 +351,25 @@ export async function vdbStreamCoarseFirst(
 ): Promise<VDBCoarseFirstResult> {
   const signal = options.signal;
   signal?.throwIfAborted();
+  const internal = options as VDBCoarseFirstInternalOptions;
+  const partialPool = internal.partial ? (pool as Partial<VDBCoarseFirstPartialPoolLike>) : null;
+  if (partialPool && (typeof partialPool.replaceRange !== "function" || typeof partialPool.flush !== "function" || typeof partialPool.remove !== "function")) {
+    throw new VDBError("VDB_BAD_OPTION", "vdbStreamCoarseFirst: `partial` needs a pool with replaceRange(), flush() and remove() (a VDBGridPool).");
+  }
+  const partialStep = internal.partialStep ?? 0;
+  if (!Number.isInteger(partialStep) || partialStep < 0) {
+    throw new VDBError("VDB_BAD_OPTION", `vdbStreamCoarseFirst: partialStep must be a non-negative integer, got ${partialStep}.`);
+  }
   const wire = source instanceof Response ? nvdbResponseLength(source) : null;
-  const reader = new NvdbStreamReader({
+  // K4.22a-c6: the partial events arrive inside `push`, before the grids it completed come back.
+  let handlePartial: (grid: NvdbPartialGrid) => void = () => undefined;
+  const readerOptions: NvdbStreamReaderInternalOptions = {
     ...options.reader,
     ...(wire !== null && options.reader?.bytesTotal === undefined ? { bytesTotal: wire } : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-  });
+    ...(partialPool ? { partialGrids: true, onPartialGrid: (g: NvdbPartialGrid) => handlePartial(g) } : {}),
+  };
+  const reader = new NvdbStreamReader(readerOptions);
   const { iterate, cancel } = chunks(source);
 
   let family = options.gridName ?? null;
@@ -313,6 +388,50 @@ export async function vdbStreamCoarseFirst(
     return VDB_GRID_TYPE_NAMES.filter((t) => names.has(t));
   };
 
+  let partialState: { fallbackId: number; lastArrived: number; leavesArrived: number; leafCount: number } | null = null;
+  handlePartial = (pg: NvdbPartialGrid): void => {
+    // Only the full grid of the family, once a preview is shown (it is the fallback).
+    if (!partialPool || id < 0 || current === null || family === null || pg.baseName !== family || pg.lod !== null) return;
+    const image = pg.image;
+    if (partialState === null) {
+      // The preview a second time (the fallback reads it by its own id), then the partial full grid over the id.
+      const fallbackId = pool.add(current.image, { label: `${options.label ?? family} (preview, fallback)` });
+      pool.replace(id, image);
+      partialPool.flush!();
+      partialState = { fallbackId, lastArrived: pg.arrived, leavesArrived: pg.leavesArrived, leafCount: pg.leafCount };
+      internal.onPartial?.({
+        id,
+        first: true,
+        complete: false,
+        fallback: { grid: fallbackId, arrived: pg.arrived },
+        range: [0, image.byteLength],
+        leavesArrived: pg.leavesArrived,
+        leafCount: pg.leafCount,
+        bytesReceived: pg.bytesReceived,
+        bytesTotal: pg.bytesTotal,
+      });
+      return;
+    }
+    if (pg.arrived < partialState.lastArrived + Math.max(partialStep, 1)) return;
+    const from = partialState.lastArrived & ~3;
+    const to = pg.arrived;
+    partialPool.replaceRange!(id, image, from, to - from);
+    partialPool.flush!();
+    partialState.lastArrived = to;
+    partialState.leavesArrived = pg.leavesArrived;
+    internal.onPartial?.({
+      id,
+      first: false,
+      complete: false,
+      fallback: { grid: partialState.fallbackId, arrived: to },
+      range: [from, to],
+      leavesArrived: pg.leavesArrived,
+      leafCount: pg.leafCount,
+      bytesReceived: pg.bytesReceived,
+      bytesTotal: pg.bytesTotal,
+    });
+  };
+
   try {
     for await (const chunk of iterate) {
       signal?.throwIfAborted();
@@ -325,6 +444,26 @@ export async function vdbStreamCoarseFirst(
           const capacity = Math.max(...familyGrids().map((g) => g.gridByteSize));
           id = pool.add(grid.image, { capacity, label: options.label ?? family });
           action = "add";
+        } else if (final && partialPool && partialState !== null) {
+          // The tail: the leaves after the last partial event, then the fallback goes.
+          const state: NonNullable<typeof partialState> = partialState;
+          const from = state.lastArrived & ~3;
+          if (from < grid.image.byteLength) partialPool.replaceRange!(id, grid.image, from, grid.image.byteLength - from);
+          partialPool.flush!();
+          internal.onPartial?.({
+            id,
+            first: false,
+            complete: true,
+            fallback: null,
+            range: [from, grid.image.byteLength],
+            leavesArrived: state.leafCount,
+            leafCount: state.leafCount,
+            bytesReceived: grid.bytesReceived,
+            bytesTotal: grid.bytesTotal,
+          });
+          partialPool.remove!(state.fallbackId);
+          partialState = null;
+          action = "replace";
         } else {
           pool.replace(id, grid.image);
           action = "replace";

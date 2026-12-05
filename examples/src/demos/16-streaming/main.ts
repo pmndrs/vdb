@@ -63,6 +63,7 @@ import {
   type VDBThreeDenseSource,
   type VDBThreeSparseSource,
 } from "@pmndrs/vdb/three";
+import type { VDBCoarseFirstInternalOptions, VDBCoarseFirstPartialEvent, VDBThreeSparseFallback, VDBThreeSparseSourceInternalOptions } from "../../../../packages/vdb/src/three/internal.js";
 import { createDeviceRenderer } from "../device-renderer.js";
 import { KiB, MiB, PRESENTATION as SHELL_PRESENTATION, Presenter, QUALITY, autoOrbit, initialQuality, mountShowcase, params, probe, type Quality, type Snapshot } from "../showcase-shell.js";
 import { loadHdrSky, proceduralSky } from "../gallery-sky.js";
@@ -129,6 +130,27 @@ interface PhaseRecord {
   builds: number;
 }
 
+/** K4.22a-c6 `?partial=1`: what the partial stream did (the full grid shown while its leaves arrive). */
+interface PartialRun {
+  /** Partial steps after `pool.add` of the preview: the first (whole partial image), the range writes, the last. */
+  events: number;
+  /** Steps that wrote a range (not the first, not the complete one). */
+  rangeEvents: number;
+  /** Image bytes the steps wrote (the first's whole image, each range, the tail). */
+  bytesWritten: number;
+  /** The fallback's `arrived` byte address and the leaves in, at the first and the last partial step. */
+  firstArrived: number;
+  lastArrived: number;
+  leavesArrived: number;
+  leafCount: number;
+  /** The fallback the source holds now (null after the complete step). */
+  fallback: VDBThreeSparseFallback | null;
+  /** Every step's `arrived` and range, at most 64 (the first 64). */
+  steps: { arrived: number; from: number; to: number; leaves: number }[];
+  /** The frame drawn at the first step (the full grid partial, the preview under it). */
+  firstFrame: Snapshot | null;
+}
+
 interface Demo16State {
   ready: boolean;
   error?: string;
@@ -155,6 +177,12 @@ interface Demo16State {
   wvdb?: WvdbRun;
   /** K4.22 `?mode=direct&format=wvdb`: FNV-1a of the reference frame's bytes. */
   referenceHash?: string;
+  /** K4.22a-c6: `?partial=1` (a float, codec-NONE bake streamed with the partial mode) or `?bake=float` (the same bake, no partial). */
+  nvdbPartial?: boolean;
+  bake?: "default" | "float";
+  partialRun?: PartialRun;
+  /** FNV-1a of the final frame's bytes (`.nvdb`, readback): equal with and without `?partial=1` on one bake. */
+  finalHash?: string;
 }
 
 declare global {
@@ -177,6 +205,17 @@ const PARTIAL_LABEL: Record<PartialMode, string> = {
 /** K4.22 bake of smoke.vdb as `.wvdb`: finest LOD 96 voxels on the long side, small pages so a LOD lands in several. */
 const WVDB_BAKE = { resolution: 96, pageBricks: 24, lods: 3 } as const;
 const STILL_MODE = TEST || params.get("still") === "1";
+/**
+ * K4.22a-c6: `?partial=1` streams the `.nvdb` with `vdbStreamCoarseFirst`'s internal partial mode: the full grid shows
+ * while its leaves arrive (the preview fills the leaves not in yet) and the preview is dropped at the last byte. It needs
+ * a codec-NONE float full grid (the reader's partial events), so smoke.vdb is baked `{ fullQuantize: 'none', codec: 'none' }`
+ * (a large file: use `?speed=` / `?test=1`). `?bake=float` makes the same bake without the partial mode (the e2e reference).
+ * `?partial=` with a `.wvdb` mode name is the K4.22 control above and does not turn this on.
+ */
+const NVDB_PARTIAL = params.get("partial") === "1";
+const FLOAT_BAKE = NVDB_PARTIAL || params.get("bake") === "float";
+/** Smallest `arrived` advance that makes a partial step after the first (bytes). */
+const PARTIAL_STEP = Math.max(0, Number(params.get("partialStep") ?? 262144));
 const SPEEDS = [256, 1024, 2048, 4096, 10240] as const;
 const speedLabel = (k: number) => (k === 0 ? "unthrottled" : k < 1024 ? `${k} KiB/s` : `${k / 1024} MiB/s`);
 const SKY_URL = fixtureUrl("gallery/sky-midday-HDR.jpg");
@@ -204,6 +243,8 @@ const state: Demo16State = {
   frames: 0,
   uncaptured: [],
   format: params.get("format") === "wvdb" ? "wvdb" : "nvdb",
+  nvdbPartial: NVDB_PARTIAL,
+  bake: FLOAT_BAKE ? "float" : "default",
 };
 window.__DEMO16__ = state;
 shell.onFail((message) => {
@@ -342,8 +383,8 @@ interface AssetDef {
 
 async function run(): Promise<void> {
   const [bakedOk, fp8Ok, smokeOk, skyOk] = await Promise.all([probe(WDAS_BAKED), probe(WDAS_FP8), probe(SMOKE_VDB), probe(SKY_URL)]);
-  const bakes = new Map<AssetId, Uint8Array>();
-  const bakeOnce = async (id: AssetId, make: () => Promise<Uint8Array>): Promise<Uint8Array> => {
+  const bakes = new Map<string, Uint8Array>();
+  const bakeOnce = async (id: string, make: () => Promise<Uint8Array>): Promise<Uint8Array> => {
     let bytes = bakes.get(id);
     if (!bytes) {
       bytes = await make();
@@ -379,11 +420,13 @@ async function run(): Promise<void> {
     ASSETS.smoke = {
       label: "smoke.vdb",
       async open() {
-        const bytes = await bakeOnce("smoke", async () => {
+        const bytes = await bakeOnce(FLOAT_BAKE ? "smoke-float" : "smoke", async () => {
           shell.status("baking smoke.vdb coarse-first in the page…");
           const vdb = parseVdb(await (await fetch(SMOKE_VDB)).arrayBuffer());
           await sleep(30);
           // As the WDAS bake: an FpN preview, an Fp8 full grid (the swap changes the grid type).
+          // K4.22a-c6 (`?partial=1` / `?bake=float`): a float full grid and codec NONE (the reader's partial events).
+          if (FLOAT_BAKE) return vdbBakeCoarseFirst(vdb, { previewResolution: 48, fullQuantize: "none", codec: "none" });
           return vdbBakeCoarseFirst(vdb, { previewResolution: 48, fullQuantize: "fp8" });
         });
         shell.status("");
@@ -538,7 +581,9 @@ async function run(): Promise<void> {
    */
   function showGrid(p: VDBGridPool, id: number, image: Uint32Array, types?: VDBGridTypeName[]): void {
     const grids = new VDBGridNode(renderer, p, { profile: "march", helpers: ["cellBoundTrilinear", "hddaCellEnd", "nodeAverage", "fastTrilinear"], types });
-    const source = vdbSparseSource(grids, { density: id }, { lod: "coarse-pyramid", images: { density: image }, followImage: true });
+    // K4.22a-c6: `?partial=1` compiles the core source's partial-grid fallback (internal option).
+    const sourceOptions: VDBThreeSparseSourceInternalOptions = { lod: "coarse-pyramid", images: { density: image }, followImage: true, ...(NVDB_PARTIAL ? { partial: true } : {}) };
+    const source = vdbSparseSource(grids, { density: id }, sourceOptions);
     const volume = new VDBFrameVolume(source, { frameRenderer, extinction: 100, angstromExponent: 0, normalizeDensity: true });
     applySettings(volume);
     holder.add(volume);
@@ -654,6 +699,33 @@ async function run(): Promise<void> {
     setPhase("loading", "streaming… waiting for the preview grid");
     showCounter();
 
+    /** K4.22a-c6: one partial step. The loader already wrote the pool; the source takes the fallback here. */
+    const onPartial = (run: PartialRun, e: VDBCoarseFirstPartialEvent, gen2: number): void => {
+      if (gen2 !== generation) return;
+      run.events++;
+      if (!e.first && !e.complete) run.rangeEvents++;
+      run.bytesWritten += e.range[1] - e.range[0];
+      run.leavesArrived = e.leavesArrived;
+      run.leafCount = e.leafCount;
+      run.lastArrived = e.fallback ? e.fallback.arrived : e.range[1];
+      if (e.first) run.firstArrived = run.lastArrived;
+      if (run.steps.length < 64) run.steps.push({ arrived: run.lastArrived, from: e.range[0], to: e.range[1], leaves: e.leavesArrived });
+      run.fallback = e.fallback ? { grid: e.fallback.grid, arrived: e.fallback.arrived } : null;
+      const sparse = shown?.sparse;
+      if (sparse) (sparse.source as unknown as { setFallback(f: VDBThreeSparseFallback | null): void }).setFallback(run.fallback);
+      if (e.first && sparse) {
+        // The first partial step: draw the full grid with its stand-ins and the preview under them, holding the stream.
+        held = serial(async () => {
+          if (gen2 !== generation) return;
+          sparse.grids.update();
+          await present();
+          await present();
+          run.firstFrame = presenter.capture();
+        });
+        held.catch((err: unknown) => shell.fail(err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err)));
+      }
+    };
+
     const onGrid = (e: VDBCoarseFirstEvent): void => {
       // Arrival: the file bytes the reader had when the grid completed (no HTTP compression here: wire = file bytes).
       const arrived = (performance.now() - t0) / 1000;
@@ -678,7 +750,8 @@ async function run(): Promise<void> {
           await shown.sparse.source.refreshStats();
         }
         await present(); // the first frame (compiles at the first grid)
-        await present(); // a settled frame
+        const settled = await present(); // a settled frame
+        if (e.final && settled) state.finalHash = fnv(settled);
         // `?test=1`: let the first grid's lazy passes (the environment lights' readback) finish compiling before the swap.
         for (let i = 0; TEST && !e.final && i < 8; i++) {
           const before = builds;
@@ -710,7 +783,15 @@ async function run(): Promise<void> {
     };
 
     try {
-      const result = await vdbStreamCoarseFirst(p, throttled, { onGrid, signal });
+      const streamOptions: VDBCoarseFirstInternalOptions = { onGrid, signal };
+      if (NVDB_PARTIAL) {
+        const run: PartialRun = { events: 0, rangeEvents: 0, bytesWritten: 0, firstArrived: 0, lastArrived: 0, leavesArrived: 0, leafCount: 0, fallback: null, steps: [], firstFrame: null };
+        state.partialRun = run;
+        streamOptions.partial = true;
+        streamOptions.partialStep = PARTIAL_STEP;
+        streamOptions.onPartial = (e: VDBCoarseFirstPartialEvent) => onPartial(run, e, gen);
+      }
+      const result = await vdbStreamCoarseFirst(p, throttled, streamOptions);
       await held;
       if (gen !== generation) return;
       state.sameId = result.shown.every((s) => s.id === result.id);

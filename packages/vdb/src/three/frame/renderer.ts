@@ -27,6 +27,7 @@ import { vdbSparseSource as vdbCoreSparseSource, type VDBSparseSource as VDBCore
 import { vdbDenseSource, type VDBDenseSource } from "../../core/source/dense.js";
 import type { VDBGridPool } from "../../core/pool/pool.js";
 import type { VDBGridTypeName } from "../../core/types.js";
+import { VDBError } from "../../core/errors.js";
 import type { VDBThreeDenseSource } from "../volume-source.js";
 import type { VDBIndexBox, VDBThreeSparseSource } from "../sparse-source.js";
 import { getDevice } from "../device.js";
@@ -293,6 +294,9 @@ export class VDBFrameRenderer {
       pyramidOptions?: { pyramidMax?: number };
       brickCache?: "off" | "f32" | "f16";
       brickOptions?: Record<string, unknown>;
+      partial?: boolean;
+      fallback?: { grid: number; arrived: number } | null;
+      fallbackRevision?: number;
     };
     const pool = three.grids.pool as unknown as VDBGridPool;
     const types = (three.grids.options as { types?: readonly VDBGridTypeName[] }).types;
@@ -306,6 +310,8 @@ export class VDBFrameRenderer {
       ...(types ? { types } : {}),
       // K3.2f (internal): the brick cache; absent when off, so the key (and the source) is the one without it
       ...(three.brickCache && three.brickCache !== "off" ? { brickCache: three.brickCache, ...three.brickOptions } : {}),
+      // K4.22a-c6 (internal): the partial-grid fallback, compiled only when the three source asks for it
+      ...(three.partial ? { partial: true } : {}),
     };
     const key = JSON.stringify(options);
     let byKey = this.#sparseSources.get(pool);
@@ -338,7 +344,27 @@ export class VDBFrameRenderer {
       handle = this.#core!.addVolume(slot);
       this.#volumes.set(frameVolume, handle);
     }
+    // K4.22a-c6: the partial-grid fallback of the three source goes to its core slot when it moved.
+    if (three.partial && this.#fallbackSeen.get(slot) !== three.fallbackRevision) {
+      this.#fallbackSeen.set(slot, three.fallbackRevision ?? 0);
+      this.#setCoreFallback(source, slot, three.fallback ?? null);
+    }
     return handle;
+  }
+
+  /** The three source's `fallbackRevision` each core slot last took (K4.22a-c6). */
+  #fallbackSeen = new WeakMap<object, number>();
+
+  /**
+   * K4.22a-c6: the one place that calls the core source's `setFallback(v, { grid, arrived } | null)` (agent A's
+   * contract, `core/source/sparse.ts`); a core source without it (no partial option compiled) is an error here.
+   */
+  #setCoreFallback(source: VDBCoreSparseSource, slot: VDBCoreSparseVolume, fallback: { grid: number; arrived: number } | null): void {
+    const core = source as unknown as { setFallback?: (v: number, fallback: { grid: number; arrived: number } | null) => void };
+    if (typeof core.setFallback !== "function") {
+      throw new VDBError("VDB_BAD_OPTION", "VDBFrameRenderer: the core sparse source has no setFallback (the `partial` option needs the K4.22a-c core).");
+    }
+    core.setFallback(slot.v, fallback);
   }
 
   /** Frees the sparse sources (their slots and pyramids); the pools are the host's. */

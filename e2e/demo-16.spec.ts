@@ -186,4 +186,43 @@ test.describe("demo 16 — gallery: streaming", () => {
     }
     expect(errors, detail).toEqual([]);
   });
+
+  // K4.22a-c6: the same smoke bake (a float full grid in a codec-NONE file, the reader's partial events) streamed with
+  // `vdbStreamCoarseFirst`'s partial mode (`?partial=1`) and without it (`?bake=float`). The partial run shows the full
+  // grid while its leaves arrive (the preview under the leaves not in) and ends on the same final frame, byte for byte.
+  test("K4.22a-c6 partial .nvdb: the full grid shows while its leaves stream in, ranges cover the image, the final frame equals the plain stream's", async ({ page }) => {
+    const fixture = await page.request.head(SOURCE);
+    test.skip(!fixture.ok(), `fixtures missing (${SOURCE} -> ${fixture.status()}): pnpm fixtures:vdb-samples`);
+    const errors = collectErrors(page);
+    const Q = `${BASE}&gallery=0`;
+    const plain = await openDone(page, `${Q}&bake=float`);
+    expect(plain.error, JSON.stringify(plain)).toBeUndefined();
+    expect(plain.partialRun, "no partial mode without ?partial=1").toBeUndefined();
+    expect(plain.finalHash).toBeTruthy();
+    const state = await openDone(page, `${Q}&partial=1`);
+    const detail = JSON.stringify({ ...state, phases: state.phases.map((p) => ({ ...p, snapshot: p.snapshot ? "…" : null })), errors }, null, 2);
+    expect(state.error, detail).toBeUndefined();
+    expect(state.uncaptured, detail).toEqual([]);
+    const run = state.partialRun!;
+    expect(run, detail).toBeDefined();
+    // The first step, at least one range write, the complete step: at least 2 partial events before the end.
+    expect(run.events, detail).toBeGreaterThanOrEqual(3);
+    expect(run.rangeEvents, detail).toBeGreaterThanOrEqual(1);
+    expect(run.fallback, detail).toBeNull();
+    expect(run.leavesArrived, detail).toBe(run.leafCount);
+    // The ranges follow the arrived leaves from the first step to the image's end, with no gap and no overlap.
+    const steps = run.steps;
+    for (let i = 2; i < steps.length; i++) expect(steps[i]!.from, detail).toBe(steps[i - 1]!.to);
+    expect(steps[1]!.from, detail).toBe(run.firstArrived & ~3);
+    expect(steps.at(-1)!.to, detail).toBe(state.phases.at(-1)!.imageBytes);
+    // The whole image once, then only the bytes that arrived since: the first step writes the image, the rest sum to
+    // what is left after the first step's arrived address.
+    expect(run.bytesWritten - state.phases.at(-1)!.imageBytes, detail).toBe(state.phases.at(-1)!.imageBytes - (run.firstArrived & ~3));
+    expect(thumbSpread(run.firstFrame!), detail).toBeGreaterThan(10);
+    // The same final frame as the stream without the partial mode.
+    expect(state.finalHash, detail).toBe(plain.finalHash);
+    expect(state.phases.map((p) => p.phase), detail).toEqual(["preview", "full"]);
+    console.log(`demo 16 partial: ${run.events} events (${run.rangeEvents} ranges), first at arrived ${run.firstArrived} of ${state.phases.at(-1)!.imageBytes} B, ${run.bytesWritten} B written; final hash ${state.finalHash} = plain ${plain.finalHash}`);
+    expect(errors, detail).toEqual([]);
+  });
 });
