@@ -143,7 +143,12 @@ const R = "vdbSrcVolumes[v]";
  * f32: the 8 taps by `textureLoad` and the vendored lerp order (bit-identical to the tree sampler); f16: one filtered
  * fetch at the brick-local position (f16 values, the hardware's filter weights).
  */
-function brickWgsl(mode: "f32" | "f16", maxVolumes: number, use: VDBBrickKernelUse = { read: true, mark: true, section: 0, sections: 1 }): string {
+function brickWgsl(
+  mode: "f32" | "f16",
+  maxVolumes: number,
+  use: VDBBrickKernelUse = { read: true, mark: true, section: 0, sections: 1 },
+  miss = BRICK_MISS,
+): string {
   const sample =
     mode === "f32"
       ? `fn vdbSrcBrickSample(s: u32, p: vec3f) -> f32 {
@@ -167,15 +172,22 @@ fn vdbSrcBrickTexel(s: u32, b: vec3i) -> vec3i {
     return vec3i(vec3u(s % n.x, (s / n.x) % n.y, s / (n.x * n.y)) * 9u) + (b & vec3i(7));
 }
 ${sample}
-${brickLevel0Wgsl(maxVolumes, use)}`;
+${brickLevel0Wgsl(maxVolumes, use, miss)}`;
 }
 
+/**
+ * The brick cache's miss (and non-reading kernel) read: the tree. K4.22a-c3: a partial source passes its partial
+ * level-0 rule instead (full grid where every tap's leaf arrived, else the preview), the rule its fill kernel applies
+ * per brick.
+ */
+const BRICK_MISS = "vdbSrcLevel0(g, p)";
+
 /** K3.2f / K3.2f-e: the level-0 read of one kernel: mark (into its section), read a resident brick, else the tree. */
-function brickLevel0Wgsl(maxVolumes: number, use: VDBBrickKernelUse): string {
+function brickLevel0Wgsl(maxVolumes: number, use: VDBBrickKernelUse, miss: string): string {
   if (!use.mark && !use.read) {
     return `// K3.2f-e: this kernel neither reads nor marks the cache (brickKernels 'gather-only'): the tree.
 fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
-    return vdbSrcLevel0(g, p);
+    return ${miss};
 }`;
   }
   const word = use.sections === 1 ? "page >> 5u" : "word";
@@ -205,7 +217,7 @@ fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
     if h.x != 0xffffffffu && all(c < h.yzw) {
         let page = h.x + c.x + (c.y + c.z * h.z) * h.y;${mark}${read}
     }
-    return vdbSrcLevel0(g, p);
+    return ${miss};
 }`;
 }
 
