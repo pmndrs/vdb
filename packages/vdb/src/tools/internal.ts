@@ -594,6 +594,8 @@ export type { NvdbPartialGrid, NvdbStreamReaderInternalOptions } from "./nvdb-st
 export { NvdbPartialFiller } from "./nvdb-partial.js";
 // K4.22a-c2: twin of the sparse source's partial-grid rule (`partial: true`) and of the `vdbLeafAddress` helper.
 export { nvdbFileAffinesF32, nvdbPartialSampleCpu, nvdbPartialSampleDetailCpu, nvdbPartialTapsArrived } from "./cpu/partial.js";
+// K4.22a-c3: the brick cache's partial fill rule and its twin.
+export { nvdbPartialBrickArrived, nvdbPartialBrickFillCpu } from "./cpu/partial.js";
 export type { NvdbPartialAffines, NvdbPartialSample, NvdbPartialSampleOptions } from "./cpu/partial.js";
 export { leafAddress } from "./cpu/march.js";
 export { vdbMakeFpNLeafCodec } from "./nanovdb/index.js";

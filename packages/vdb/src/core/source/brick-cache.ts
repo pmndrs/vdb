@@ -57,6 +57,20 @@ export interface VDBSparseBrickOptions {
   readonly kernels?: VDBBrickKernels;
   /** K3.2f-e: one marks section per kernel, counted per kernel (`kernelMarks`). Default false (one section). */
   readonly markStats?: boolean;
+  /**
+   * K4.22a-c3: the source is in partial mode (streamed grids with a preview fallback): the fill kernel tests the
+   * leaves a brick reads against the volume's `arrived` and fills from the preview where one is missing. Default false
+   * (the fill kernel is the K3.2f text byte for byte).
+   */
+  readonly partial?: boolean;
+}
+
+/** K4.22a-c3: a volume's preview fallback as the cache reads it (the source's `setFallback`). */
+export interface VDBBrickFallback {
+  /** Pool id of the preview grid. */
+  readonly grid: number;
+  /** Bytes of the full grid's image that have arrived: a leaf whose first byte is at or past it is missing. */
+  readonly arrived: number;
 }
 
 /** K3.2f-e: one kernel's marks in the last applied observation (with `brickMarkStats`). */
@@ -127,6 +141,9 @@ const STAGING_BRICK_BYTES = VDB_BRICK_SIDE * VDB_BRICK_SIDE * STAGING_ROW_WORDS 
 const DEFAULT_ATLAS_BYTES = 64 * 1024 * 1024;
 const DEFAULT_PAGES_MAX = 1 << 22;
 const align = (n: number, a: number) => Math.ceil(n / a) * a;
+/** K4.22a-c3: the module helper that gives a voxel's leaf address (agent A's), and its "no leaf" value. */
+const PARTIAL_LEAF_HELPER = "leafAddress";
+const PARTIAL_NO_LEAF = "0u";
 
 const bad = (message: string) => new VDBError("VDB_BAD_OPTION", `vdbSparseSource: ${message}`);
 
@@ -136,35 +153,8 @@ function atlasClearBytes(mode: VDBSparseBrickMode, layers: number): number {
   return row * ATLAS_BRICKS_XY * VDB_BRICK_SIDE * layers * VDB_BRICK_SIDE;
 }
 
-/** The fill kernels: one workgroup per brick, the 9³ tree values through `vdbReadValue` (twin `vdbBrickFillCpu`). */
-export function vdbBrickFillWgsl(mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[]): string {
-  const out =
-    mode === "f32"
-      ? `@group(1) @binding(1) var brickOut: texture_storage_3d<r32float, write>;`
-      : `@group(1) @binding(1) var<storage, read_write> brickOut: array<u32>;`;
-  const body =
-    mode === "f32"
-      ? `    let n = textureDimensions(brickOut) / 9u;
-    let o = vec3u(slot % n.x, (slot / n.x) % n.y, slot / (n.x * n.y)) * 9u;
-    for (var i = lid.x; i < 729u; i += 64u) {
-        let l = vec3u(i % 9u, (i / 9u) % 9u, i / 81u);
-        textureStore(brickOut, o + l, vec4f(vdbReadValue(&acc, origin + vec3i(l)), 0.0, 0.0, 0.0));
-    }`
-      : `    // 81 rows of 5 words (texels 2w, 2w + 1; texel 9 is padding) at 64 words a row.
-    for (var i = lid.x; i < 405u; i += 64u) {
-        let w = i % 5u;
-        let row = i / 5u;
-        let ijk = origin + vec3i(vec3u(2u * w, row % 9u, row / 9u));
-        let lo = brickHalf(vdbReadValue(&acc, ijk));
-        var hi = 0u;
-        if w < 4u {
-            hi = brickHalf(vdbReadValue(&acc, ijk + vec3i(1, 0, 0)));
-        }
-        brickOut[wid.x * ${VDB_BRICK_SIDE * VDB_BRICK_SIDE * STAGING_ROW_WORDS}u + row * ${STAGING_ROW_WORDS}u + w] = lo | (hi << 16u);
-    }`;
-  const half =
-    mode === "f16"
-      ? `
+/** The f16 fill's f32 -> f16 pack (the leading newline is part of the K3.2f text). */
+const BRICK_HALF_WGSL = `
 // f32 -> f16 bits, round to nearest even (tools vdbFloatToHalf, after NanoVDB HalfLite; as K7.3's msHalf).
 fn brickHalf(v: f32) -> u32 {
     let bits = bitcast<u32>(v);
@@ -196,8 +186,44 @@ fn brickHalf(v: f32) -> u32 {
         h = h + 1u;
     }
     return h;
-}`
-      : "";
+}`;
+
+/**
+ * The fill kernels: one workgroup per brick, the 9³ tree values through `vdbReadValue` (twin `vdbBrickFillCpu`).
+ *
+ * K4.22a-c3 (`partial`): the job's second word holds the preview grid (-1: none) and the full grid's `arrived` bytes.
+ * When a preview is set, the brick reads the full grid only if the block's leaf and the 7 leaves its +x/+y/+z apron
+ * reaches have arrived (`vdbLeafAddress` < arrived; a tile or no leaf counts as arrived), else every texel is the
+ * preview's trilinear sample at the voxel centre's world position (as K4.22 upsamples a coarser LOD). Twin:
+ * `nvdbPartialBrickFillCpu`.
+ */
+export function vdbBrickFillWgsl(mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[], partial = false): string {
+  if (partial) return brickFillPartialWgsl(mode, types);
+  const out =
+    mode === "f32"
+      ? `@group(1) @binding(1) var brickOut: texture_storage_3d<r32float, write>;`
+      : `@group(1) @binding(1) var<storage, read_write> brickOut: array<u32>;`;
+  const body =
+    mode === "f32"
+      ? `    let n = textureDimensions(brickOut) / 9u;
+    let o = vec3u(slot % n.x, (slot / n.x) % n.y, slot / (n.x * n.y)) * 9u;
+    for (var i = lid.x; i < 729u; i += 64u) {
+        let l = vec3u(i % 9u, (i / 9u) % 9u, i / 81u);
+        textureStore(brickOut, o + l, vec4f(vdbReadValue(&acc, origin + vec3i(l)), 0.0, 0.0, 0.0));
+    }`
+      : `    // 81 rows of 5 words (texels 2w, 2w + 1; texel 9 is padding) at 64 words a row.
+    for (var i = lid.x; i < 405u; i += 64u) {
+        let w = i % 5u;
+        let row = i / 5u;
+        let ijk = origin + vec3i(vec3u(2u * w, row % 9u, row / 9u));
+        let lo = brickHalf(vdbReadValue(&acc, ijk));
+        var hi = 0u;
+        if w < 4u {
+            hi = brickHalf(vdbReadValue(&acc, ijk + vec3i(1, 0, 0)));
+        }
+        brickOut[wid.x * ${VDB_BRICK_SIDE * VDB_BRICK_SIDE * STAGING_ROW_WORDS}u + row * ${STAGING_ROW_WORDS}u + w] = lo | (hi << 16u);
+    }`;
+  const half = mode === "f16" ? BRICK_HALF_WGSL : "";
   return `${vdbModuleWgsl({ slot: COMPUTE_SLOT, types, profile: "read" })}
 // K3.2f brick fill (${mode}): job = (brick origin xyz, slot), then (grid id, 0, 0, 0).
 @group(1) @binding(0) var<storage, read> brickJobs: array<vec4i>;
@@ -214,6 +240,76 @@ ${body}
 `;
 }
 
+/** K4.22a-c3: the partial fill (see {@link vdbBrickFillWgsl}); its own pipeline, so the K3.2f text never moves. */
+function brickFillPartialWgsl(mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[]): string {
+  const value = (ijk: string) => `brickValue(&acc, &accP, full, g, pg, ${ijk})`;
+  const out =
+    mode === "f32"
+      ? `@group(1) @binding(1) var brickOut: texture_storage_3d<r32float, write>;`
+      : `@group(1) @binding(1) var<storage, read_write> brickOut: array<u32>;`;
+  const body =
+    mode === "f32"
+      ? `    let n = textureDimensions(brickOut) / 9u;
+    let o = vec3u(slot % n.x, (slot / n.x) % n.y, slot / (n.x * n.y)) * 9u;
+    for (var i = lid.x; i < 729u; i += 64u) {
+        let l = vec3u(i % 9u, (i / 9u) % 9u, i / 81u);
+        textureStore(brickOut, o + l, vec4f(${value("origin + vec3i(l)")}, 0.0, 0.0, 0.0));
+    }`
+      : `    for (var i = lid.x; i < 405u; i += 64u) {
+        let w = i % 5u;
+        let row = i / 5u;
+        let ijk = origin + vec3i(vec3u(2u * w, row % 9u, row / 9u));
+        let lo = brickHalf(${value("ijk")});
+        var hi = 0u;
+        if w < 4u {
+            hi = brickHalf(${value("ijk + vec3i(1, 0, 0)")});
+        }
+        brickOut[wid.x * ${VDB_BRICK_SIDE * VDB_BRICK_SIDE * STAGING_ROW_WORDS}u + row * ${STAGING_ROW_WORDS}u + w] = lo | (hi << 16u);
+    }`;
+  return `${vdbModuleWgsl({ slot: COMPUTE_SLOT, types, profile: "sample", helpers: [PARTIAL_LEAF_HELPER] })}
+// K4.22a-c3 partial brick fill (${mode}): job = (brick origin xyz, slot), then (grid id, preview id or -1, arrived, 0).
+@group(1) @binding(0) var<storage, read> brickJobs: array<vec4i>;
+${out}
+${mode === "f16" ? BRICK_HALF_WGSL : ""}
+// Every leaf the brick reads (its block's and the 7 its +x/+y/+z apron reaches) has arrived; a tile or no leaf has.
+fn brickArrived(acc: ptr<function, VdbAccessor>, origin: vec3i, arrived: u32) -> bool {
+    for (var k = 0u; k < 8u; k++) {
+        let a = vdbLeafAddress(acc, origin + vec3i(vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u) * 8u));
+        if a != ${PARTIAL_NO_LEAF} && a >= arrived {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A texel: the full grid's value, or the preview's trilinear sample at the voxel centre's world position.
+fn brickValue(acc: ptr<function, VdbAccessor>, accP: ptr<function, VdbAccessor>, full: bool, g: u32, pg: u32, ijk: vec3i) -> f32 {
+    if full {
+        return vdbReadValue(acc, ijk);
+    }
+    return vdbSample(accP, vdbWorldToIndex(pg, vdbIndexToWorld(g, vec3f(ijk))));
+}
+
+@compute @workgroup_size(64)
+fn vdbBrickFillCs(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+    let a = brickJobs[2u * wid.x];
+    let origin = a.xyz;
+    let slot = u32(a.w);
+    let job = brickJobs[2u * wid.x + 1u];
+    let g = u32(job.x);
+    var acc = vdbAccessorInit(g);
+    var full = true;
+    var pg = 0u;
+    if job.y >= 0 {
+        pg = u32(job.y);
+        full = brickArrived(&acc, origin, bitcast<u32>(job.z));
+    }
+    var accP = vdbAccessorInit(pg);
+${body}
+}
+`;
+}
+
 interface FillPipeline {
   readonly pipeline: GPUComputePipeline;
   readonly group0: GPUBindGroupLayout;
@@ -222,10 +318,10 @@ interface FillPipeline {
 
 const fillPipelines = new WeakMap<GPUDevice, Map<string, FillPipeline>>();
 
-function fillPipeline(device: GPUDevice, mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[]): FillPipeline {
+function fillPipeline(device: GPUDevice, mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[], partial: boolean): FillPipeline {
   let byKey = fillPipelines.get(device);
   if (!byKey) fillPipelines.set(device, (byKey = new Map()));
-  const key = `${mode}:${types.join(",")}`;
+  const key = `${mode}:${types.join(",")}${partial ? ":partial" : ""}`;
   const hit = byKey.get(key);
   if (hit) return hit;
   const group0 = device.createBindGroupLayout({ label: `vdb brick fill ${mode} group 0`, entries: vdbModuleEntries({ slot: COMPUTE_SLOT, visibility: STAGE_COMPUTE }) });
@@ -238,7 +334,7 @@ function fillPipeline(device: GPUDevice, mode: VDBSparseBrickMode, types: readon
         : { binding: 1, visibility: STAGE_COMPUTE, buffer: { type: "storage" } },
     ],
   });
-  const module = device.createShaderModule({ label: `vdb brick fill ${mode}`, code: vdbBrickFillWgsl(mode, types) });
+  const module = device.createShaderModule({ label: `vdb brick fill ${mode}`, code: vdbBrickFillWgsl(mode, types, partial) });
   const pipeline = device.createComputePipeline({
     label: `vdb brick fill ${mode}`,
     layout: device.createPipelineLayout({ bindGroupLayouts: [group0, group1] }),
@@ -255,6 +351,8 @@ export interface VDBBrickVolume {
   readonly removed: boolean;
   readonly ids: { readonly density: number };
   readonly indexBox: { readonly min: readonly number[]; readonly max: readonly number[] };
+  /** K4.22a-c3: the volume's preview fallback (read at every update; partial sources only). */
+  readonly fallback?: VDBBrickFallback | null;
 }
 
 interface Region {
@@ -267,6 +365,13 @@ interface Region {
   revision: number;
   /** The grid is resident with that revision: its pages may be filled. */
   ready: boolean;
+  /**
+   * K4.22a-c3: the fallback the bricks were filled under ("" none), and the preview's imageRevision. A brick filled
+   * from the preview is stale once its leaves arrive, so any change of either drops the region's bricks (as an image
+   * change does): the pages are marked again and refilled under the new fallback.
+   */
+  fallbackKey: string;
+  previewRevision: number;
 }
 
 interface MarksReadback {
@@ -289,6 +394,8 @@ export class VDBSparseBrickCache {
   readonly #capacityMax: number;
   readonly #retire: (destroy: () => void) => void;
   readonly #rebind: () => void;
+  /** K4.22a-c3: partial mode (the partial fill kernel; regions follow their volume's fallback). */
+  readonly #partial: boolean;
   readonly #residency: VDBBrickResidency;
   /** K3.2f-e: the residency policy and the marks sections (1, or one per kernel with `markStats`). */
   readonly #kernels: VDBBrickKernels;
@@ -331,6 +438,7 @@ export class VDBSparseBrickCache {
     this.#maxVolumes = o.maxVolumes;
     this.#retire = hooks.retire;
     this.#rebind = hooks.rebind;
+    this.#partial = o.partial ?? false;
     const limits = (device.limits ?? {}) as { maxTextureDimension3D?: number; maxBufferSize?: number };
     const maxLayers = Math.max(1, Math.floor((limits.maxTextureDimension3D ?? 2048) / VDB_BRICK_SIDE));
     // Dawn's zero-fill of a new texture goes through one buffer of its padded size: stay under half maxBufferSize.
@@ -459,7 +567,16 @@ export class VDBSparseBrickCache {
       const fits = pages + layout.count <= this.#pagesMax;
       const prev = old.find((r) => r.volume === volume);
       const same = prev && prev.base >= 0 && fits && prev.gridId === volume.ids.density && prev.layout.blockMin.every((x, a) => x === layout.blockMin[a]) && prev.layout.dims.every((x, a) => x === layout.dims[a]);
-      next.push({ volume, gridId: volume.ids.density, layout, base: fits ? pages : -1, revision: same ? prev.revision : -1, ready: same ? prev.ready : false });
+      next.push({
+        volume,
+        gridId: volume.ids.density,
+        layout,
+        base: fits ? pages : -1,
+        revision: same ? prev.revision : -1,
+        ready: same ? prev.ready : false,
+        fallbackKey: same ? prev.fallbackKey : "",
+        previewRevision: same ? prev.previewRevision : -1,
+      });
       if (fits) pages += layout.count;
     }
     // Pages of kept regions move to their new base; every other brick is freed.
@@ -517,6 +634,35 @@ export class VDBSparseBrickCache {
     this.#counters.dropped += dropped.length;
   }
 
+  /**
+   * K4.22a-c3: drops the region's bricks when its fallback or the preview's image changed since they were filled (a
+   * brick filled from the preview must not outlive the arrival of its leaves), and holds its fills while the preview
+   * is not resident (the misses read the source's partial rule meanwhile).
+   */
+  #followFallback(r: Region): void {
+    const f = r.volume.fallback ?? null;
+    let previewRevision = -1;
+    if (f) {
+      let info: VDBGridInfo | null = null;
+      try {
+        info = this.#pool.info(f.grid);
+      } catch {
+        info = null;
+      }
+      if (!info || !info.resident) {
+        r.ready = false;
+        return;
+      }
+      previewRevision = info.imageRevision;
+    }
+    const key = f ? `${f.grid}:${f.arrived}` : "";
+    if (key !== r.fallbackKey || previewRevision !== r.previewRevision) {
+      if (r.revision >= 0) this.#dropRegion(r);
+      r.fallbackKey = key;
+      r.previewRevision = previewRevision;
+    }
+  }
+
   /** Grows the atlas by layers (copying the old one) so `slots` fit, up to the capacity; returns the new capacity. */
   #grow(encoder: GPUCommandEncoder, slots: number): void {
     const want = Math.min(this.#capacityMax, slots);
@@ -560,6 +706,7 @@ export class VDBSparseBrickCache {
       } else {
         r.ready = true;
       }
+      if (this.#partial) this.#followFallback(r);
     }
     const obs = this.#observation;
     if (obs && obs.epoch === this.#epoch) {
@@ -600,7 +747,8 @@ export class VDBSparseBrickCache {
     o.allocated.forEach(([page, slot], j) => {
       const r = ready.find((x) => page >= x.base && page < x.base + x.layout.count)!;
       const origin = vdbBrickOrigin(r.layout, page - r.base);
-      jobs.set([origin[0], origin[1], origin[2], slot, r.gridId, 0, 0, 0], j * 8);
+      const f = this.#partial ? (r.volume.fallback ?? null) : null;
+      jobs.set([origin[0], origin[1], origin[2], slot, r.gridId, f ? f.grid : this.#partial ? -1 : 0, f ? f.arrived | 0 : 0, 0], j * 8);
       this.#setEntry(page, slot + 1);
     });
     this.#fill(encoder, jobs, o.allocated.map(([, slot]) => slot));
@@ -645,7 +793,7 @@ export class VDBSparseBrickCache {
       if (old) this.#retire(() => old.destroy());
       this.#staging = device.createBuffer({ label: `${this.#label} staging`, size: Math.max(count, Math.min(this.#budget, 64)) * STAGING_BRICK_BYTES, usage: BUFFER.STORAGE | BUFFER.COPY_SRC });
     }
-    const p = fillPipeline(device, this.mode, this.#types);
+    const p = fillPipeline(device, this.mode, this.#types, this.#partial);
     const group0 = device.createBindGroup({ label: `${this.#label} fill group 0`, layout: p.group0, entries: [this.#pool.bindGroupEntry(COMPUTE_SLOT)] });
     const group1 = device.createBindGroup({
       label: `${this.#label} fill group 1`,
