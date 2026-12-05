@@ -156,8 +156,7 @@ describe("nvdbPartialSampleCpu (mode 'sample')", () => {
     expect(nvdbPartialSampleDetailCpu(full, 0, preview, [f(8.25), f(20.5), f(24.75)], { space: "index", previewAffines: shifted }).q).toEqual([f(3.125), f(10.25), f(12.375)]);
   });
 
-  it("rejects mode 'brick' (not built here) and a bad arrived", () => {
-    expect(() => nvdbPartialSampleCpu(full, 0, preview, [0, 0, 0], { mode: "brick" })).toThrow(/not built/);
+  it("rejects a bad arrived (mode 'brick' is K4.22a-c3's, tested in partial-brick.test.ts)", () => {
     expect(() => nvdbPartialSampleCpu(full, -1, preview, [0, 0, 0])).toThrow(/arrived/);
     expect(nvdbPartialSampleCpu(new Uint8Array(full.buffer), 0, new Uint8Array(preview.buffer), [4.125, 10.25, 12.375])).toBe(nvdbPartialSampleCpu(full, 0, preview, [4.125, 10.25, 12.375]));
   });
