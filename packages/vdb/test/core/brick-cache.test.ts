@@ -5,7 +5,8 @@
  * the GPU would), with the fill jobs, evictions, image changes and layout changes. K3.2f-e: which frame kernels
  * read and mark (`brickKernels`), the per-kernel mark sections (`brickMarkStats`) and their counters. Kernels do not
  * run on the fake: the GPU parity probe is e2e/k3-brick.spec.ts, the allocator's own tests
- * test/tools/brick-cache.test.ts.
+ * test/tools/brick-cache.test.ts. K4.22a-c3: a partial source's fill jobs, its fallback-change invalidation and its
+ * partial fill and miss WGSL.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { VDBGridPool } from "../../src/core/index.js";
@@ -17,6 +18,7 @@ import {
   vdbFrameGridDensitySpec,
   vdbSparseBrickCache,
   vdbSparseBrickCacheInfo,
+  vdbSparseSetFallback,
   vdbSparseSource,
   type VDBSparseSource,
   type VDBSparseSourceInternalOptions,
@@ -499,5 +501,117 @@ describe("brick cache kernels (K3.2f-e)", () => {
     frame(plain);
     expect(marksBuffer().size).toBe(16);
     expect(vdbSparseBrickCacheInfo(plain)!.kernelMarks).toBeNull();
+  });
+});
+
+describe("brick cache with partial grids (K4.22a-c3)", () => {
+  const partialSource = (mode: "f32" | "f16" = "f32") =>
+    vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: mode, partial: true } as VDBSparseSourceInternalOptions);
+  const fills = () => passes.filter((p) => p.pipeline.entry === "vdbBrickFillCs");
+
+  it("the default fill and source WGSL do not move; a partial source fills with the partial kernel and misses through the partial rule", () => {
+    // Pinned K3.2f texts (82d3eae): the partial variant is a separate kernel.
+    expect(vdbBrickFillWgsl("f32", ["float"])).not.toContain("vdbLeafAddress");
+    expect(vdbBrickFillWgsl("f16", ["float"])).not.toContain("brickArrived");
+    const f32 = vdbBrickFillWgsl("f32", ["float"], true);
+    expect(f32).toContain("fn vdbLeafAddress(");
+    expect(f32).toMatch(/for \(var k = 0u; k < 8u; k\+\+\) \{\n {8}let a = vdbLeafAddress\(acc, origin \+ vec3i\(vec3u\(k & 1u, \(k >> 1u\) & 1u, k >> 2u\) \* 8u\)\);/);
+    expect(f32).toContain("if a != 0u && a >= arrived {");
+    expect(f32).toContain("return vdbSample(accP, vdbWorldToIndex(pg, vdbIndexToWorld(g, vec3f(ijk))));");
+    expect(f32).toContain("textureStore(brickOut, o + l, vec4f(brickValue(&acc, &accP, full, g, pg, origin + vec3i(l)), 0.0, 0.0, 0.0));");
+    const f16 = vdbBrickFillWgsl("f16", ["float"], true);
+    expect(f16).toContain("hi = brickHalf(brickValue(&acc, &accP, full, g, pg, ijk + vec3i(1, 0, 0)));");
+    expect(wgslNameProblems(f32)).toEqual([]);
+    expect(wgslNameProblems(f16)).toEqual([]);
+    const base: VDBSparseSourceWgslInternalOptions = { slot: { group: 2, firstBinding: 0 }, profile: "march" };
+    const plain = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f32" } as VDBSparseSourceInternalOptions).wgsl(base);
+    expect(plain).not.toContain("vdbSrcPartialLevel0");
+    const partial = partialSource().wgsl(base);
+    // The miss (a page without a brick) reads the partial rule, never the bare tree.
+    const fn = partial.slice(partial.indexOf("fn vdbSrcBrickLevel0("));
+    expect(fn.slice(0, fn.indexOf("\n}") + 2)).toMatch(/\n {4}return vdbSrcPartialLevel0\(v, g, p\);\n\}$/);
+    for (const kernels of ["gather-only"] as const) {
+      const src = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f32", brickKernels: kernels, partial: true } as VDBSparseSourceInternalOptions);
+      const grid = src.wgsl({ ...base, brickKernel: "grid" } as VDBSparseSourceWgslInternalOptions);
+      expect(grid).toMatch(/fn vdbSrcBrickLevel0\(v: u32, g: u32, p: vec3f\) -> f32 \{\n {4}return vdbSrcPartialLevel0\(v, g, p\);/);
+    }
+  });
+
+  it("fill jobs carry the preview and arrived; a fallback change drops the volume's bricks, which refill under the new one", async () => {
+    const a = pool.add(image([16, 8, 8], [0, 0, 0]));
+    const preview = pool.add(image([8, 4, 4], [0, 0, 0], 5));
+    const b = pool.add(image([16, 8, 8], [0, 0, 0], 3));
+    const source = partialSource();
+    source.volume({ density: a }, { stats: STATS });
+    source.volume({ density: b }, { stats: STATS });
+    vdbSparseSetFallback(source, 0, { grid: preview, arrived: 4000 });
+    frame(source);
+    mark([0, 1, 2, 3]);
+    await cycle(source);
+    expect(vdbSparseBrickCacheInfo(source)!.resident).toBe(4);
+    expect(fills()[0]!.pipeline.code).toContain("fn brickArrived(");
+    let jobs = new Int32Array(jobsBuffer().data.buffer, 0, 32);
+    expect([...jobs.subarray(4, 8)]).toEqual([a, preview, 4000, 0]);
+    expect([...jobs.subarray(28, 32)]).toEqual([b, -1, 0, 0]); // no fallback: the full grid
+    // More bytes arrived: the volume's two bricks go (one of them may hold preview data), the other volume's stay.
+    vdbSparseSetFallback(source, 0, { grid: preview, arrived: 9000 });
+    frame(source);
+    const H = bricks(source).headerWords;
+    let w = pagesBuffer().words();
+    expect([w[H], w[H + 1], w[H + 2], w[H + 3]]).toEqual([0, 0, 3, 4]);
+    expect(vdbSparseBrickCacheInfo(source)!.dropped).toBe(2);
+    mark([0, 1]);
+    await cycle(source);
+    jobs = new Int32Array(jobsBuffer().data.buffer, 0, 16);
+    expect([...jobs.subarray(4, 8)]).toEqual([a, preview, 9000, 0]);
+    expect(vdbSparseBrickCacheInfo(source)!.resident).toBe(4);
+    // The same fallback again: nothing dropped. Cleared: dropped, refilled from the full grid.
+    vdbSparseSetFallback(source, 0, { grid: preview, arrived: 9000 });
+    frame(source);
+    expect(vdbSparseBrickCacheInfo(source)!.dropped).toBe(2);
+    vdbSparseSetFallback(source, 0, null);
+    frame(source);
+    expect(vdbSparseBrickCacheInfo(source)!.dropped).toBe(4);
+    mark([0]);
+    await cycle(source);
+    jobs = new Int32Array(jobsBuffer().data.buffer, 0, 8);
+    expect([...jobs.subarray(4, 8)]).toEqual([a, -1, 0, 0]);
+    // A new preview image drops them too (its texels are in the bricks).
+    vdbSparseSetFallback(source, 0, { grid: preview, arrived: 9000 });
+    frame(source);
+    mark([0, 1]);
+    await cycle(source);
+    const before = vdbSparseBrickCacheInfo(source)!.dropped;
+    pool.replace(preview, image([8, 4, 4], [0, 0, 0], 6));
+    frame(source);
+    expect(vdbSparseBrickCacheInfo(source)!.dropped).toBe(before + 2);
+    w = pagesBuffer().words();
+    expect([w[H], w[H + 1]]).toEqual([0, 0]);
+  });
+
+  it("fills nothing for a volume whose preview is not resident (its misses read the partial rule)", async () => {
+    const a = pool.add(image([16, 8, 8], [0, 0, 0]));
+    const preview = pool.add(image([8, 4, 4], [0, 0, 0], 5));
+    const source = partialSource();
+    source.volume({ density: a }, { stats: STATS });
+    vdbSparseSetFallback(source, 0, { grid: preview, arrived: 4000 });
+    frame(source);
+    pool.remove(preview);
+    frame(source);
+    mark([0, 1]);
+    await cycle(source);
+    expect(vdbSparseBrickCacheInfo(source)!.resident).toBe(0);
+    expect(fills().length).toBe(0);
+  });
+
+  it("a plain source's jobs and fill kernel are the K3.2f ones", async () => {
+    const a = pool.add(image([16, 8, 8], [0, 0, 0]));
+    const source = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f32" } as VDBSparseSourceInternalOptions);
+    source.volume({ density: a }, { stats: STATS });
+    frame(source);
+    mark([0]);
+    await cycle(source);
+    expect(fills()[0]!.pipeline.code).toBe(vdbBrickFillWgsl("f32", ["float"]));
+    expect([...new Int32Array(jobsBuffer().data.buffer, 0, 8).subarray(4, 8)]).toEqual([a, 0, 0, 0]);
   });
 });

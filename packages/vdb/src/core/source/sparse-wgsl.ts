@@ -346,7 +346,7 @@ fn vdbSrcLevel0(g: u32, xyz: vec3f) -> f32 {
 
   // K3.2f: the level-0 density read (the brick cache's, which falls back to vdbSrcLevel0 on a miss).
   const level0 = (p: string) => (bb ? `vdbSrcBrickLevel0(v, g, ${p})` : c.partial ? `vdbSrcPartialLevel0(v, g, ${p})` : `vdbSrcLevel0(g, ${p})`);
-  if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes, c.brickUse));
+  if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes, c.brickUse, c.partial ? "vdbSrcPartialLevel0(v, g, p)" : undefined));
 
   if (c.lod === "node-average") {
     out.push(`

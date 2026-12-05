@@ -10,7 +10,7 @@
  * affine (the pool's f32 records); this twin does the same in f32, in the WGSL's `dot` order (GPUs may fuse, so parity
  * allows a tolerance where the fallback is read).
  */
-import { leafAddress, type Vec3 } from "./march.js";
+import { leafAddress, vdbReadValueF32Cpu, type Vec3 } from "./march.js";
 import { sampleTrilinearF32 } from "./level-set.js";
 import { GRID_OFF_MAP, MAP_OFF_INVMATD, MAP_OFF_MATD, MAP_OFF_VECD } from "../nanovdb/bytes.js";
 import { VDBToolsError } from "../errors.js";
@@ -26,8 +26,10 @@ export interface NvdbPartialAffines {
 /** Options of {@link nvdbPartialSampleCpu}. */
 export interface NvdbPartialSampleOptions {
   /**
-   * `'sample'` (default): the no-cache rule (every tap's leaf). `'brick'` (the brick cache's fill rule) is K4.22a-c's
-   * other half and not built here.
+   * `'sample'` (default): the no-cache rule (every tap's leaf). `'brick'` (K4.22a-c3): the value of a RESIDENT brick
+   * (`brickCache: 'f32'`): the 8 taps from the brick of `floor(p)`'s 8³ block, filled from the full grid only when that
+   * block's leaf and the 7 its apron reaches have arrived ({@link nvdbPartialBrickArrived}), else from the preview at
+   * each tap's voxel centre; blended as the f32 brick sample does. A page that is not resident reads `'sample'`.
    */
   readonly mode?: "sample" | "brick";
   /** `'world'` (default): `p` is a world position. `'index'`: `p` is the full grid's index position (the GPU's input). */
@@ -101,6 +103,49 @@ export function nvdbPartialTapsArrived(full: Uint32Array, arrived: number, p: re
   return true;
 }
 
+/**
+ * K4.22a-c3: the brick cache's fill rule. True when the leaf of the 8³ block at `origin` (a multiple of 8) and the 7
+ * leaves its +x/+y/+z apron reaches (`origin + 8 {0, 1}³`) are in a tile, the background or below `arrived`: the
+ * brick is then filled from the full grid, else wholly from the preview.
+ */
+export function nvdbPartialBrickArrived(full: Uint32Array, arrived: number, origin: readonly number[]): boolean {
+  for (let k = 0; k < 8; k++) {
+    const l = leafAddress(full, [origin[0]! + 8 * (k & 1), origin[1]! + 8 * ((k >> 1) & 1), origin[2]! + 8 * (k >> 2)]);
+    if (l !== 0 && l >= arrived) return false;
+  }
+  return true;
+}
+
+/** One texel of a partial brick: the full grid's value, or the preview's f32 trilinear at the voxel centre's world position. */
+function partialBrickTexel(fw: Uint32Array, pw: Uint32Array, fa: NvdbPartialAffines, pa: NvdbPartialAffines, full: boolean, ijk: Vec3): number {
+  if (full) return vdbReadValueF32Cpu(fw, ijk);
+  return sampleTrilinearF32(pw, affineF32(pa.worldToIndex, affineF32(fa.indexToWorld, ijk)));
+}
+
+/**
+ * K4.22a-c3: twin of the brick cache's partial fill kernel (`vdbBrickFillWgsl(mode, types, true)`): the 9³ values of
+ * the brick at voxel `origin` (x fastest; `origin` a multiple of 8), from the full grid when
+ * {@link nvdbPartialBrickArrived}, else the preview's trilinear at each voxel centre's world position.
+ */
+export function nvdbPartialBrickFillCpu(
+  full: Uint8Array | Uint32Array,
+  arrived: number,
+  preview: Uint8Array | Uint32Array,
+  origin: readonly [number, number, number],
+  opts: Pick<NvdbPartialSampleOptions, "fullAffines" | "previewAffines"> = {},
+): { values: Float32Array; fallback: boolean } {
+  const fw = words(full, "full");
+  const pw = words(preview, "preview");
+  const fa = opts.fullAffines ?? nvdbFileAffinesF32(fw);
+  const pa = opts.previewAffines ?? nvdbFileAffinesF32(pw);
+  const ok = nvdbPartialBrickArrived(fw, arrived, origin);
+  const values = new Float32Array(729);
+  let i = 0;
+  for (let z = 0; z < 9; z++)
+    for (let y = 0; y < 9; y++) for (let x = 0; x < 9; x++) values[i++] = partialBrickTexel(fw, pw, fa, pa, ok, [origin[0] + x, origin[1] + y, origin[2] + z]);
+  return { values, fallback: !ok };
+}
+
 /** {@link nvdbPartialSampleCpu} with the positions and which grid was read. */
 export function nvdbPartialSampleDetailCpu(
   full: Uint8Array | Uint32Array,
@@ -110,7 +155,7 @@ export function nvdbPartialSampleDetailCpu(
   opts: NvdbPartialSampleOptions = {},
 ): NvdbPartialSample {
   const mode = opts.mode ?? "sample";
-  if (mode !== "sample") throw new VDBToolsError("VDB_BAD_OPTION", `nvdbPartialSampleCpu: mode '${String(mode)}' is not built (K4.22a-c: the brick cache's rule).`);
+  if (mode !== "sample" && mode !== "brick") throw new VDBToolsError("VDB_BAD_OPTION", `nvdbPartialSampleCpu: mode must be 'sample' or 'brick', got '${String(mode)}'.`);
   if (!Number.isInteger(arrived) || arrived < 0) throw new VDBToolsError("VDB_BAD_OPTION", `nvdbPartialSampleCpu: arrived must be a non-negative integer byte offset, got ${arrived}.`);
   const fw = words(full, "full");
   const pw = words(preview, "preview");
@@ -119,6 +164,22 @@ export function nvdbPartialSampleDetailCpu(
   const space = opts.space ?? "world";
   const p: Vec3 = space === "index" ? [f(pWorld[0]), f(pWorld[1]), f(pWorld[2])] : affineF32(fa.worldToIndex, pWorld);
   const q = affineF32(pa.worldToIndex, affineF32(fa.indexToWorld, p));
+  if (mode === "brick") {
+    // K4.22a-c3: the 8 taps from the brick of the base voxel's block, filled by the brick rule.
+    const b: Vec3 = [Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2])];
+    const origin: Vec3 = [b[0] & ~7, b[1] & ~7, b[2] & ~7];
+    const full = nvdbPartialBrickArrived(fw, arrived, origin);
+    const taps: number[] = [];
+    for (let k = 0; k < 8; k++) taps.push(partialBrickTexel(fw, pw, fa, pa, full, [b[0] + (k & 1), b[1] + ((k >> 1) & 1), b[2] + (k >> 2)]));
+    const u = [f(p[0] - b[0]), f(p[1] - b[1]), f(p[2] - b[2])];
+    // WGSL mix(a, b, t) as SwiftShader evaluates it: a + (b - a) t in f32; x, then y, then z (the f32 brick sample).
+    const mix = (a: number, c: number, t: number) => f(a + f(f(c - a) * t));
+    const x00 = mix(taps[0]!, taps[1]!, u[0]!);
+    const x10 = mix(taps[2]!, taps[3]!, u[0]!);
+    const x01 = mix(taps[4]!, taps[5]!, u[0]!);
+    const x11 = mix(taps[6]!, taps[7]!, u[0]!);
+    return { value: mix(mix(x00, x10, u[1]!), mix(x01, x11, u[1]!), u[2]!), fallback: !full, p, q };
+  }
   if (nvdbPartialTapsArrived(fw, arrived, p)) return { value: sampleTrilinearF32(fw, p), fallback: false, p, q };
   return { value: sampleTrilinearF32(pw, q), fallback: true, p, q };
 }

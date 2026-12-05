@@ -549,6 +549,7 @@ class SparseSource implements VDBSparseSource {
               ...(o.brickPagesMax !== undefined ? { pagesMax: o.brickPagesMax } : {}),
               kernels: brickKernels,
               markStats: this.#brickMarkStats,
+              ...(this.partial ? { partial: true } : {}),
             },
             { retire: (destroy) => this.#retire(destroy), rebind: () => this.#ownVersion++ },
           );
