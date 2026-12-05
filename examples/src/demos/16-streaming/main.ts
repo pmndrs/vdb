@@ -60,10 +60,11 @@ import {
   vdbSparseSource,
   vdbStreamCoarseFirst,
   type VDBCoarseFirstEvent,
+  type VDBCoarseFirstOptions,
+  type VDBSparseSourceOptions,
   type VDBThreeDenseSource,
   type VDBThreeSparseSource,
 } from "@pmndrs/vdb/three";
-import type { VDBCoarseFirstInternalOptions, VDBCoarseFirstPartialEvent, VDBThreeSparseFallback, VDBThreeSparseSourceInternalOptions } from "../../../../packages/vdb/src/three/internal.js";
 import { createDeviceRenderer } from "../device-renderer.js";
 import { KiB, MiB, PRESENTATION as SHELL_PRESENTATION, Presenter, QUALITY, autoOrbit, initialQuality, mountShowcase, params, probe, type Quality, type Snapshot } from "../showcase-shell.js";
 import { loadHdrSky, proceduralSky } from "../gallery-sky.js";
@@ -130,6 +131,29 @@ interface PhaseRecord {
   builds: number;
 }
 
+/**
+ * K4.22a-c6: the INTERNAL options and event of the partial stream, restated here (this demo imports the public API only,
+ * `examples/test/demo-12-16-imports.test.ts`): they pass through the public options objects, which accept them at runtime.
+ * The shapes are `VDBCoarseFirstInternalOptions` / `VDBCoarseFirstPartialEvent` / `VDBThreeSparseFallback` of `three/internal.ts`.
+ */
+interface SparseFallback {
+  grid: number;
+  arrived: number;
+}
+interface PartialEvent {
+  first: boolean;
+  complete: boolean;
+  fallback: SparseFallback | null;
+  range: [number, number];
+  leavesArrived: number;
+  leafCount: number;
+}
+interface PartialStreamOptions extends VDBCoarseFirstOptions {
+  partial?: boolean;
+  partialStep?: number;
+  onPartial?: (event: PartialEvent) => void;
+}
+
 /** K4.22a-c6 `?partial=1`: what the partial stream did (the full grid shown while its leaves arrive). */
 interface PartialRun {
   /** Partial steps after `pool.add` of the preview: the first (whole partial image), the range writes, the last. */
@@ -144,7 +168,7 @@ interface PartialRun {
   leavesArrived: number;
   leafCount: number;
   /** The fallback the source holds now (null after the complete step). */
-  fallback: VDBThreeSparseFallback | null;
+  fallback: SparseFallback | null;
   /** Every step's `arrived` and range, at most 64 (the first 64). */
   steps: { arrived: number; from: number; to: number; leaves: number }[];
   /** The frame drawn at the first step (the full grid partial, the preview under it). */
@@ -582,8 +606,8 @@ async function run(): Promise<void> {
   function showGrid(p: VDBGridPool, id: number, image: Uint32Array, types?: VDBGridTypeName[]): void {
     const grids = new VDBGridNode(renderer, p, { profile: "march", helpers: ["cellBoundTrilinear", "hddaCellEnd", "nodeAverage", "fastTrilinear"], types });
     // K4.22a-c6: `?partial=1` compiles the core source's partial-grid fallback (internal option).
-    const sourceOptions: VDBThreeSparseSourceInternalOptions = { lod: "coarse-pyramid", images: { density: image }, followImage: true, ...(NVDB_PARTIAL ? { partial: true } : {}) };
-    const source = vdbSparseSource(grids, { density: id }, sourceOptions);
+    const sourceOptions = { lod: "coarse-pyramid", images: { density: image }, followImage: true, ...(NVDB_PARTIAL ? { partial: true } : {}) };
+    const source = vdbSparseSource(grids, { density: id }, sourceOptions as VDBSparseSourceOptions);
     const volume = new VDBFrameVolume(source, { frameRenderer, extinction: 100, angstromExponent: 0, normalizeDensity: true });
     applySettings(volume);
     holder.add(volume);
@@ -700,7 +724,7 @@ async function run(): Promise<void> {
     showCounter();
 
     /** K4.22a-c6: one partial step. The loader already wrote the pool; the source takes the fallback here. */
-    const onPartial = (run: PartialRun, e: VDBCoarseFirstPartialEvent, gen2: number): void => {
+    const onPartial = (run: PartialRun, e: PartialEvent, gen2: number): void => {
       if (gen2 !== generation) return;
       run.events++;
       if (!e.first && !e.complete) run.rangeEvents++;
@@ -712,7 +736,7 @@ async function run(): Promise<void> {
       if (run.steps.length < 64) run.steps.push({ arrived: run.lastArrived, from: e.range[0], to: e.range[1], leaves: e.leavesArrived });
       run.fallback = e.fallback ? { grid: e.fallback.grid, arrived: e.fallback.arrived } : null;
       const sparse = shown?.sparse;
-      if (sparse) (sparse.source as unknown as { setFallback(f: VDBThreeSparseFallback | null): void }).setFallback(run.fallback);
+      if (sparse) (sparse.source as unknown as { setFallback(f: SparseFallback | null): void }).setFallback(run.fallback);
       if (e.first && sparse) {
         // The first partial step: draw the full grid with its stand-ins and the preview under them, holding the stream.
         held = serial(async () => {
@@ -783,13 +807,13 @@ async function run(): Promise<void> {
     };
 
     try {
-      const streamOptions: VDBCoarseFirstInternalOptions = { onGrid, signal };
+      const streamOptions: PartialStreamOptions = { onGrid, signal };
       if (NVDB_PARTIAL) {
         const run: PartialRun = { events: 0, rangeEvents: 0, bytesWritten: 0, firstArrived: 0, lastArrived: 0, leavesArrived: 0, leafCount: 0, fallback: null, steps: [], firstFrame: null };
         state.partialRun = run;
         streamOptions.partial = true;
         streamOptions.partialStep = PARTIAL_STEP;
-        streamOptions.onPartial = (e: VDBCoarseFirstPartialEvent) => onPartial(run, e, gen);
+        streamOptions.onPartial = (e: PartialEvent) => onPartial(run, e, gen);
       }
       const result = await vdbStreamCoarseFirst(p, throttled, streamOptions);
       await held;

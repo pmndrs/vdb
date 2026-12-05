@@ -1436,3 +1436,8 @@ From v1; details in docs/archive/handoffs/.
   procedural sky only without it (CI): the same query gives a different map locally and on CI. A check that needs the
   baked sky passes `?sky=baked`; read `info.skySource.kind` (`file` / `baked`) before comparing numbers across machines.
   The skies are git-ignored like the other fixtures: a worktree needs `fixtures/skies` linked from the main checkout.
+- K4.22a-c6: `vdbStreamCoarseFirst`'s partial mode (internal `partial`) calls `pool.flush()` after every partial step, because the reader's image is a
+  live view; a host that adds its own frame work per event does it in `onPartial`, after the pool write. The fallback's preview is a SECOND pool id
+  (`event.fallback.grid`), removed at the complete step: set `source.setFallback(null)` first (`onPartial` does, with `fallback: null`). Demo 16
+  `?partial=1` is a different control from the `.wvdb` `?partial=upsample|…` modes (a value of `1` is the `.nvdb` partial stream); it needs a float
+  codec-NONE bake (`?bake=float` makes the same file without the partial mode: the e2e reference). A WDAS (Fp8) or ZIP bake has no partial events yet.
