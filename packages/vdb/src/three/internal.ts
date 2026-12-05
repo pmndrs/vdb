@@ -43,3 +43,8 @@ export {
   frameAngstromExponents as vdbFrameAngstromExponents,
 } from "./frame/index.js";
 export type { VDBFrameShadowEntry, VDBFramePhaseSettings } from "./frame/index.js";
+
+// K4.22a-c6: `vdbStreamCoarseFirst`'s partial mode (the full grid shown while its leaves stream in).
+export type { VDBCoarseFirstInternalOptions, VDBCoarseFirstPartialEvent, VDBCoarseFirstPartialPoolLike } from "./coarse-first.js";
+// K4.22a-c6: the three sparse source partial-grid fallback (set from onPartial; the frame renderer copies it to the core slot).
+export type { VDBThreeSparseFallback } from "./sparse-source.js";

@@ -1461,3 +1461,8 @@ From v1; details in docs/archive/handoffs/.
   query the accessor never holds a stale leaf: a mutation of `vdbLeafAddress` that drops its `dim == 1` select is
   equivalent (k4-partial uses `wgsl-helper-node` and `wgsl-tile-arrived` instead). Tiles and the background answer 0,
   which the rule counts as arrived; at `arrived` 0 only the `l != 0u` test keeps all-tile cells on the full grid.
+- K4.22a-c6: `vdbStreamCoarseFirst`'s partial mode (internal `partial`) calls `pool.flush()` after every partial step, because the reader's image is a
+  live view; a host that adds its own frame work per event does it in `onPartial`, after the pool write. The fallback's preview is a SECOND pool id
+  (`event.fallback.grid`), removed at the complete step: set `source.setFallback(null)` first (`onPartial` does, with `fallback: null`). Demo 16
+  `?partial=1` is a different control from the `.wvdb` `?partial=upsample|…` modes (a value of `1` is the `.nvdb` partial stream); it needs a float
+  codec-NONE bake (`?bake=float` makes the same file without the partial mode: the e2e reference). A WDAS (Fp8) or ZIP bake has no partial events yet.

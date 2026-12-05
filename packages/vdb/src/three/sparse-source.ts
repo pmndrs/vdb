@@ -150,6 +150,18 @@ export interface VDBThreeSparseSourceInternalOptions extends VDBSparseSourceOpti
   brickMarkStats?: boolean;
   brickCapacity?: number;
   brickBudget?: number;
+  /**
+   * K4.22a-c6: compile the core source's partial-grid fallback (`vdbStreamCoarseFirst`'s partial mode): a leaf of the
+   * density grid that has not arrived reads the preview grid instead. Off by default: the module is then byte for byte
+   * the one without it. Set the fallback with `setFallback` (the stream's `onPartial` event carries it).
+   */
+  partial?: boolean;
+}
+
+/** K4.22a-c6: the fallback of a partial grid: the preview's pool id and the byte address of the first leaf not in. */
+export interface VDBThreeSparseFallback {
+  readonly grid: number;
+  readonly arrived: number;
 }
 
 /** K3.2f-e: the brick cache options a three source passes to its core source (absent ones keep the core defaults). */
@@ -285,6 +297,11 @@ class SparseSource implements VDBThreeSparseSource {
   readonly brickCache: "off" | "f32" | "f16";
   /** K3.2f-e (internal): the core source's other brick options (validated by the core source). */
   readonly brickOptions: VDBThreeBrickOptions;
+  /** K4.22a-c6 (internal): the core source compiles the partial-grid fallback. */
+  readonly partial: boolean;
+  /** K4.22a-c6 (internal): the fallback the frame renderer copies into the core slot; `fallbackRevision` moves with it. */
+  fallback: VDBThreeSparseFallback | null = null;
+  fallbackRevision = 0;
   layoutUpdates = 0;
   /** G16a: the newest channel imageRevision the layout describes, the pool revision last checked. */
   #layoutRevision = -1;
@@ -319,6 +336,7 @@ class SparseSource implements VDBThreeSparseSource {
     const brickCache = (o as VDBThreeSparseSourceInternalOptions).brickCache ?? "off";
     if (brickCache !== "off" && brickCache !== "f32" && brickCache !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(brickCache)}.`);
     this.brickCache = brickCache;
+    this.partial = (o as VDBThreeSparseSourceInternalOptions).partial === true;
     const io = o as VDBThreeSparseSourceInternalOptions;
     this.brickOptions = Object.freeze({
       ...(io.brickKernels !== undefined ? { brickKernels: io.brickKernels } : {}),
@@ -488,6 +506,15 @@ class SparseSource implements VDBThreeSparseSource {
       this.#versionSeen = { poolRevision: pool.revision, value };
     }
     return this.#versionSeen.value;
+  }
+
+  /** K4.22a-c6 (internal): see {@link VDBThreeSparseSourceInternalOptions.partial}; `null` clears it. */
+  setFallback(fallback: VDBThreeSparseFallback | null): void {
+    if (!this.partial) throw bad("setFallback needs the `partial` option (internal).");
+    const same = fallback === null ? this.fallback === null : this.fallback !== null && this.fallback.grid === fallback.grid && this.fallback.arrived === fallback.arrived;
+    if (same) return;
+    this.fallback = fallback === null ? null : { grid: fallback.grid, arrived: fallback.arrived };
+    this.fallbackRevision++;
   }
 
   refreshStats(): Promise<boolean> {
