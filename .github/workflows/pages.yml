@@ -56,12 +56,11 @@ jobs:
         run: test -s out/llms-full.txt && test -s out/llms.txt
 
       # RELEASING section 4: the examples site at /vdb/examples/. The volumes are too big to fetch in CI (WDAS is a
-      # 2.8 GB zip plus a conversion), so a prebuilt tarball comes from a GitHub Release on this repo
-      # (the tag in examples/assets.manifest.json `release.tag`: examples-assets-v3 since #68, asset
-      # examples-assets.tar; the owner uploads it with scripts/examples-assets.mjs --pack, RELEASING.md section 4).
-      # Its sha256 is pinned in examples/assets.manifest.json. Until the owner publishes it
-      # (sha256 null) the docs deploy alone and the examples are skipped with a warning; once pinned, a missing or
-      # mismatched tarball fails the job, so a broken examples site never deploys.
+      # 2.8 GB zip plus a conversion), so prebuilt packs come from GitHub Releases on this repo: examples/assets.manifest.json
+      # `release.packs` lists each pack (tag, asset, sha256, the groups it provides). A pack is uploaded once and never
+      # replaced; new or changed groups come in a new pack (scripts/examples-assets.mjs --pack). Every pack is downloaded,
+      # checked against its sha256, and unpacked; then every shipped fixture must be present. With no packs pinned the
+      # docs deploy alone with a warning; once pinned, a missing or mismatched pack fails the job (no deploy).
       - uses: pnpm/action-setup@v6
 
       - name: Install
@@ -72,21 +71,23 @@ jobs:
         env:
           VDB_EXAMPLES_BASE: ${{ env.BASE_PATH }}/examples/
 
-      - name: Examples assets (release tarball)
+      - name: Examples assets (release packs)
         id: assets
         run: |
           set -euo pipefail
-          tag=$(node -p "require('./examples/assets.manifest.json').release.tag")
-          asset=$(node -p "require('./examples/assets.manifest.json').release.asset")
-          if [ -z "$(node -p "require('./examples/assets.manifest.json').release.sha256 || ''")" ]; then
-            echo "::warning::examples/assets.manifest.json release.sha256 is null: the asset tarball is not published yet (RELEASING.md section 4). Deploying the docs without the examples."
+          packs=$(node scripts/examples-assets.mjs --list-packs)
+          if [ -z "$packs" ]; then
+            echo "::warning::examples/assets.manifest.json release.packs is empty: no asset pack is published yet (RELEASING.md section 4). Deploying the docs without the examples."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          mkdir -p "$RUNNER_TEMP/examples-assets"
-          gh release download "$tag" --repo "${{ github.repository }}" --pattern "$asset" --dir "$RUNNER_TEMP/examples-assets" \
-            || { echo "::error::release $tag / $asset not found on ${{ github.repository }}: run scripts/examples-assets.mjs --pack and upload it (RELEASING.md section 4)"; exit 1; }
-          node scripts/examples-assets.mjs --from-tar "$RUNNER_TEMP/examples-assets/$asset" --out examples/dist/fixtures --verify-dir examples/dist
+          dl="$RUNNER_TEMP/examples-assets"
+          mkdir -p "$dl"
+          while IFS=$'\t' read -r tag asset; do
+            gh release download "$tag" --repo "${{ github.repository }}" --pattern "$asset" --dir "$dl/$tag" \
+              || { echo "::error::release $tag / $asset not found on ${{ github.repository }}: run scripts/examples-assets.mjs --pack and upload the new pack (RELEASING.md section 4)"; exit 1; }
+          done <<< "$packs"
+          node scripts/examples-assets.mjs --from-packs "$dl" --out examples/dist/fixtures --verify-dir examples/dist
           echo "ready=true" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}

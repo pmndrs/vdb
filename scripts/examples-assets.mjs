@@ -2,9 +2,11 @@
 // The hosted examples site's asset set (RELEASING.md section 4).
 //
 //   node scripts/examples-assets.mjs --out examples/dist/fixtures     copy the set from fixtures/ (or --src)
-//   node scripts/examples-assets.mjs --from-tar T --sha256 H --out D  unpack a prebuilt tarball (CI), verify it
-//   node scripts/examples-assets.mjs --pack [--pack-dir D]            write examples-assets-<hash>.tar (+ the
-//                                                                     release name examples-assets.tar)
+//   node scripts/examples-assets.mjs --list-packs                     "<tag>\t<asset>" per pinned pack (CI downloads them)
+//   node scripts/examples-assets.mjs --from-packs DIR --out D         unpack every pinned pack from DIR/<tag>/<asset> (CI),
+//                                                                     verify each sha256 and each group's digest
+//   node scripts/examples-assets.mjs --pack [--pack-dir D]            build ONE new pack of the groups no pinned pack
+//                                                                     covers (new or changed); never rebuilds a pinned pack
 //   node scripts/examples-assets.mjs --check                          validate only (files exist, limits)
 //   ... --verify-dir examples/dist                                    also fail if that whole dir is >= the cap
 //
@@ -131,6 +133,130 @@ export function dirBytes(dir) {
   return total;
 }
 
+// --- incremental packs --------------------------------------------------------------------------------------------
+// release.packs: [{ tag, asset, sha256, groups: { <group id>: <group digest> } }]. A pack is uploaded once and never
+// replaced; each shipped group lives in exactly one pack. A group's digest covers its files' names, sizes and
+// sha256, so a group edited after its pack was pinned no longer matches and needs a new pack.
+
+/** sha256 over the group's `<file sha256> <size> <path>` lines (sorted by path), files read from `src`. */
+export function groupDigest(group, src) {
+  const lines = groupFiles(group, src)
+    .slice()
+    .sort()
+    .map((rel) => {
+      const abs = path.join(src, rel);
+      if (!existsSync(abs)) throw new Error(`missing: ${rel} (group ${group.id})`);
+      return `${createHash("sha256").update(readFileSync(abs)).digest("hex")} ${statSync(abs).size} ${rel}\n`;
+    });
+  return createHash("sha256").update(lines.join("")).digest("hex");
+}
+
+export function packsOf(manifest) {
+  return manifest.release?.packs ?? [];
+}
+
+/**
+ * Problems with the pins (empty when valid), given the groups that ship: a shipped group in no pack or in two, a pack
+ * naming an unknown group, a duplicate tag, a pack without its sha256. `digests` (id -> current digest, optional)
+ * adds: a group whose files changed since its pack was pinned.
+ */
+export function validatePacks(manifest, shipped, digests) {
+  const problems = [];
+  const known = new Set(manifest.groups.map((g) => g.id));
+  const owner = new Map();
+  const tags = new Set();
+  const hex = /^[0-9a-f]{64}$/;
+  for (const p of packsOf(manifest)) {
+    if (!p.tag || !p.asset) problems.push(`a pack needs tag and asset: ${JSON.stringify(p)}`);
+    if (tags.has(p.tag)) problems.push(`two packs use the tag ${p.tag}: a release is never re-uploaded, give a new pack a new tag`);
+    tags.add(p.tag);
+    if (!hex.test(p.sha256 ?? "")) problems.push(`pack ${p.tag}: sha256 missing or not 64 hex digits`);
+    for (const [id, digest] of Object.entries(p.groups ?? {})) {
+      if (!known.has(id)) problems.push(`pack ${p.tag} lists unknown group ${id}`);
+      if (!hex.test(digest)) problems.push(`pack ${p.tag}: group ${id} digest missing or not 64 hex digits`);
+      if (owner.has(id)) problems.push(`group ${id} is in two packs (${owner.get(id)} and ${p.tag}): move it, do not copy it`);
+      else owner.set(id, p.tag);
+    }
+  }
+  for (const g of shipped) {
+    const tag = owner.get(g.id);
+    if (!tag) problems.push(`group ${g.id} ships but is in no pack: run --pack and pin the new pack`);
+    else if (digests?.[g.id] && digests[g.id] !== packsOf(manifest).find((p) => p.tag === tag).groups[g.id])
+      problems.push(`group ${g.id} changed after pack ${tag} was pinned: run --pack, pin the new pack and remove ${g.id} from ${tag}.groups`);
+  }
+  return problems;
+}
+
+/** Groups to pack: shipped groups whose pinned digest is missing or differs from `digests`. */
+export function groupsToPack(manifest, shipped, digests) {
+  const pinned = new Map();
+  for (const p of packsOf(manifest)) for (const [id, d] of Object.entries(p.groups ?? {})) pinned.set(id, d);
+  return shipped.filter((g) => pinned.get(g.id) !== digests[g.id]);
+}
+
+/** The next release tag: `examples-assets-v<N+1>` from the highest numeric suffix among the pinned tags. */
+export function nextPackTag(manifest) {
+  const n = packsOf(manifest).map((p) => Number(/-v(\d+)$/.exec(p.tag)?.[1] ?? 0));
+  return `examples-assets-v${Math.max(0, ...n) + 1}`;
+}
+
+/** Unpack every pinned pack from `<dir>/<tag>/<asset>` into `out`: verify sha256s and group digests, then every shipped fixture. */
+export async function unpackPacks({ manifest, licensing, dir, out, log = console.log }) {
+  const { shipped } = shippedGroups(manifest, licensing);
+  const bad = validatePacks(manifest, shipped);
+  if (bad.length) throw new Error(`examples assets:\n  ${bad.join("\n  ")}`);
+  if (!packsOf(manifest).length) throw new Error("no packs pinned in examples/assets.manifest.json release.packs");
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const byId = new Map(manifest.groups.map((g) => [g.id, g]));
+  const problems = [];
+  for (const p of packsOf(manifest)) {
+    const file = path.join(dir, p.tag, p.asset);
+    if (!existsSync(file)) {
+      problems.push(`pack ${p.tag}: ${file} not downloaded (it provides ${Object.keys(p.groups).join(", ")})`);
+      continue;
+    }
+    const got = await sha256File(file);
+    if (got !== p.sha256) {
+      problems.push(`pack ${p.tag} sha256 mismatch:\n    got  ${got}\n    want ${p.sha256}`);
+      continue;
+    }
+    const tmp = path.join(path.dirname(out), `.${path.basename(out)}-pack-${p.tag}`);
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    const r = spawnSync("tar", ["-xf", path.resolve(file), "-C", tmp], { stdio: "inherit" });
+    if (r.status !== 0) {
+      problems.push(`pack ${p.tag}: tar -xf failed`);
+      continue;
+    }
+    // Take only the files of the groups this pack provides: a group moved to a newer pack is ignored in the older tar.
+    let n = 0;
+    for (const [id, digest] of Object.entries(p.groups)) {
+      if (!shipped.some((g) => g.id === id)) continue;
+      try {
+        if (groupDigest(byId.get(id), tmp) !== digest) {
+          problems.push(`pack ${p.tag}: group ${id} does not match its pinned digest`);
+          continue;
+        }
+        for (const rel of groupFiles(byId.get(id), tmp)) {
+          const dest = path.join(out, rel);
+          mkdirSync(path.dirname(dest), { recursive: true });
+          copyFileSync(path.join(tmp, rel), dest);
+          n++;
+        }
+      } catch (e) {
+        problems.push(`pack ${p.tag}: group ${id}: ${e.message}`);
+      }
+    }
+    rmSync(tmp, { recursive: true, force: true });
+    log(`examples assets: pack ${p.tag} (${got.slice(0, 12)}): ${n} files`);
+  }
+  if (problems.length) throw new Error(`examples assets:\n  ${problems.join("\n  ")}`);
+  const set = resolveSet({ manifest, src: out, licensing });
+  log(`examples assets: ${set.files.length} files, ${(set.totalBytes / MB).toFixed(1)} MB from ${packsOf(manifest).length} pack(s)`);
+  return set;
+}
+
 function copySet(files, out) {
   for (const f of files) {
     const dest = path.join(out, f.rel);
@@ -241,42 +367,56 @@ async function main(argv) {
   const licensing = readLicensing();
   const out = arg("--out", argv);
   const verifyDir = arg("--verify-dir", argv);
-  const fromTar = arg("--from-tar", argv);
+  const fromPacks = arg("--from-packs", argv);
   const src = arg("--src", argv) ? path.resolve(arg("--src", argv)) : path.join(repo, "fixtures");
 
-  if (fromTar) {
-    if (!out) throw new Error("--from-tar needs --out <dir>");
-    const want = arg("--sha256", argv) ?? manifest.release.sha256;
-    if (!want) throw new Error("no sha256: pass --sha256 or set release.sha256 in examples/assets.manifest.json");
-    const got = await sha256File(fromTar);
-    if (got !== want) throw new Error(`examples-assets tarball sha256 mismatch:\n  got  ${got}\n  want ${want}`);
-    rmSync(out, { recursive: true, force: true });
-    mkdirSync(out, { recursive: true });
-    const r = spawnSync("tar", ["-xf", path.resolve(fromTar), "-C", out], { stdio: "inherit" });
-    if (r.status !== 0) throw new Error("tar -xf failed");
-    // The unpacked set must be exactly what the manifest lists (gallery groups with a non-ok row are not required).
-    const set = resolveSet({ manifest, src: out, licensing });
-    console.log(`examples assets: unpacked ${set.files.length} files, ${(set.totalBytes / MB).toFixed(1)} MB, sha256 ${got.slice(0, 12)}`);
+  if (argv.includes("--list-packs")) {
+    for (const p of packsOf(manifest)) console.log(`${p.tag}\t${p.asset}`);
+    return;
+  }
+  if (fromPacks) {
+    if (!out) throw new Error("--from-packs needs --out <dir>");
+    await unpackPacks({ manifest, licensing, dir: path.resolve(fromPacks), out });
   } else {
     const set = resolveSet({ manifest, src, licensing });
     console.log(`examples assets: ${set.files.length} files, ${(set.totalBytes / MB).toFixed(1)} MB`);
     for (const s of set.skipped) console.log(`  skipped group ${s.group.id}: ${s.why}`);
     if (argv.includes("--pack")) {
+      const { shipped } = shippedGroups(manifest, licensing);
+      const digests = Object.fromEntries(shipped.map((g) => [g.id, groupDigest(g, src)]));
+      const todo = groupsToPack(manifest, shipped, digests);
+      const clash = validatePacks(manifest, shipped).filter((p) => !/in no pack/.test(p));
+      if (clash.length) throw new Error(`examples assets:\n  ${clash.join("\n  ")}`);
+      if (!todo.length) {
+        console.log("nothing to pack: every shipped group is covered by a pinned pack with the same digest. No upload needed.");
+        return;
+      }
+      const files = [...new Set(todo.flatMap((g) => groupFiles(g, src)))]
+        .sort()
+        .map((rel) => ({ rel, abs: path.join(src, rel), size: statSync(path.join(src, rel)).size }));
       const dir = path.resolve(arg("--pack-dir", argv) ?? path.join(repo, "artifacts/examples-assets"));
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
-      const tmp = path.join(dir, "examples-assets.tar");
-      const sha = writeTar(set.files, tmp);
-      const named = path.join(dir, `examples-assets-${sha.slice(0, 12)}.tar`);
-      try {
-        linkSync(tmp, named);
-      } catch {
-        copyFileSync(tmp, named);
+      const tag = nextPackTag(manifest);
+      const asset = "examples-assets.tar";
+      const tmp = path.join(dir, asset);
+      const sha = writeTar(files, tmp);
+      writeFileSync(path.join(dir, "SHA256"), `${sha}  ${asset}\n`);
+      console.log(`packed ${todo.length} group(s) (${todo.map((g) => g.id).join(", ")}): ${path.relative(repo, tmp)}, ${(statSync(tmp).size / MB).toFixed(1)} MB`);
+      console.log(`\nOwner, in order (pinned packs are never re-uploaded; this is the only upload):`);
+      console.log(`  1. Create release ${tag} on ${manifest.release.repo} and attach ${path.relative(repo, tmp)} as ${asset}.`);
+      console.log(`  2. Add this to release.packs in examples/assets.manifest.json:`);
+      console.log(JSON.stringify({ tag, asset, sha256: sha, groups: Object.fromEntries(todo.map((g) => [g.id, digests[g.id]])) }, null, 2).replace(/^/gm, "     "));
+      for (const g of todo) {
+        const old = packsOf(manifest).find((p) => g.id in (p.groups ?? {}));
+        if (old) console.log(`  3. Remove "${g.id}" from ${old.tag}.groups (it changed; the old tarball keeps stale bytes that are now ignored).`);
       }
-      writeFileSync(path.join(dir, "SHA256"), `${sha}  examples-assets.tar\n`);
-      console.log(`packed ${path.relative(repo, tmp)} (${(statSync(tmp).size / MB).toFixed(1)} MB) and ${path.basename(named)}`);
-      console.log(`sha256 ${sha}`);
-      console.log(`Owner: put that sha256 in examples/assets.manifest.json (release.sha256), then upload ${path.relative(repo, tmp)} (see RELEASING.md section 4).`);
+      console.log(`  Then run this script with --check and push: pages.yml fails until release ${tag} exists.`);
+    } else if (argv.includes("--check")) {
+      const { shipped } = shippedGroups(manifest, licensing);
+      const problems = validatePacks(manifest, shipped, Object.fromEntries(shipped.map((g) => [g.id, groupDigest(g, src)])));
+      if (problems.length) throw new Error(`examples assets (pins):\n  ${problems.join("\n  ")}`);
+      console.log(`pins ok: ${shipped.length} groups in ${packsOf(manifest).length} pack(s)`);
     } else if (out) {
       rmSync(out, { recursive: true, force: true });
       copySet(set.files, out);

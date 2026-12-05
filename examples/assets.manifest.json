@@ -4,10 +4,31 @@
   "limits": { "maxFileMB": 95, "maxTotalMB": 900 },
   "release": {
     "repo": "pmndrs/vdb",
-    "tag": "examples-assets-v3",
-    "asset": "examples-assets.tar",
-    "sha256": "2bd0eb3688e6cbc1aed0c178f2f68d9338d917e1886766c973283a0b93249267",
-    "$comment": "Owner: after `node scripts/examples-assets.mjs --pack`, put the printed sha256 here (CI checks the downloaded tarball against it)."
+    "$comment": "Incremental packs (RELEASING.md section 4). Each pack is a GitHub release asset uploaded once and never replaced; every shipped group lives in exactly one pack (`groups`: id -> digest of the group's files). Adding or changing a group means `node scripts/examples-assets.mjs --pack` (builds only the uncovered groups), a new release tag, and one more entry here. A changed group moves to the new pack and leaves the old pack's list.",
+    "packs": [
+      {
+        "tag": "examples-assets-v3",
+        "asset": "examples-assets.tar",
+        "sha256": "2bd0eb3688e6cbc1aed0c178f2f68d9338d917e1886766c973283a0b93249267",
+        "groups": {
+          "primitives": "db72ee879b1aa367a40449e19c9c24045da7b01ea236630c5a2d4cc1a04d9c03",
+          "wdas-cloud": "284fa4571e5973d3c0669bd13614ce461615f3a268cb2c3d287c837e4a9287fd",
+          "openvdb-samples": "dec905c0b0b677f0cc903d99136526d29d9fa8fe7c28dcda5aa5a80bece2e95c",
+          "stanford-bunny": "2fac538b1738b847b04faad2e3110b7e533ec349c74d9ced997b64ab9be7dc09",
+          "embergen-ground-explosion": "443004e5740a8f199edb59f316170a126d951f2730d14cfd7b7e72cf5e5b7e19",
+          "embergen-fire": "d564f96205ab60e5e4168d1b30f34cca98d47265864a0c89e3533a653ba1cbd0",
+          "jangafx-cloudpack": "878930e33ab363f2e8e0b256fc5290cad35d7661dd072ec645a9b678a219e4c7",
+          "gallery-sky-midday": "6be52247dc7e810aaf4ef4657d3010f99eca999d5406895f6d9a30c004438c9d",
+          "gallery-sky-cloudy": "f693a53a72e7c05811e799b9b00ee75ab0b6c7d86c0b90c9e3771ac255b15e4c",
+          "gallery-sky-dusk": "458ed67ef2c93450317026fc2d29bcb1a9f9367ae063154e69ec0c5cd7297920",
+          "gallery-sky-night": "be9b6bf70fa431d4bd3505d32d5155e4ed34bed42e6099eabff16590e9ef768d",
+          "gallery-shore": "a67a5e10559f570e1d26bd3e9121bfe5e0f5e4ffafbca223b7b9fc4af84d901c",
+          "gallery-townsquare": "fd46d952ff8d65b0f601c70974ccc32116aae49d5b603ee23ad6c8151749ca51",
+          "polyhaven-sky-clear": "f74163f679cfc2c16c8729ff8736d53cfc962cdb5809e12d388acb5983605c0c",
+          "polyhaven-sky-sunset": "86650cbbf52cc7144059a8864b22f6dc22b57dc900e1a9cf53c608736d841aa2"
+        }
+      }
+    ]
   },
   "groups": [
     {

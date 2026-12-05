@@ -247,9 +247,11 @@ From v1; details in docs/archive/handoffs/.
 - Hosted assets (#38): a `docs/dev/assets-licensing.md` row ships when its status is `ok` (licence confirmed) or
   `accepted` (owner decision; write what is known, never a guessed licence). A demo that loads a new fixture needs it in
   `examples/assets.manifest.json`, or `pnpm examples:smoke` fails on the 404: only `gallery/car.glb` and the waterfall
-  may be missing (`ALLOWED_404`). A changed set needs a new release tag and sha256 in the manifest
-  (`node scripts/examples-assets.mjs --pack --pack-dir ~/.cache/pmndrs-vdb-examples/<tag>`; deterministic): once that
-  pin is on `main`, `pages.yml` fails (no deploy, the old site stays) until the owner uploads the release.
+  may be missing (`ALLOWED_404`). A changed set is a new SMALL pack, never a re-upload: `release.packs` in the manifest lists
+  `{ tag, asset, sha256, groups: { id: digest } }` (each shipped group in exactly one pack; a group edited after its
+  pack was pinned no longer matches its digest). `node scripts/examples-assets.mjs --pack` builds one pack of only the
+  uncovered groups and prints what the owner uploads and pins (a changed group also leaves the old pack's `groups`);
+  once that pin is on `main`, `pages.yml` fails (no deploy, the old site stays) until the owner uploads the release.
   `WEBVDB_SMOKE_SHOTS=<dir>` makes the smoke save a screenshot per demo.
 - The hosted build sets `HOSTED` (`import.meta.env.PROD`): `ui.note` is silent there, since the notes name local-only fixtures. Test notes in dev.
 - Links in demo HTML are relative (`../../../` for "all demos", `./src/demos/..` on the home page) and the shell's use `HOME_URL`: never `href="/"`.

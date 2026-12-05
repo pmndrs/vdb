@@ -99,22 +99,35 @@ with `fixtureUrl("wdas/x.nvdb")` (`examples/src/demos/assets.ts`): Vite `BASE_UR
       Done 2026-11-26: `examples-assets-v1` (sha256 `c3e6c63f…5bf5`, 327 files, 296.5 MB; the pending gallery groups skipped).
       `examples-assets-v2` (sha256 `2f548b41…63d0`, 336 files, 319.1 MB: v1 plus the bunny files and the six skies)
       uploaded 2026-11-29 (#38).
-      **To do (#68, EX1f-d):** the manifest now pins `examples-assets-v3` (sha256 `2bd0eb36…249267`, 338 files,
-      321.4 MB: v2 plus demo 18's two CC0 Poly Haven `.hdr` skies in `skies/`). Packed on the owner's Mac into
+      **To do (#68, EX1f-d):** `examples-assets-v3` (sha256 `2bd0eb36…249267`, 338 files, 321.4 MB: v2 plus demo 18's
+      two CC0 Poly Haven `.hdr` skies in `skies/`) is the first pack in the manifest. Packed on the owner's Mac into
       `~/.cache/pmndrs-vdb-examples/examples-assets-v3/examples-assets.tar`. Upload it before (or right after) the
       commit that pins it reaches `main`: until the release exists `pages.yml` fails at the download and the live
-      site stays on its last deploy.
+      site stays on its last deploy:
       ```sh
-      node scripts/examples-assets.mjs --pack        # needs the local fixtures; writes artifacts/examples-assets/
-      # put the printed sha256 into examples/assets.manifest.json (release.sha256) and commit it
       gh release create examples-assets-v3 ~/.cache/pmndrs-vdb-examples/examples-assets-v3/examples-assets.tar \
         --repo pmndrs/vdb --title "Examples assets v3" \
         --notes "Volumes for the hosted examples (scripts/examples-assets.mjs --pack). Licences: examples/attribution.html."
       ```
-      `pages.yml` downloads `examples-assets.tar` from that release, checks its sha256 against the manifest and fails
-      (no deploy) when the release, the asset or the checksum is missing. A new set means a new tag
-      (`examples-assets-v3`, …) and the tag and sha256 in the manifest; keep the old release until the new deploy is
-      live. The tarball is deterministic: `--pack` on the same files gives the same sha256.
+- [x] Incremental packs (EX-assets-inc). The manifest's `release.packs` is a list of `{ tag, asset, sha256, groups }`:
+      each shipped group lives in exactly one pack, and `groups` maps the group id to a digest of its files (path,
+      size, sha256). A pack is uploaded once and never replaced, so a change costs only the groups that changed
+      (v3's 2.4 MB of skies would have been one small pack instead of 322 MB). **When an asset changes** (a new or
+      edited file, or a group whose licence row just became `ok` / `accepted`):
+      ```sh
+      node scripts/examples-assets.mjs --check          # fixtures present: lists groups whose files differ from their pin
+      node scripts/examples-assets.mjs --pack           # builds ONE pack of the uncovered groups (new or changed) in artifacts/examples-assets/
+      ```
+      `--pack` prints the three owner steps: create release `examples-assets-v<N+1>` and attach the tar as
+      `examples-assets.tar`; paste the printed `{ tag, asset, sha256, groups }` entry into `release.packs`; for a
+      group that was only changed, remove its id from the old pack's `groups` (the old tarball keeps the stale bytes
+      and they are ignored: unpacking takes only the files of the groups a pack lists). It prints "nothing to pack" when
+      every shipped group already matches its pin. Never delete or replace an old release asset: older commits still
+      need it. `pages.yml` downloads every pinned pack, checks each sha256, unpacks them, verifies each group's digest
+      and then that every shipped fixture is present (`--from-packs`); a missing or mismatched pack fails the job (no
+      deploy) and names the pack. `examples/test/examples-packs.test.ts` covers the pin rules (a group in no pack or
+      two, a group edited after pinning, stale old packs). The packs are deterministic: `--pack` on the same files gives
+      the same sha256. The v1 and v2 releases were single full tarballs and are no longer referenced.
 - [ ] Bandwidth: Pages has a soft 100 GB/month limit and the WDAS demos pull 30–90 MB per visit. Fine for launch;
       if traffic grows, move the volumes to object storage behind the same asset base URL
       (`VITE_VDB_ASSET_BASE` at build time). **[owner]** decides when.
