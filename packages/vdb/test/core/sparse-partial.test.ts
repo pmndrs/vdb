@@ -101,6 +101,30 @@ describe("the partial record (K4.22a-c2)", () => {
   });
 });
 
+/** Takes the partial pieces out of a partial source's WGSL (the K6.7 text must come back). */
+function unpartial(p: string): string {
+  return p
+    .replace(sparseRecordStructWgsl(true), sparseRecordStructWgsl())
+    .replace(/\nfn vdbSrcPartialLevel0[\s\S]*?\n}\n/, "")
+    // K4.22a-c7: the skip's missing-leaf test
+    .replace(", fb: vec2u) -> vec2f {", ") -> vec2f {")
+    // K4.22a-c7: node-average's level-0 call site takes the slot (it calls vdbSrcPartialLevel0(v, …))
+    .replace("fn vdbSrcNodeLod(v: u32, g: u32,", "fn vdbSrcNodeLod(g: u32,")
+    .replace("vdbSrcNodeLod(v, g, p, l)", "vdbSrcNodeLod(g, p, l)")
+    // K4.22a-c7: node-average's leaf taps read the fallback at a missing leaf's centre
+    .replace("fn vdbSrcNodeAverage(v: u32, g: u32, p: vec3f, dim: u32) -> f32 {\n    let fb = vdbSrcVolumes[v].fallback;", "fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {")
+    .replace(
+      /\n {8}let cell = (c \+ vec3i\(vec3u\(k & 1u, \(k >> 1u\) & 1u, \(k >> 2u\) & 1u\)\) \* i32\(dim\));\n {8}n\[k\] = vdbNodeAverage\(&acc, cell, dim\);[\s\S]*?\n {12}}\n {8}}/,
+      "\n        n[k] = vdbNodeAverage(&acc, $1, dim);",
+    )
+    .split("vdbSrcNodeAverage(v, g, ")
+    .join("vdbSrcNodeAverage(g, ")
+    .replace(", dilate, vdbSrcVolumes[v].fallback.xy);", ", dilate);")
+    .replace(/\n {8}var missing = false;\n {8}if fb\.x[\s\S]*?\n {8}} else if dilate == 0u \{/, "\n        if dilate == 0u {")
+    .split("vdbSrcPartialLevel0(v, g, ")
+    .join("vdbSrcLevel0(g, ");
+}
+
 describe("partial mode WGSL and module", () => {
   const base = { slot, channels: { mask: false, albedo: false, emission: false }, clamp01: false, skipEmpty: true, maxVolumes: 8 };
   it("emits vdbSrcPartialLevel0 as the density's level 0 (no brick cache) and only then; the rest is unchanged", () => {
@@ -128,27 +152,51 @@ describe("partial mode WGSL and module", () => {
           expect(wgslNameProblems(p), where).toEqual([]);
           expect(p.includes("`"), where).toBe(false);
           // Taking the partial pieces out gives the K6.7 text back.
-          const back = p
-            .replace(sparseRecordStructWgsl(true), sparseRecordStructWgsl())
-            .replace(/\nfn vdbSrcPartialLevel0[\s\S]*?\n}\n/, "")
-            // K4.22a-c7: the skip's missing-leaf test
-            .replace(", fb: vec2u) -> vec2f {", ") -> vec2f {")
-            // K4.22a-c7: node-average's level-0 call site takes the slot (it calls vdbSrcPartialLevel0(v, …))
-            .replace("fn vdbSrcNodeLod(v: u32, g: u32,", "fn vdbSrcNodeLod(g: u32,")
-            .replace("vdbSrcNodeLod(v, g, p, l)", "vdbSrcNodeLod(g, p, l)")
-            // K4.22a-c7: node-average's leaf taps read the fallback at a missing leaf's centre
-            .replace("fn vdbSrcNodeAverage(v: u32, g: u32, p: vec3f, dim: u32) -> f32 {\n    let fb = vdbSrcVolumes[v].fallback;", "fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {")
-            .replace(
-              /\n {8}let cell = (c \+ vec3i\(vec3u\(k & 1u, \(k >> 1u\) & 1u, \(k >> 2u\) & 1u\)\) \* i32\(dim\));\n {8}n\[k\] = vdbNodeAverage\(&acc, cell, dim\);[\s\S]*?\n {12}}\n {8}}/,
-              "\n        n[k] = vdbNodeAverage(&acc, $1, dim);",
-            )
-            .split("vdbSrcNodeAverage(v, g, ")
-            .join("vdbSrcNodeAverage(g, ")
-            .replace(", dilate, vdbSrcVolumes[v].fallback.xy);", ", dilate);")
-            .replace(/\n {8}var missing = false;\n {8}if fb\.x[\s\S]*?\n {8}} else if dilate == 0u \{/, "\n        if dilate == 0u {")
-            .split("vdbSrcPartialLevel0(v, g, ")
-            .join("vdbSrcLevel0(g, ");
+          const back = unpartial(p);
           expect(back, where).toBe(plain);
+        }
+      }
+    }
+  });
+
+  it("K4.22a-c8: the stochastic pick and the mask / albedo / emission reads follow the rule; nothing else moves", () => {
+    for (const lod of ["none", "coarse-pyramid", "node-average"] as const) {
+      for (const cacheAccessor of [true, false]) {
+        for (const ch of [0, 1, 2, 4, 7]) {
+          for (const stochastic of [false, true]) {
+            const channels = { mask: (ch & 1) !== 0, albedo: (ch & 2) !== 0, emission: (ch & 4) !== 0 };
+            const c = { ...base, lod, profile: "march" as const, cacheAccessor, fastTrilinear: true, channels, stochastic };
+            const plain = sparseSourceWgsl(c);
+            const p = sparseSourceWgsl({ ...c, partial: true });
+            const where = `${lod} cache=${cacheAccessor} channels=${ch} stochastic=${stochastic}`;
+            // Without channels and the pick, the K4.22a-c7 partial text byte for byte.
+            if (ch === 0 && !stochastic) expect(p, where).toBe(sparseSourceWgsl({ ...c, stochastic: undefined, partial: true }));
+            expect(p.includes("fn vdbSrcChannelLevel0("), where).toBe(ch !== 0);
+            expect(p.includes("fn vdbSrcPartialVoxel0("), where).toBe(stochastic);
+            // Every channel read goes through vdbSrcChannelLevel0; none reads the tree directly.
+            const reads = p.slice(p.indexOf("fn vdbSrcMask("), p.indexOf("fn vdbSrcTexels("));
+            expect(reads.includes("vdbSrcLevel0("), where).toBe(false);
+            expect(reads.match(/vdbSrcChannelLevel0\(v, /g)?.length ?? 0, where).toBe((ch & 1 ? 1 : 0) + (ch & 2 ? 1 : 0) + (ch & 4 ? 1 : 0));
+            if (stochastic) {
+              const pick = p.slice(p.indexOf("fn vdbSrcDensityStochastic("), p.indexOf("fn vdbSrcMask("));
+              expect(pick, where).toContain("vdbSrcPartialVoxel0(v, g, p, ijk)");
+              expect(pick.includes("vdbSrcVoxel0("), where).toBe(false);
+              const rule = p.slice(p.indexOf("fn vdbSrcPartialVoxel0("), p.indexOf("fn vdbSrcDensityStochastic("));
+              expect(rule.match(/vdbLeafAddress\(/g)?.length, `${where}: one call site (a loop)`).toBe(1);
+              expect(rule, where).toContain("return vdbSrcVoxel0(g, ijk);");
+            }
+            expect(wgslNameProblems(p), where).toEqual([]);
+            const back = unpartial(
+              p
+                .replace(/\n\n\/\/ K4\.22a-c8: a channel on the density's own grid[^\n]*\nfn vdbSrcChannelLevel0[\s\S]*?\n}/, "")
+                .replace(/\nfn vdbSrcPartialVoxel0[\s\S]*?\n}/, "")
+                .split("vdbSrcPartialVoxel0(v, g, p, ijk)")
+                .join("vdbSrcVoxel0(g, ijk)")
+                .split("vdbSrcChannelLevel0(v, ")
+                .join("vdbSrcLevel0("),
+            );
+            expect(back, where).toBe(plain);
+          }
         }
       }
     }

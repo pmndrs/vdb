@@ -441,3 +441,67 @@ export function nvdbPartialSkipEmptyCpu(
   }
   return [Math.max(t0, f(ts - back)), Math.max(t0, f(ts - back))];
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// K4.22a-c8: the other reads of a partial grid (the stochastic pick, the mask / albedo / emission channels)
+
+/** What {@link nvdbPartialStochasticCpu} returns. */
+export interface NvdbPartialStochastic {
+  /** The picked voxel's value, or the preview's trilinear where the cell has a missing tap. */
+  readonly value: number;
+  /** True when a tap of the cell sat in a missing leaf, so `value` is the preview's (whatever `xi`). */
+  readonly fallback: boolean;
+  /** The voxel the pick chose (read only when `fallback` is false). */
+  readonly ijk: Vec3;
+}
+
+/**
+ * K4.22a-c8: twin of the partial source's stochastic pick (`vdbSrcPartialVoxel0`, under `vdbSrcDensityStochastic`).
+ * The cell at the full grid's index position `p` is tested as the level-0 rule tests it
+ * ({@link nvdbPartialTapsArrived}): with every tap in, the voxel picked by `xi` (per axis the upper one when
+ * `xi < frac`) of the full grid; else the preview's f32 trilinear at the same world position, which is the rule's value
+ * ({@link nvdbPartialSampleCpu}), so the pick's mean over uniform `xi` is the rule's value in both cases.
+ *
+ * @param p The full grid's index position (rounded to f32, as the GPU's sample position).
+ * @param xi Three uniform numbers in [0, 1).
+ */
+export function nvdbPartialStochasticCpu(
+  full: Uint8Array | Uint32Array,
+  arrived: number,
+  preview: Uint8Array | Uint32Array,
+  p: readonly [number, number, number],
+  xi: readonly [number, number, number],
+  opts: Pick<NvdbPartialSampleOptions, "fullAffines" | "previewAffines"> = {},
+): NvdbPartialStochastic {
+  if (!Number.isInteger(arrived) || arrived < 0) throw new VDBToolsError("VDB_BAD_OPTION", `nvdbPartialStochasticCpu: arrived must be a non-negative integer byte offset, got ${arrived}.`);
+  const fw = words(full, "full");
+  const pf: Vec3 = [f(p[0]), f(p[1]), f(p[2])];
+  const b: Vec3 = [Math.floor(pf[0]), Math.floor(pf[1]), Math.floor(pf[2])];
+  const ijk = [0, 1, 2].map((a) => b[a]! + (f(xi[a]!) < f(pf[a]! - b[a]!) ? 1 : 0)) as Vec3;
+  if (nvdbPartialTapsArrived(fw, arrived, pf)) return { value: vdbReadValueF32Cpu(fw, ijk), fallback: false, ijk };
+  const s = nvdbPartialSampleDetailCpu(fw, arrived, preview, pf, { ...opts, space: "index" });
+  return { value: s.value, fallback: true, ijk };
+}
+
+/**
+ * K4.22a-c8: twin of a partial source's mask / albedo / emission level-0 read (`vdbSrcChannelLevel0`). A volume's
+ * fallback describes its density grid: a channel on that same grid (`channel` null) reads through the level-0 rule
+ * ({@link nvdbPartialSampleDetailCpu}); a channel on another grid reads that grid's f32 trilinear whole.
+ *
+ * @param full The density grid's image (the partial grid).
+ * @param channel The channel grid's image, or null when the channel's pool id is the density grid's.
+ * @param p The channel grid's index position.
+ */
+export function nvdbPartialChannelCpu(
+  full: Uint8Array | Uint32Array,
+  arrived: number,
+  preview: Uint8Array | Uint32Array,
+  channel: Uint8Array | Uint32Array | null,
+  p: readonly [number, number, number],
+  opts: Pick<NvdbPartialSampleOptions, "fullAffines" | "previewAffines"> = {},
+): { value: number; fallback: boolean } {
+  const pf: Vec3 = [f(p[0]), f(p[1]), f(p[2])];
+  if (channel !== null) return { value: sampleTrilinearF32(words(channel, "channel"), pf), fallback: false };
+  const s = nvdbPartialSampleDetailCpu(full, arrived, preview, pf, { ...opts, space: "index" });
+  return { value: s.value, fallback: s.fallback };
+}

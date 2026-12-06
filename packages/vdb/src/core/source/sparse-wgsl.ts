@@ -261,7 +261,7 @@ fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
  * leaf), the sample is the fallback grid's trilinear at the same world position (index -> world through the density
  * grid's affine, world -> index through the fallback's). Tiles and the background count as arrived (address 0).
  */
-function partialWgsl(cacheAccessor: boolean, call: string): string {
+function partialWgsl(cacheAccessor: boolean, call: string, form: { head: string; tail: string } = PARTIAL_LEVEL0): string {
   const open = cacheAccessor
     ? `        if vdbSrcAccGrid != g {
             vdbSrcAcc = vdbAccessorInit(g);
@@ -270,7 +270,7 @@ function partialWgsl(cacheAccessor: boolean, call: string): string {
         var a = vdbSrcAcc;`
     : `        var a = vdbAccessorInit(g);`;
   return `
-fn vdbSrcPartialLevel0(v: u32, g: u32, p: vec3f) -> f32 {
+${form.head} {
     let fb = ${R}.fallback;
     if fb.x != 0xffffffffu {
 ${open}
@@ -285,9 +285,33 @@ ${open}
             return ${call}(&f, vdbWorldToIndex(fb.x, vdbIndexToWorld(g, p)));
         }
     }
-    return vdbSrcLevel0(g, p);
+    return ${form.tail};
 }`;
 }
+
+/** The level-0 rule's signature and full-grid read (K4.22a-c2). */
+const PARTIAL_LEVEL0 = { head: "fn vdbSrcPartialLevel0(v: u32, g: u32, p: vec3f) -> f32", tail: "vdbSrcLevel0(g, p)" };
+
+/**
+ * K4.22a-c8: the stochastic pick of a partial grid (twin `tools` `nvdbPartialStochasticCpu`). The same cell test as
+ * the level-0 rule: where a tap of the cell at p is missing, the trilinear rule reads the preview's trilinear, so the
+ * pick returns that value (deterministic, so its mean is the rule's value); else the picked voxel `ijk` of the full grid.
+ */
+const PARTIAL_VOXEL0 = { head: "fn vdbSrcPartialVoxel0(v: u32, g: u32, p: vec3f, ijk: vec3i) -> f32", tail: "vdbSrcVoxel0(g, ijk)" };
+
+/**
+ * K4.22a-c8: the level-0 read of a mask / albedo / emission grid of a partial source. A volume's fallback describes
+ * its DENSITY grid (`ids.x`), so a channel whose pool id is the density grid's takes the partial rule; a channel on
+ * another grid reads it whole (the source holds no fallback for it: a host binds a channel grid only once it is in).
+ */
+const CHANNEL_LEVEL0 = `
+// K4.22a-c8: a channel on the density's own grid follows its fallback; any other channel grid is read whole.
+fn vdbSrcChannelLevel0(v: u32, id: u32, p: vec3f) -> f32 {
+    if id == ${R}.ids.x {
+        return vdbSrcPartialLevel0(v, id, p);
+    }
+    return vdbSrcLevel0(id, p);
+}`;
 
 /** The `vdbSrc*` WGSL (without the VDB module, which must precede it in the same shader). */
 export function sparseSourceWgsl(c: SparseWgslConfig): string {
@@ -471,6 +495,10 @@ fn vdbSrcPyrSample(v: u32, uvw: vec3f, lod: f32) -> f32 {
     return ${norm("r")};`;
   }
   const { mask, albedo, emission } = c.channels;
+  // K4.22a-c8: under partial a channel read goes through vdbSrcChannelLevel0 (the density's own grid follows its fallback).
+  const partialChannels = c.partial === true && (mask || albedo || emission);
+  const channel = (id: string, p: string) => (partialChannels ? `vdbSrcChannelLevel0(v, ${id}, ${p})` : `vdbSrcLevel0(${id}, ${p})`);
+  if (partialChannels) out.push(CHANNEL_LEVEL0);
   out.push(`
 fn vdbSrcDensity(v: u32, uvw: vec3f, lod: f32) -> f32 {
     let g = ${R}.ids.x;
@@ -509,17 +537,19 @@ ${density}
         return vdbSrcDensity(v, uvw, lod);
     }
 `;
+    // K4.22a-c8: a partial source picks through the rule's cell test (vdbSrcPartialVoxel0).
+    const voxel = c.partial ? "vdbSrcPartialVoxel0(v, g, p, ijk)" : "vdbSrcVoxel0(g, ijk)";
     const value =
       c.lod === "coarse-pyramid"
-        ? `    let fine = vdbSrcVoxel0(g, ijk);
+        ? `    let fine = ${voxel};
     if l <= 0.0 {
         return ${norm("fine")};
     }
     return ${norm("mix(fine, vdbSrcPyrSample(v, uvw, 0.0), l / L0)")};`
-        : `    return ${norm("vdbSrcVoxel0(g, ijk)")};`;
+        : `    return ${norm(voxel)};`;
     out.push(`fn vdbSrcVoxel0(g: u32, ijk: vec3i) -> f32 {
 ${read}
-}
+}${c.partial ? partialWgsl(c.cacheAccessor, call, PARTIAL_VOXEL0) : ""}
 fn vdbSrcDensityStochastic(v: u32, uvw: vec3f, lod: f32, xi: vec3f) -> f32 {
 ${fallback}    let g = ${R}.ids.x;
     let p = vdbSrcSamplePos(${R}.densityMin.xyz, ${R}.densitySize.xyz, uvw);
@@ -535,7 +565,7 @@ ${
     ? `    if (${R}.ids.w & ${SPARSE_FLAG.mask}u) == 0u {
         return 1.0;
     }
-    return vdbSrcLevel0(${R}.ids.y, vdbSrcSamplePos(${R}.maskMin.xyz, ${R}.maskSize.xyz, uvw));`
+    return ${channel(`${R}.ids.y`, `vdbSrcSamplePos(${R}.maskMin.xyz, ${R}.maskSize.xyz, uvw)`)};`
     : "    return 1.0;"
 }
 }
@@ -551,7 +581,7 @@ ${
     let n = select(1u, 3u, (flags & ${SPARSE_FLAG.albedoRgb}u) != 0u);
     var rgb = vec3f(0.0);
     for (var k = 0u; k < n; k++) {
-        rgb[k] = vdbSrcLevel0(ids[k], p);
+        rgb[k] = ${channel("ids[k]", "p")};
     }
     if n == 1u {
         rgb = vec3f(rgb.x);
@@ -566,7 +596,7 @@ ${
     ? `    if (${R}.ids.w & ${SPARSE_FLAG.emission}u) == 0u {
         return 0.0;
     }
-    return vdbSrcLevel0(${R}.ids.z, vdbSrcSamplePos(${R}.emissionMin.xyz, ${R}.emissionSize.xyz, uvw));`
+    return ${channel(`${R}.ids.z`, `vdbSrcSamplePos(${R}.emissionMin.xyz, ${R}.emissionSize.xyz, uvw)`)};`
     : "    return 0.0;"
 }
 }

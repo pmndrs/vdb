@@ -1453,8 +1453,9 @@ From v1; details in docs/archive/handoffs/.
   go through fflate, which does not. A file with a bad Adler-32 reads without the option and fails with it. The inflater
   rolls back with a thrown non-Error sentinel (`NEED_INPUT`): code inside it must not catch and rewrap errors.
 - K4.22a-c2: the sparse source's partial rule (`partial: true`, `vdbSrcPartialLevel0`) covers the DENSITY's level-0 read;
-  since K4.22a-c7 also the coarse pyramid, the node-average leaf taps and the HDDA skip. Mask / albedo / emission, the
-  stochastic voxel (#76) and the stats readback (`meanNonZero`) still read the image (missing leaves are stand-ins there). A brick-cache miss path must call `vdbSrcPartialLevel0`, not
+  since K4.22a-c7 also the coarse pyramid, the node-average leaf taps and the HDDA skip; since K4.22a-c8 the stochastic
+  pick and the channels on the density's own grid. The stats readback (`meanNonZero`) still reads the image (missing
+  leaves are stand-ins there). A brick-cache miss path must call `vdbSrcPartialLevel0`, not
   `vdbSrcLevel0`, or a missing leaf reads its stand-in. `setFallback` does not move `version` (no rebuild, no relayout);
   the slot's `revision` moves.
 - The vendored read accessor zeroes `leaf.address` when a lookup leaves the cached leaf (`iscached0`), so after a tile
@@ -1502,3 +1503,15 @@ From v1; details in docs/archive/handoffs/.
   Since K6.8 its timer brackets the whole core update, so `gridRedrawMs` is never reported: time a redraw as `?jitter=1`
   against the cached still frame.
 - K4.22a-c9: Blosc blocks are at least 64 KiB however small `blocksize` is (`bloscBlockSize` 2^10 and 2^14 give the same block ends), so a grid whose leaf array is under ~200 KiB (a 56^3 FpN ball) gets at most 2 partial steps; the probe's sphere fog and the 96^3 FpN ball give >= 3. `bloscBlockSize` is an internal `writeNvdb` option (`WriteNvdbInternalOptions`); the probe's BLOSC files use 2^14 (`?bloscBlock=0` writes native's).
+- K4.22a-c8: a volume's fallback describes its DENSITY grid only. A mask / albedo / emission read follows it only when the
+  channel's pool id IS the density's (`vdbSrcChannelLevel0`); a channel on another grid is read whole, so a host must not
+  bind a channel grid that is still streaming (show its preview id until it is complete). A partial channel grid would
+  need per-channel fallbacks (V461's alternative). Albedo clamps to [0, 1]: a probe tells the preview (2 + the field)
+  from the full grid there only where the full grid is below 1.
+- K4.22a-c8: the partial stochastic pick (`vdbSrcPartialVoxel0`) tests the sample's CELL (8 leaf lookups), not the picked
+  voxel's leaf: a pick that tests only its voxel mixes preview and full-grid values on cells that straddle arrived and
+  missing leaves, whose mean is not the trilinear rule's (`k4-partial-channels ?mutate=wgsl-st-voxel`).
+- K4.22a-c8: the k4-partial* harnesses' WGSL mutations go through `replaceAll`: a text that the level-0 rule and the
+  pick share (`if fb.x != 0xffffffffu {`) mutates both. Anchor a pick-only mutation on its signature line.
+- A spec file's tests run one after another unless the file says `test.describe.configure({ mode: "parallel" })`:
+  `--workers=N` alone ran `k4-partial-channels.spec.ts`'s 7 tests on 1 worker (10 min).
