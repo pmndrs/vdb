@@ -28,7 +28,7 @@ const check = Number(opt.check ?? 32);
 const size = opt.size === "small" ? "w=320&h=180&froxels=64x64x16&substeps=16&shadowSteps=16" : opt.size === "mid" ? "w=960&h=540&froxels=256x256x24&substeps=32&shadowSteps=32" : "w=1920&h=1080&froxels=512x512x24&substeps=32&shadowSteps=32";
 const extra = opt.extra ? `&${opt.extra}` : "";
 
-const browser = await chromium.launch({ channel: "chrome", headless: true, args: ["--enable-unsafe-webgpu", "--enable-webgpu-developer-features"] });
+const browser = await chromium.launch({ ...(process.env.VDB_TIMING_CHROME ? { executablePath: process.env.VDB_TIMING_CHROME } : { channel: "chrome" }), headless: true, args: ["--enable-unsafe-webgpu", "--enable-webgpu-developer-features"] });
 const page = await browser.newPage();
 const logs = [];
 page.on("console", (m) => {
@@ -76,4 +76,6 @@ for (const asset of assets)
     console.log(JSON.stringify(out));
   }
 if (logs.length) console.log("console errors:", JSON.stringify(logs.slice(0, 10)));
-await browser.close();
+// issue #7: browser.close() could hang (Chrome for Testing 151, Metal); never wait more than 10 s
+await Promise.race([browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
+process.exit(0);

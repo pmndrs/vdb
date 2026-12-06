@@ -344,10 +344,15 @@ function markdown(report) {
 const server = await startServer();
 const before = machineState();
 const browser = await chromium.launch({
-  channel: ALLOW_SWIFTSHADER && process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? undefined : "chrome",
+  channel: (ALLOW_SWIFTSHADER && process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) || (!ALLOW_SWIFTSHADER && process.env.VDB_TIMING_CHROME) ? undefined : "chrome",
   ...(ALLOW_SWIFTSHADER && process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}),
-  // Headed: macOS Chrome picks the hardware adapter only with a window server session; headless may fall back.
-  headless: ALLOW_SWIFTSHADER,
+  // VDB_TIMING_CHROME=<executable>: another Chrome (issue #7: installed Chrome 158.0.8127.108 lost the device on WDAS / bunny
+  // with --enable-webgpu-developer-features, Metal "Insufficient Memory"; Chrome for Testing 151 did not)
+  ...(!ALLOW_SWIFTSHADER && process.env.VDB_TIMING_CHROME ? { executablePath: process.env.VDB_TIMING_CHROME } : {}),
+  // Headed by default (older macOS Chrome fell back without a window server session). --headless: installed Chrome
+  // headless, which picks Metal on the owner's Mac (2026-11-25) and is the only mode that works with the screen locked
+  // (headed Chrome lost the device at once, 2026-12-06). The adapter check below still refuses a software fallback.
+  headless: ALLOW_SWIFTSHADER || arg("headless", false) === true,
   args: ["--enable-unsafe-webgpu", "--enable-webgpu-developer-features", ...(ALLOW_SWIFTSHADER ? ["--enable-features=Vulkan", "--enable-unsafe-swiftshader"] : [])],
 });
 const report = { at: new Date().toISOString(), size: SMALL ? "320x180, froxels 64x64x16, 16 sub-steps, 16 shadow steps (--small: not a timing)" : "1920x1080, froxels 512x512x24, 32 sub-steps, 32 shadow steps", frames: FRAMES, warmup: WARMUP, note: NOTE, provisional: !QUIET, browserVersion: browser.version(), machine: { before }, runs: [] };
@@ -395,7 +400,8 @@ try {
   }
 } finally {
   report.machine.after = machineState();
-  await browser.close();
+  // issue #7: browser.close() could hang after the last page (Chrome for Testing 151, Metal); never wait more than 10 s
+  await Promise.race([browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
   server?.kill();
 }
 
@@ -407,3 +413,4 @@ writeFileSync(path.join(OUT, `timings-${stamp}.md`), `${md}\n`);
 writeFileSync(path.join(OUT, "timings-latest.json"), `${JSON.stringify(report, null, 2)}\n`);
 writeFileSync(path.join(OUT, "timings-latest.md"), `${md}\n`);
 console.log(`\n${md}\n\nwrote ${path.relative(ROOT, OUT)}/timings-${stamp}.{json,md}`);
+process.exit(0);

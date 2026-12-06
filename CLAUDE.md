@@ -1488,3 +1488,16 @@ From v1; details in docs/archive/handoffs/.
 - K4.22a-c (E): to read which grid a partial sample came from, make the preview recognisable (`k4-partial-stream.ts`: the
   resample plus 2, the full grid in [0, 1]); a resampled preview of a smooth fog can sit close to the stand-ins (lower node
   averages) nearly everywhere, so "setFallback never called" can pass unseen on it.
+- Issue #7 (2026-12-06): installed Chrome 158.0.8127.108 with `--enable-webgpu-developer-features` loses the WebGPU device at
+  once on WDAS and his bunny (Metal "Insufficient Memory", `kIOGPUCommandBufferCallbackErrorOutOfMemory`), headed or headless,
+  on old trees too; cloud04 / smoke run. Time on Chrome for Testing (`VDB_TIMING_CHROME=~/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`,
+  read by `time-hardware.mjs`, `abba-timing.mjs`, `stochastic-froxel-ab.mjs`, `k3-9-ab.mjs`), and pass `time-hardware.mjs
+  --headless`: with the owner's screen locked a headed Chrome lost the device too. Chrome for Testing 151's `browser.close()`
+  hangs after the last page: the scripts cap it at 10 s; an ad-hoc script needs the same cap or it never exits.
+- With the machine quiet a k3-timing page load takes 1–3 s on Metal: the whole #7 pass (≈ 600 loads) ran in 25 minutes.
+  Paired rounds agree within ±1 %, so 4 ABBA rounds (`scripts/k3/abba-timing.mjs`) settle a 5 % question.
+- Playwright's Chrome for Testing leaves its `chrome_crashpad_handler` running (ppid 1) after a run: a "no other headless
+  Chrome" gate that greps for `Chrome for Testing` must skip `crashpad_handler`, or it waits forever on its own leftovers.
+- k3-timing's scene has only a directional light: `?ao=0|1` measures nothing there (AO pairs act on ambient-class light).
+  Since K6.8 its timer brackets the whole core update, so `gridRedrawMs` is never reported: time a redraw as `?jitter=1`
+  against the cached still frame.

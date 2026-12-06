@@ -1,0 +1,6 @@
+LOAD_BEFORE { 3.44 2.40 2.66 } foreign 0 at Sun Dec  6 10:01:45 EST 2026
+{"host":"Apple M5 Pro × 18","loadBefore":"3.44 2.40 2.66","lighting":"frame","rounds":4,"frames":30,"check":32,"size":"hd"}
+{"asset":"wdas","lod":"pyramid","lighting":"frame","adapter":"apple metal-3 0x0000 Apple M5 Pro","quality":{"frames":32,"pixels":380817,"relBias":0.000474,"imageZ":44.616,"over4":17760,"psnrSingle":49.06,"psnrMean":60.66,"psnrTemporal":56.52,"psnrTemporalAt":{"1":49.1,"2":15.22,"4":20.72,"8":30.03,"16":45.61,"32":56.52},"relRmsSingle":0.01628,"relRmsTemporal":0.00614},"load":"3.33 2.39 2.66"}
+{"asset":"smoke","lod":"pyramid","lighting":"frame","adapter":"apple metal-3 0x0000 Apple M5 Pro","quality":{"frames":32,"pixels":438471,"relBias":0.000546,"imageZ":73.018,"over4":23431,"psnrSingle":46.48,"psnrMean":57.09,"psnrTemporal":53.8,"psnrTemporalAt":{"1":46.33,"2":17.38,"4":22.56,"8":31.39,"16":46,"32":53.8},"relRmsSingle":0.01618,"relRmsTemporal":0.0058},"load":"3.33 2.39 2.66"}
+console errors: ["Failed to load resource: the server responded with a status of 404 (Not Found)"]
+LOAD_AFTER { 2.97 2.35 2.64 } at Sun Dec  6 10:02:00 EST 2026 rc=0

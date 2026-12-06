@@ -1,0 +1,388 @@
+{
+  "task": "K3.9",
+  "generated": "2026-12-06T15:00:00.536Z",
+  "note": "issue #7: Chrome for Testing 151 headless (installed Chrome 158 loses the device with developer features)",
+  "host": {
+    "platform": "darwin arm64",
+    "load": [
+      2.9,
+      2.1,
+      2.6
+    ]
+  },
+  "adapter": "apple metal-3",
+  "renders": {
+    "volume/his": {
+      "query": "preset=k3.9-his&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 1
+    },
+    "volume/fast": {
+      "query": "preset=k3.9-fast&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-fast",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          256,
+          256,
+          24
+        ],
+        "subSteps": 16,
+        "shadowSteps": 8,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 1
+    },
+    "volume/dense": {
+      "query": "preset=k3.9-his&source=dense&lighting=volume",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "dense",
+        "lod": "dense mips",
+        "hdda": true,
+        "lighting": "volume",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 1
+    },
+    "frame/his": {
+      "query": "preset=k3.9-his&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 1
+    },
+    "frame/fast": {
+      "query": "preset=k3.9-fast&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-fast",
+        "asset": "wdas",
+        "source": "sparse",
+        "lod": "coarse-pyramid",
+        "hdda": true,
+        "fastTrilinear": true,
+        "cacheAccessor": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          256,
+          256,
+          24
+        ],
+        "subSteps": 16,
+        "shadowSteps": 8,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 1
+    },
+    "frame/dense": {
+      "query": "preset=k3.9-his&source=dense&lighting=frame",
+      "width": 1920,
+      "height": 1080,
+      "config": {
+        "preset": "k3.9-his",
+        "asset": "wdas",
+        "source": "dense",
+        "lod": "dense mips",
+        "hdda": true,
+        "lighting": "frame",
+        "width": 1920,
+        "height": 1080,
+        "froxels": [
+          512,
+          512,
+          24
+        ],
+        "subSteps": 32,
+        "shadowSteps": 32,
+        "frames": 30,
+        "warmup": 10,
+        "dist": 0.75
+      },
+      "pageSeconds": 1
+    }
+  },
+  "pairs": [
+    {
+      "lighting": "volume",
+      "candidate": "fast",
+      "baseline": "his",
+      "what": "preset fast vs preset his",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 788,
+        "h": 711
+      },
+      "volumeRect": {
+        "psnr": 38.68,
+        "maxDiff": 37,
+        "over4Share": 0.152209,
+        "over4Pixels": 85278
+      },
+      "fullFrame": {
+        "psnr": 44.36,
+        "maxDiff": 37,
+        "over4Share": 0.041126,
+        "over4Pixels": 85278
+      }
+    },
+    {
+      "lighting": "volume",
+      "candidate": "dense",
+      "baseline": "his",
+      "what": "dense vs sparse at preset his (sparse full-res vs his dense)",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 788,
+        "h": 711
+      },
+      "volumeRect": {
+        "psnr": 40.73,
+        "maxDiff": 62,
+        "over4Share": 0.079064,
+        "over4Pixels": 44297
+      },
+      "fullFrame": {
+        "psnr": 46.41,
+        "maxDiff": 62,
+        "over4Share": 0.021362,
+        "over4Pixels": 44297
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "fast",
+      "baseline": "his",
+      "what": "preset fast vs preset his",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 788,
+        "h": 711
+      },
+      "volumeRect": {
+        "psnr": 42.4,
+        "maxDiff": 37,
+        "over4Share": 0.068988,
+        "over4Pixels": 38652
+      },
+      "fullFrame": {
+        "psnr": 48.08,
+        "maxDiff": 37,
+        "over4Share": 0.01864,
+        "over4Pixels": 38652
+      }
+    },
+    {
+      "lighting": "frame",
+      "candidate": "dense",
+      "baseline": "his",
+      "what": "dense vs sparse at preset his (sparse full-res vs his dense)",
+      "rect": {
+        "x": 536,
+        "y": 280,
+        "w": 788,
+        "h": 711
+      },
+      "volumeRect": {
+        "psnr": 9.96,
+        "maxDiff": 122,
+        "over4Share": 0.616089,
+        "over4Pixels": 345175
+      },
+      "fullFrame": {
+        "psnr": 15.64,
+        "maxDiff": 122,
+        "over4Share": 0.166462,
+        "over4Pixels": 345175
+      }
+    }
+  ],
+  "timing": [
+    {
+      "lighting": "volume",
+      "render": "his",
+      "provisional": false,
+      "loadavg": [
+        2.7,
+        2.1,
+        2.6
+      ],
+      "adapter": "apple metal-3",
+      "froxelsMs": 10.58888,
+      "gpuFrameMs": 10.675127,
+      "frameWallMs": 11.099999994039536,
+      "frameThroughputMs": 10.65333333313465,
+      "passesMs": {
+        "core": 10.58888
+      }
+    },
+    {
+      "lighting": "volume",
+      "render": "fast",
+      "provisional": false,
+      "loadavg": [
+        2.7,
+        2.1,
+        2.6
+      ],
+      "adapter": "apple metal-3",
+      "froxelsMs": 1.751795,
+      "gpuFrameMs": 1.837208,
+      "frameWallMs": 2.199999988079071,
+      "frameThroughputMs": 1.826666667064031,
+      "passesMs": {
+        "core": 1.751795
+      }
+    },
+    {
+      "lighting": "volume",
+      "render": "dense",
+      "provisional": false,
+      "loadavg": [
+        2.7,
+        2.1,
+        2.6
+      ],
+      "adapter": "apple metal-3",
+      "froxelsMs": 1.043952,
+      "gpuFrameMs": 1.126655,
+      "frameWallMs": 1.5,
+      "frameThroughputMs": 1.1,
+      "passesMs": {
+        "core": 1.043952
+      }
+    },
+    {
+      "lighting": "frame",
+      "render": "his",
+      "provisional": false,
+      "loadavg": [
+        2.8,
+        2.1,
+        2.6
+      ],
+      "adapter": "apple metal-3",
+      "froxelsMs": 8.64657,
+      "gpuFrameMs": 8.732609,
+      "frameWallMs": 9.200000017881393,
+      "frameThroughputMs": 8.736666666467984,
+      "passesMs": {
+        "core": 8.64657
+      }
+    },
+    {
+      "lighting": "frame",
+      "render": "fast",
+      "provisional": false,
+      "loadavg": [
+        2.8,
+        2.1,
+        2.6
+      ],
+      "adapter": "apple metal-3",
+      "froxelsMs": 1.582928,
+      "gpuFrameMs": 1.6685079999999999,
+      "frameWallMs": 2.0999999940395355,
+      "frameThroughputMs": 1.6599999994039536,
+      "passesMs": {
+        "core": 1.582928
+      }
+    },
+    {
+      "lighting": "frame",
+      "render": "dense",
+      "provisional": false,
+      "loadavg": [
+        2.8,
+        2.1,
+        2.6
+      ],
+      "adapter": "apple metal-3",
+      "froxelsMs": 0.736546,
+      "gpuFrameMs": 0.821541,
+      "frameWallMs": 1.199999988079071,
+      "frameThroughputMs": 0.7800000001986821,
+      "passesMs": {
+        "core": 0.736546
+      }
+    }
+  ]
+}

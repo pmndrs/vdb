@@ -1,0 +1,8 @@
+LOAD_BEFORE { 2.31 2.74 3.69 } foreign 0 at Sun Dec  6 09:46:48 EST 2026
+{"host":"Apple M5 Pro × 18","loadBefore":"2.31 2.74 3.69","lighting":"frame","rounds":4,"frames":30,"check":32,"size":"hd"}
+{"asset":"wdas","lod":"pyramid","lighting":"frame","adapter":"apple metal-3 0x0000 Apple M5 Pro","froxelsMs":{"trilinear":[8.553,8.628,8.628,8.575],"stochastic":[3.088,3.051,3.07,3.072]},"wallMs":{"trilinear":[9.1,9.2,9.2,9.1],"stochastic":[3.6,3.6,3.6,3.6]},"speedup":[2.769,2.828,2.81,2.791],"speedupMedian":2.81,"load":"2.49 2.77 3.69"}
+{"asset":"wdas","lod":"none","lighting":"frame","adapter":"apple metal-3 0x0000 Apple M5 Pro","froxelsMs":{"trilinear":[8.007,7.986,7.984,8.014],"stochastic":[2.362,2.352,2.353,2.344]},"wallMs":{"trilinear":[8.5,8.5,8.6,8.5],"stochastic":[2.9,2.9,2.8,2.9]},"speedup":[3.389,3.395,3.393,3.419],"speedupMedian":3.395,"load":"2.71 2.81 3.69"}
+{"asset":"smoke","lod":"pyramid","lighting":"frame","adapter":"apple metal-3 0x0000 Apple M5 Pro","froxelsMs":{"trilinear":[3.731,3.735,3.716,3.738],"stochastic":[2.164,2.165,2.191,2.172]},"wallMs":{"trilinear":[4.2,4.2,4.2,4.2],"stochastic":[2.7,2.6,2.7,2.6]},"speedup":[1.724,1.725,1.696,1.721],"speedupMedian":1.724,"load":"3.01 2.86 3.70"}
+{"asset":"smoke","lod":"none","lighting":"frame","adapter":"apple metal-3 0x0000 Apple M5 Pro","froxelsMs":{"trilinear":[3.481,3.494,3.478,3.489],"stochastic":[1.785,1.786,1.809,1.787]},"wallMs":{"trilinear":[4,4,4,4],"stochastic":[2.3,2.3,2.3,2.3]},"speedup":[1.95,1.956,1.923,1.952],"speedupMedian":1.952,"load":"3.17 2.90 3.71"}
+console errors: ["Failed to load resource: the server responded with a status of 404 (Not Found)"]
+LOAD_AFTER { 1.20 1.90 2.99 } at Sun Dec  6 09:52:47 EST 2026 rc=143
