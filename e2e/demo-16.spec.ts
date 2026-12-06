@@ -232,9 +232,10 @@ test.describe("demo 16 — gallery: streaming", () => {
   // the final complete frame over the volume's pixels, beside arm A (preview only until the swap: the preview frame at
   // every step). With `brick=f32` too: each step drops the volume's bricks, so the FIRST frame after a step is also
   // recorded (the refill frames). Gate: B is never below A, and B's last step is better than A. That holds with
-  // `lod=none` (level 0 everywhere: the partial rule's reach). With the demo's default 'coarse-pyramid' the pyramid
-  // levels are built from the partial image, whose missing leaves are stand-ins (the lower node's average in every
-  // voxel): arm B is ~16 dB BELOW arm A until ~85 % of the leaves are in (K4.22a-c7), so that row is `test.fail`.
+  // `lod=none` (level 0 everywhere: the partial rule's reach) and, since K4.22a-c7, with the demo's default
+  // 'coarse-pyramid': the pyramid's base kernel applies the rule per voxel (the preview where a leaf is missing). Before
+  // K4.22a-c7 the pyramid was built from the stand-ins (the lower node's average in every voxel of a missing leaf) and
+  // arm B was ~16 dB BELOW arm A until ~85 % of the leaves were in.
   for (const [lod, brick, codec] of [
     ["none", "off", "none"],
     ["none", "f32", "none"],
@@ -243,7 +244,6 @@ test.describe("demo 16 — gallery: streaming", () => {
   ] as const) {
     test(`K4.22a-c A/B partial vs preview-only, per step (lod ${lod}, brick cache ${brick}, codec ${codec})`, async ({ page }) => {
       test.setTimeout(900_000);
-      test.fail(lod === "coarse-pyramid", "K4.22a-c7: the coarse pyramid reads the partial image's stand-ins, not the preview");
       const fixture = await page.request.head(SOURCE);
       test.skip(!fixture.ok(), `fixtures missing (${SOURCE} -> ${fixture.status()}): pnpm fixtures:vdb-samples`);
       const errors = collectErrors(page);
