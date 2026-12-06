@@ -142,6 +142,11 @@ export interface SparseWgslConfig {
    */
   readonly brickUse?: VDBBrickKernelUse;
   /**
+   * K3.2f-d: constant pages (a flagged page word, `tools` `VDB_BRICK_CONSTANT_FLAG`) return their value without a
+   * brick. Absent: the K3.2f text byte for byte.
+   */
+  readonly brickConstant?: boolean;
+  /**
    * K4.22a-c2: the partial-grid rule (`vdbSrcPartialLevel0`; the record's `fallback` field). Absent: the WGSL is the
    * text before it byte for byte. Needs the module helper `'leafAddress'`.
    */
@@ -181,6 +186,7 @@ function brickWgsl(
   maxVolumes: number,
   use: VDBBrickKernelUse = { read: true, mark: true, section: 0, sections: 1 },
   miss = BRICK_MISS,
+  constant = false,
 ): string {
   const sample =
     mode === "f32"
@@ -205,7 +211,7 @@ fn vdbSrcBrickTexel(s: u32, b: vec3i) -> vec3i {
     return vec3i(vec3u(s % n.x, (s / n.x) % n.y, s / (n.x * n.y)) * 9u) + (b & vec3i(7));
 }
 ${sample}
-${brickLevel0Wgsl(maxVolumes, use, miss)}`;
+${brickLevel0Wgsl(maxVolumes, use, miss, constant)}`;
 }
 
 /**
@@ -216,7 +222,7 @@ ${brickLevel0Wgsl(maxVolumes, use, miss)}`;
 const BRICK_MISS = "vdbSrcLevel0(g, p)";
 
 /** K3.2f / K3.2f-e: the level-0 read of one kernel: mark (into its section), read a resident brick, else the tree. */
-function brickLevel0Wgsl(maxVolumes: number, use: VDBBrickKernelUse, miss: string): string {
+function brickLevel0Wgsl(maxVolumes: number, use: VDBBrickKernelUse, miss: string, constant = false): string {
   if (!use.mark && !use.read) {
     return `// K3.2f-e: this kernel neither reads nor marks the cache (brickKernels 'gather-only'): the tree.
 fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
@@ -240,7 +246,15 @@ fn vdbSrcBrickLevel0(v: u32, g: u32, p: vec3f) -> f32 {
   const read = use.read
     ? `
         let e = vdbSrcBrickPages[${4 * maxVolumes}u + page];
-        if e != 0u {
+        if e != 0u {${
+          constant
+            ? `
+            // K3.2f-d: a constant page (flag bit 31): every texel holds bitcast<f32>(e << 1)
+            if (e & 0x80000000u) != 0u {
+                return bitcast<f32>(e << 1u);
+            }`
+            : ""
+        }
             return vdbSrcBrickSample(e - 1u, p);
         }`
     : "";
@@ -370,7 +384,7 @@ fn vdbSrcLevel0(g: u32, xyz: vec3f) -> f32 {
 
   // K3.2f: the level-0 density read (the brick cache's, which falls back to vdbSrcLevel0 on a miss).
   const level0 = (p: string) => (bb ? `vdbSrcBrickLevel0(v, g, ${p})` : c.partial ? `vdbSrcPartialLevel0(v, g, ${p})` : `vdbSrcLevel0(g, ${p})`);
-  if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes, c.brickUse, c.partial ? "vdbSrcPartialLevel0(v, g, p)" : undefined));
+  if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes, c.brickUse, c.partial ? "vdbSrcPartialLevel0(v, g, p)" : undefined, c.brickConstant ?? false));
 
   if (c.lod === "node-average") {
     // K4.22a-c7: with partial, a leaf-level (dim 8) tap on a leaf at or past arrived (a stand-in, whose statistics hold no

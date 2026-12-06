@@ -119,6 +119,13 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
    */
   brickMarkStats?: boolean;
   /**
+   * K3.2f-d: constant pages share no brick: the fill also tests whether a brick's 729 texels are one value, and such
+   * pages (read back a few updates later) give their atlas slot back and read the value from their page word
+   * (`tools` `VDB_BRICK_CONSTANT_FLAG`). f32 only, not with `partial`. Default false: the K3.2f WGSL and fill byte
+   * for byte.
+   */
+  brickConstant?: boolean;
+  /**
    * K4.22a-c2: compile the partial-grid rule in (a volume table field per volume, `vdbSrcPartialLevel0` and the module
    * helper `'leafAddress'`), so {@link VDBSparseVolumeFallback} fallbacks set by `vdbSparseSetFallback` are read.
    * Default false: the WGSL, the module and the table are the ones before it byte for byte.
@@ -503,7 +510,11 @@ class SparseSource implements VDBSparseSource {
     if (this.#fixedChannels) Object.assign(this.#channels, { mask: !!o.channels!.mask, albedo: !!o.channels!.albedo, emission: !!o.channels!.emission });
     const brick = o.brickCache ?? "off";
     if (brick !== "off" && brick !== "f32" && brick !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.brickCache)}.`);
-    this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes, ...(brick !== "off" ? { brick } : {}), ...(this.partial ? { partial: true } : {}) };
+    if (o.brickConstant !== undefined && typeof o.brickConstant !== "boolean") throw bad("brickConstant must be a boolean.");
+    const brickConstant = o.brickConstant === true && brick !== "off";
+    if (brickConstant && brick !== "f32") throw bad("brickConstant needs brickCache 'f32'.");
+    if (brickConstant && this.partial) throw bad("brickConstant is not supported with partial.");
+    this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes, ...(brick !== "off" ? { brick } : {}), ...(brickConstant ? { brickConstant: true } : {}), ...(this.partial ? { partial: true } : {}) };
     const brickKernels = o.brickKernels ?? "all";
     if (brickKernels !== "all" && brickKernels !== "gather-marks" && brickKernels !== "gather-only") throw bad(`brickKernels must be 'all', 'gather-marks' or 'gather-only', got ${JSON.stringify(o.brickKernels)}.`);
     if (o.brickMarkStats !== undefined && typeof o.brickMarkStats !== "boolean") throw bad("brickMarkStats must be a boolean.");
@@ -549,6 +560,7 @@ class SparseSource implements VDBSparseSource {
               ...(o.brickPagesMax !== undefined ? { pagesMax: o.brickPagesMax } : {}),
               kernels: brickKernels,
               markStats: this.#brickMarkStats,
+              ...(brickConstant ? { constant: true } : {}),
               ...(this.partial ? { partial: true } : {}),
             },
             { retire: (destroy) => this.#retire(destroy), rebind: () => this.#ownVersion++ },

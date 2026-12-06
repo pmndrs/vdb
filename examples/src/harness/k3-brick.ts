@@ -25,6 +25,10 @@
  *   samples on pages it may not read from a brick ('gather-only': all; 'gather-marks': pages not resident) equal
  *   the tree bit for bit.
  *
+ * K3.2f-d (`?constant=1`): the f32 cached sources run with `brickConstant` (constant pages give their brick back and
+ * read their page word); the gates are the same, and the atlas check also compares every constant page word with the
+ * twin's (`vdbBrickConstantWord` of `vdbBrickFillCpu`).
+ *
  * Query: `?n=` samples (default 2048); `?mode=f32|f16|both` (default both); `?phase=kernels` (the K3.2f-e phase alone;
  * the default runs the others); `?mutate=` a WGSL patch (`wgsl-brick-*`, each must fail the probe). Results:
  * `window.__VDB_K3_BRICK__` (e2e/k3-brick.spec.ts).
@@ -41,6 +45,7 @@ import {
 } from "../../../packages/vdb/src/core/internal.js";
 import {
   readWvdb,
+  vdbBrickConstantWord,
   vdbBrickFillCpu,
   vdbBrickFromHalf,
   vdbBrickHalfBound,
@@ -130,6 +135,7 @@ const N = Math.max(256, Number(params.get("n") ?? 2048));
 const MUTATE = params.get("mutate");
 const MODES: Mode[] = params.get("mode") === "f32" ? ["f32"] : params.get("mode") === "f16" ? ["f16"] : ["f32", "f16"];
 const PHASE = params.get("phase");
+const CONSTANT = params.get("constant") === "1";
 const SLOT = { group: 1, firstBinding: 2 };
 const STAGE_COMPUTE = 0x4;
 /** The hardware filter's per-axis weight error: 8-bit fractions (Apple), plus f32 rounding of the normalized coordinate. */
@@ -139,6 +145,9 @@ const WEIGHT_ERROR = 2 ** -9 + 2 ** -12;
 const PATCHES: VDBWgslPatches = {
   "wgsl-brick-apron": ["+ (b & vec3i(7));", "+ (b & vec3i(3));"],
   "wgsl-brick-slot": ["return vdbSrcBrickSample(e - 1u, p);", "return vdbSrcBrickSample(e, p);"],
+  // K3.2f-d (`?constant=1`): the sampler's decode of a constant page word, and the fill's constant test.
+  "wgsl-brick-constant-decode": ["return bitcast<f32>(e << 1u);", "return bitcast<f32>(e);"],
+  "wgsl-brick-constant-test": ["if bitcast<u32>(value) != first {", "if bitcast<u32>(value) == 0x7fc00001u {"],
   "wgsl-brick-page": ["(c.y + c.z * h.z) * h.y", "(c.y + c.z * h.y) * h.z"],
   "wgsl-brick-mark": ["atomicOr(&vdbSrcBrickMarks[page >> 5u], bit);", "atomicOr(&vdbSrcBrickMarks[page >> 5u], 0u);"],
   "wgsl-brick-fill-f32": ["vdbReadValue(&acc, origin + vec3i(l))", "vdbReadValue(&acc, origin + vec3i(l.yxz))"],
@@ -429,7 +438,7 @@ async function checkAtlas(device: GPUDevice, source: VDBSparseSource, cpu: Map<n
   const H = cache.headerWords;
   const table = cache.table;
   const n = cache.atlas.width / 9;
-  const out = { bricks: 0, texels: 0, off1: 0, offMore: 0 };
+  const out = { bricks: 0, texels: 0, off1: 0, offMore: 0, constant: 0 };
   const f32 = new Float32Array(data);
   const u16 = new Uint16Array(data);
   for (const vol of source.volumes) {
@@ -439,6 +448,12 @@ async function checkAtlas(device: GPUDevice, source: VDBSparseSource, cpu: Map<n
     for (let page = 0; page < r.layout.count; page++) {
       const e = table[H + r.base + page]!;
       if (e === 0) continue;
+      if (e >= 0x80000000) {
+        // K3.2f-d: a constant page: its word must be the twin's for the brick it stands for.
+        out.constant++;
+        if (vdbBrickConstantWord(vdbBrickFillCpu(img, vdbBrickOrigin(r.layout, page))) !== e) out.offMore++;
+        continue;
+      }
       const slot = e - 1;
       const o = [slot % n, Math.floor(slot / n) % n, Math.floor(slot / (n * n))].map((c) => c * 9);
       const want = vdbBrickFillCpu(img, vdbBrickOrigin(r.layout, page));
@@ -649,7 +664,7 @@ async function main(): Promise<void> {
   await pool.settled();
 
   const make = (lod: Lod, brickCache: "off" | Mode, extra: Partial<VDBSparseSourceInternalOptions> = {}) => {
-    const o: VDBSparseSourceInternalOptions = { lod, pyramidMax: 16, types: ["float", "fp8", "fpn"], maxVolumes: 8, brickCache, label: `k3-brick ${lod} ${brickCache}`, ...extra };
+    const o: VDBSparseSourceInternalOptions = { lod, pyramidMax: 16, types: ["float", "fp8", "fpn"], maxVolumes: 8, brickCache, label: `k3-brick ${lod} ${brickCache}`, ...(CONSTANT && brickCache === "f32" ? { brickConstant: true } : {}), ...extra };
     const s = vdbSparseSource(pool, o);
     s.volume({ density: ids.cloud }, { indexBox: cloud.textureIndexBox, image: cloud.image });
     s.volume({ density: ids.s1 }, { image: S1 });

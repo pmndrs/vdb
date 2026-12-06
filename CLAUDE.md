@@ -1513,5 +1513,9 @@ From v1; details in docs/archive/handoffs/.
   missing leaves, whose mean is not the trilinear rule's (`k4-partial-channels ?mutate=wgsl-st-voxel`).
 - K4.22a-c8: the k4-partial* harnesses' WGSL mutations go through `replaceAll`: a text that the level-0 rule and the
   pick share (`if fb.x != 0xffffffffu {`) mutates both. Anchor a pick-only mutation on its signature line.
+- K3.2f-d `brickConstant` (internal, off): a page word with bit 31 set is a CONSTANT page (`bitcast<f32>(e << 1)`), not
+  a slot: code that reads the page table (`checkAtlas`-style readbacks, probes) must skip `e >= 0x80000000` before
+  `e - 1`. Constant pages leave the residency, so `resident` counts bricks only (`constant` counts the others). The
+  k3-brick probe's constant pages are all zero: a mutation that keeps 0 → 0 passes there.
 - A spec file's tests run one after another unless the file says `test.describe.configure({ mode: "parallel" })`:
   `--workers=N` alone ran `k4-partial-channels.spec.ts`'s 7 tests on 1 worker (10 min).
