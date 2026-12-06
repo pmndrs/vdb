@@ -718,6 +718,18 @@ describe("brick cache admission (K3.2f-e1)", () => {
     expect(vdbSparseBrickCacheInfo(s)!.resident).toBe(4);
   });
 
+  it("judges against the largest atlas, not the layers made so far: a set past one layer that fits is admitted and grows it", async () => {
+    const a = pool.add(image([64, 40, 64], [0, 0, 0])); // 320 pages
+    const s = source({ brickCapacity: 512, brickBudget: 400 });
+    s.volume({ density: a }, { stats: STATS });
+    frame(s);
+    expect(vdbSparseBrickCacheInfo(s)!.capacity).toBe(256);
+    await run(s, range(0, 300), 6);
+    expect(bricks(s).admission(0)).toMatchObject({ admitted: true, pages: 300 });
+    const info = vdbSparseBrickCacheInfo(s)!;
+    expect([info.capacity, info.resident]).toEqual([512, 300]);
+  });
+
   it("without admission an overflowing volume keeps marking and evicting (K3.2f)", async () => {
     const a = pool.add(image([64, 8, 8], [0, 0, 0]));
     const s = source({ brickCapacity: 4, brickAdmission: false });

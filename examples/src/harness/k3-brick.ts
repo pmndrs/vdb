@@ -24,9 +24,14 @@
  *   kernels' pages. Values: f32 bit-identical to the tree for both probes; f16 within the bound, and the grid probe's
  *   samples on pages it may not read from a brick ('gather-only': all; 'gather-marks': pages not resident) equal
  *   the tree bit for bit.
+ * - **admission** (K3.2f-e1, `?phase=admission`): an atlas sized to every volume's lod-0 working set but the largest's.
+ *   The largest volume must be denied (its header reads "no pages", it marks nothing: the marked count is the others'
+ *   pages), the others admitted and warm; its samples bit-identical to the tree in f32 AND f16 (they read the tree), the
+ *   others' f32 bit-identical, f16 within the bound. Run on past its wait: it probes, is denied again, and every window
+ *   in between (probe windows included) stays exact.
  *
- * Query: `?n=` samples (default 2048); `?mode=f32|f16|both` (default both); `?phase=kernels` (the K3.2f-e phase alone;
- * the default runs the others); `?mutate=` a WGSL patch (`wgsl-brick-*`, each must fail the probe). Results:
+ * Query: `?n=` samples (default 2048); `?mode=f32|f16|both` (default both); `?phase=kernels|admission` (that phase
+ * alone; the default runs the others); `?mutate=` a WGSL patch (`wgsl-brick-*`, each must fail the probe). Results:
  * `window.__VDB_K3_BRICK__` (e2e/k3-brick.spec.ts).
  */
 import { VDBGridPool } from "@pmndrs/vdb";
@@ -115,8 +120,28 @@ interface Result {
   eviction?: { mode: Mode; rounds: { half: number; mismatches: number; over: number; hits: number; counters: VDBSparseBrickCounters }[] }[];
   imageChange?: { mode: Mode; mismatches: number; over: number; hits: number; dropped: number }[];
   kernels?: KernelCase[];
+  admission?: AdmissionCase[];
   warnings: string[];
   uncaptured: string[];
+}
+
+/** K3.2f-e1: one format of the admission phase. */
+interface AdmissionCase {
+  mode: Mode;
+  /** The twin's lod-0 pages per volume slot, the atlas capacity given, the slot expected to be denied. */
+  pages: Record<number, number>;
+  capacity: number;
+  denied: number;
+  /** Windows run, and per window: samples whose value is bad (f32 bits; f16 the bound), the denied volume's samples off the tree's bits. */
+  windows: number;
+  bad: number;
+  deniedOffTree: number;
+  deniedSamples: number;
+  /** Samples of admitted volumes that read a brick in the last window. */
+  hits: number;
+  counters: VDBSparseBrickCounters;
+  pass: boolean;
+  why: string[];
 }
 
 declare global {
@@ -145,6 +170,8 @@ const PATCHES: VDBWgslPatches = {
   "wgsl-brick-fill-f16": ["vec3u(2u * w, row % 9u, row / 9u)", "vec3u(2u * w, row / 9u, row % 9u)"],
   "wgsl-brick-half": ["return h | ((r + 0x00000fffu + ((r >> 13u) & 1u)) >> 13u);", "return h | (r >> 13u);"],
   "wgsl-brick-centre": ["(p - vec3f(b)) + vec3f(0.5);", "(p - vec3f(b)) + vec3f(0.25);"],
+  // K3.2f-e1: the sampler ignores a closed header (a denied volume then reads and marks another volume's pages)
+  "wgsl-brick-header": ["if h.x != 0xffffffffu && all(c < h.yzw) {", "if all(c < h.yzw) {"],
   // K3.2f-e: the grid kernel marks the gather's section (brickMarkStats)
   "wgsl-brick-section": ["let word = 1u * (arrayLength(&vdbSrcBrickMarks) / 3u)", "let word = 0u * (arrayLength(&vdbSrcBrickMarks) / 3u)"],
 };
@@ -614,6 +641,98 @@ async function kernelsPhase(
   tree.dispose();
 }
 
+/**
+ * K3.2f-e1: per-volume admission on the GPU. Lod-0 samples on every volume; the atlas holds every volume's pages but the
+ * largest's, so the largest is denied (smallest first). Each window: cached vs tree, per sample.
+ */
+async function admissionPhase(
+  device: GPUDevice,
+  make: (lod: Lod, brickCache: "off" | Mode, extra?: Partial<VDBSparseSourceInternalOptions>) => VDBSparseSource,
+  cpuOf: (s: VDBSparseSource) => Map<number, VolumeCpu>,
+): Promise<void> {
+  result.admission = [];
+  const tree = make("none", "off");
+  const treeProbe = await makeProbe(device, tree);
+  for (const mode of MODES) {
+    // Lay the pages out first (a source with the default atlas), to size the small one from the twin's pages.
+    const sizer = make("none", mode);
+    const samples = inputs(5100, sizer, Math.min(N, 1024)).map((x) => ({ ...x, lod: 0 }));
+    await runProbes(device, sizer, []);
+    const cpuS = cpuOf(sizer);
+    const perVolume = new Map<number, number>();
+    for (const vol of sizer.volumes) perVolume.set(vol.v, twinPages(sizer, cpuS, samples.filter((x) => x.v === vol.v)).size);
+    sizer.dispose();
+    const sorted = [...perVolume].sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    const denied = sorted.at(-1)![0];
+    const capacity = sorted.slice(0, -1).reduce((n, [, c]) => n + c, 0);
+    const cached = make("none", mode, { brickCapacity: capacity, brickBudget: 1024 });
+    const probe = await makeProbe(device, cached);
+    const cpu = cpuOf(cached);
+    const t = await runProbe(device, tree, treeProbe, samples);
+    const why: string[] = [];
+    const ac: AdmissionCase = { mode, pages: Object.fromEntries(perVolume), capacity, denied, windows: 0, bad: 0, deniedOffTree: 0, deniedSamples: 0, hits: 0, counters: vdbSparseBrickCacheInfo(cached)!, pass: false, why };
+    const cache = vdbSparseBrickCache(cached)!;
+    let deniedSeen = false;
+    let stray = 0;
+    // Enough windows for the denial, a warm cache for the others, the 16-update wait, the probe and its denial.
+    for (let w = 0; w < 40; w++) {
+      const a = await runProbe(device, cached, probe, samples);
+      ac.windows++;
+      const H = cache.headerWords;
+      const table = a.table!;
+      const closed = table[4 * denied] === 0xffffffff;
+      if (closed) deniedSeen = true;
+      let hits = 0;
+      samples.forEach((s, i) => {
+        const got = a.out[i]!;
+        const want = t.out[i]!;
+        const r = cache.region(s.v)!;
+        const page = vdbBrickPageCpu(r.layout, level0(cpu.get(s.v)!, "none", s)!.p);
+        const open = table[4 * s.v] !== 0xffffffff;
+        const hit = open && page >= 0 && table[H + r.base + page]! !== 0;
+        if (hit && s.v !== denied) hits++;
+        if (s.v === denied && closed) {
+          ac.deniedSamples++;
+          if (f32Bits(got) !== f32Bits(want)) ac.deniedOffTree++;
+        }
+        let bad = false;
+        if (mode === "f32" || !hit) bad = f32Bits(got) !== f32Bits(want);
+        else {
+          const brick = vdbBrickFillCpu(cpu.get(s.v)!.image, vdbBrickOrigin(r.layout, page));
+          const l0 = level0(cpu.get(s.v)!, "none", s)!;
+          const bound = vdbBrickHalfBound(vdbBrickTaps(brick, l0.p.map(Math.floor)), WEIGHT_ERROR) + 2 ** -20 * (1 + Math.abs(want));
+          bad = !(Math.abs(got - want) <= bound);
+        }
+        if (bad) ac.bad++;
+      });
+      ac.hits = hits;
+      stray = Math.max(stray, vdbSparseBrickCacheInfo(cached)!.admission.strayMarks);
+    }
+    const c = vdbSparseBrickCacheInfo(cached)!;
+    ac.counters = c;
+    const st = cache.admission(denied)!;
+    const othersPages = capacity;
+    if (!deniedSeen) why.push("the largest volume's header never closed");
+    if (c.admission.denials < 2) why.push(`denials ${c.admission.denials}, want >= 2 (the first, then the probe's)`);
+    if (c.admission.probes < 1) why.push(`probes ${c.admission.probes}, want >= 1`);
+    if (st.pages !== perVolume.get(denied)) why.push(`denied volume judged on ${st.pages} pages, twin ${perVolume.get(denied)}`);
+    for (const [v] of sorted.slice(0, -1)) if (!cache.admission(v)!.admitted) why.push(`volume ${v} denied`);
+    // While closed the denied volume marks nothing: the window's marks are the others' pages (the probe's window aside).
+    if (!st.admitted && c.marked !== othersPages) why.push(`marked ${c.marked} with the volume denied, want ${othersPages}`);
+    if (c.resident !== othersPages) why.push(`resident ${c.resident}, want ${othersPages}`);
+    if (stray) why.push(`a closed volume marked ${stray} pages`);
+    if (ac.bad) why.push(`values bad ${ac.bad}`);
+    if (ac.deniedOffTree) why.push(`denied volume off the tree's bits ${ac.deniedOffTree}`);
+    if (ac.deniedSamples === 0) why.push("no sample of the denied volume ran closed");
+    if (ac.hits === 0) why.push("admitted volumes never read a brick");
+    ac.pass = why.length === 0;
+    result.admission.push(ac);
+    log(`admission ${mode}: ${JSON.stringify({ ...ac, counters: { marked: c.marked, resident: c.resident, misses: c.misses, admission: c.admission } })}`, ac.pass ? "ok" : "fail");
+    cached.dispose();
+  }
+  tree.dispose();
+}
+
 async function main(): Promise<void> {
   root.textContent = "";
   const warn = console.warn.bind(console);
@@ -671,6 +790,12 @@ async function main(): Promise<void> {
     pool.dispose();
     return;
   }
+  if (PHASE === "admission") {
+    await admissionPhase(device, make, cpuOf);
+    check();
+    pool.dispose();
+    return;
+  }
 
   for (const mode of MODES) {
     for (const lod of ["none", "coarse-pyramid", "node-average"] as const) {
@@ -693,11 +818,12 @@ async function main(): Promise<void> {
     }
   }
 
-  // Eviction: 48 bricks, two disjoint halves of the volumes fed in turn.
+  // Eviction: 48 bricks, two disjoint halves of the volumes fed in turn (K3.2f-e1: without admission, which would
+  // deny the volumes whose half does not fit and leave nothing to evict).
   result.eviction = [];
   for (const mode of MODES) {
     const tree = make("none", "off");
-    const cached = make("none", mode, { brickCapacity: 48, brickBudget: 64 });
+    const cached = make("none", mode, { brickCapacity: 48, brickBudget: 64, brickAdmission: false });
     const treeProbe = await makeProbe(device, tree);
     const cachedProbe = await makeProbe(device, cached);
     const rounds: NonNullable<Result["eviction"]>[number]["rounds"] = [];

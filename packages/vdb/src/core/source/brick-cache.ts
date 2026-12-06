@@ -154,7 +154,7 @@ export interface VDBSparseBrickCounters {
    * K3.2f-e1: admission. `denied`: volumes now reading the tree; `deniedPages`: their policy pages when last judged;
    * `denials` / `probes` / `admits`: totals (a probe is a denied volume opened again; an admit, a probe that fitted).
    */
-  readonly admission: { readonly enabled: boolean; readonly denied: number; readonly deniedPages: number; readonly denials: number; readonly probes: number; readonly admits: number };
+  readonly admission: { readonly enabled: boolean; readonly denied: number; readonly deniedPages: number; readonly denials: number; readonly probes: number; readonly admits: number; readonly strayMarks: number };
 }
 
 const BUFFER = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, STORAGE: 0x80 } as const;
@@ -412,6 +412,8 @@ interface Region {
   pages: number;
   retryAt: number;
   backoff: number;
+  /** K3.2f-e1: the update whose frames first saw the header closed (a window from it on holds none of its marks). */
+  closedAt: number;
 }
 
 interface MarksReadback {
@@ -460,7 +462,7 @@ export class VDBSparseBrickCache {
   #observation: { bits: Uint32Array; epoch: number; windowFrom: number } | null = null;
   /** K3.2f-e1: per-volume admission on. */
   readonly #admission: boolean;
-  #admissionCounters = { denials: 0, probes: 0, admits: 0 };
+  #admissionCounters = { denials: 0, probes: 0, admits: 0, strayMarks: 0 };
   #epoch = 0;
   #updates = 0;
   /** The update at which the marks buffer was last cleared or made (its marks start after it). */
@@ -642,6 +644,7 @@ export class VDBSparseBrickCache {
         probing: same ? prev.probing : false,
         pages: same ? prev.pages : -1,
         retryAt: same ? prev.retryAt : 0,
+        closedAt: same ? prev.closedAt : 0,
         backoff: same ? prev.backoff : 0,
       });
       if (fits) pages += layout.count;
@@ -812,7 +815,15 @@ export class VDBSparseBrickCache {
     // Only pages of resident images take a brick (the others keep reading the tree).
     const isReady = (page: number) => regionOf(page) !== undefined;
     // K3.2f-e: the marks of each section (one per kernel with markStats), then the pages the policy gives bricks to.
-    let sections = vdbBrickMarkSections(bits, this.#sections, this.#pages).map((list) => list.filter(isReady));
+    const raw = vdbBrickMarkSections(bits, this.#sections, this.#pages);
+    if (this.#admission) {
+      // K3.2f-e1: marks of volumes closed for the whole window (the GPU must leave none: a check, not a policy).
+      const closed = this.#regions.filter((r) => r.base >= 0 && !r.admitted && r.closedAt <= windowFrom);
+      let stray = 0;
+      for (const list of raw) for (const page of list) if (closed.some((r) => page >= r.base && page < r.base + r.layout.count)) stray++;
+      this.#admissionCounters.strayMarks = stray;
+    }
+    let sections = raw.map((list) => list.filter(isReady));
     let marked = vdbBrickPolicyPages(this.#kernels, sections);
     const markedAll = marked.length;
     if (this.#admission) {
@@ -882,6 +893,7 @@ export class VDBSparseBrickCache {
       r.probing = false;
       r.backoff = vdbBrickAdmitBackoff(r.backoff);
       r.retryAt = this.#updates + r.backoff;
+      r.closedAt = this.#updates;
       this.#setHeader(r);
       this.#dropRegion(r);
       this.#admissionCounters.denials++;
