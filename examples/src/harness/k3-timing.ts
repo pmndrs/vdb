@@ -48,6 +48,7 @@ import { installPassTimer } from "./k3-pass-timer.js";
 import { brickCounters, brickOptions, brickWarm } from "./brick-query.js";
 import { withPreset } from "./k3-presets.js";
 import { orbitAngle, orbitPosition, parseOrbit, parseOrbitImages, type OrbitOptions } from "./k3-orbit.js";
+import { vdbFrameRendererTextures } from "../../../packages/vdb/src/core/internal.js";
 
 type Vec3 = [number, number, number];
 
@@ -98,6 +99,15 @@ interface Result {
     psnrTemporal: number;
     /** The temporal frame's PSNR after 1, 2, 4, 8, … frames. */
     psnrTemporalAt: Record<string, number>;
+    /** K6.S2a: the temporal frame's PSNR after every frame 1..N, and its relative luminance bias. */
+    psnrTemporalCurve: number[];
+    relBiasTemporalCurve: number[];
+    /** K6.S2a: the filter of the N-frame loops (`?checkFilter=`). */
+    filter: "trilinear" | "stochastic";
+    /** K6.S2a `?checkImages=1`: PNGs (base64) of the reference and the first temporal frames. */
+    images?: Record<string, string>;
+    /** K6.S2a `?checkHistory=1`: Σ alpha of the scatter and the two history textures after the first temporal frame. */
+    historyAfterFirst?: { scatter: number; history: number[] | null } | null;
     /** Relative RMS luminance error of one stochastic frame and of the temporal frame after N. */
     relRmsSingle: number;
     relRmsTemporal: number;
@@ -198,6 +208,13 @@ const TIMER_CHECK = params.get("timerCheck") === "1";
 // Issue #2 step 2 (K6.S2): the slice march's density filter (an internal core setting) and the quality check
 const DENSITY = params.get("density") === "stochastic" ? "stochastic" : "trilinear";
 const DENSITY_CHECK = Number(params.get("densityCheck") ?? 0);
+// K6.S2a (#78): `?checkFilter=trilinear` runs the check's N-frame loops with the trilinear filter (the temporal warm-up
+// without stochastic noise: what the renderer's history does alone); default stochastic
+const CHECK_FILTER = params.get("checkFilter") === "trilinear" ? "trilinear" : "stochastic";
+const CHECK_IMAGES = params.get("checkImages") === "1";
+// K6.S2a: `?checkHistory=1` reads back Σ alpha of the scatter and both history textures after the first temporal frame
+// (the frame-1 history write; before the fix it was lost on Metal in about half the page loads)
+const CHECK_HISTORY = params.get("checkHistory") === "1";
 const BACKEND = "core";
 // K3.2f-c: the moving camera (`k3-orbit.ts`) and its check mode / fail-before mutations
 const ORBIT: OrbitOptions | null = parseOrbit(params);
@@ -554,7 +571,7 @@ async function main(): Promise<void> {
       return +Math.sqrt(se / Math.max(s, 1e-30)).toFixed(5);
     };
     // N stochastic frames, no temporal reprojection: per-pixel mean and variance (the frame id moves the seed)
-    Object.assign(settings, { densityFilter: "stochastic" });
+    Object.assign(settings, { densityFilter: CHECK_FILTER });
     const mean = new Float64Array(ref.length);
     const sq = new Float64Array(ref.length / 3);
     let single: Float32Array | null = null;
@@ -581,10 +598,63 @@ async function main(): Promise<void> {
     // N frames with temporal reprojection (his blend): the frame a viewer sees after k frames
     Object.assign(settings, { temporal: true });
     const at: Record<string, number> = {};
+    const curve: number[] = [];
+    const biasCurve: number[] = [];
+    const relBiasOf = (a: Float32Array) => {
+      let e = 0;
+      let r = 0;
+      for (const i of pixels) {
+        e += lum(a, i) - lum(ref, i);
+        r += lum(ref, i);
+      }
+      return +(e / Math.max(r, 1e-30)).toFixed(6);
+    };
     let last: Float32Array | null = null;
+    const images: Record<string, string> = {};
+    const png = async (a: Float32Array) => {
+      const c = new OffscreenCanvas(W, H);
+      const ctx = c.getContext("2d")!;
+      const img = ctx.createImageData(W, H);
+      for (let p = 0; p < W * H; p++) {
+        for (let ch = 0; ch < 3; ch++) img.data[p * 4 + ch] = oetf(a[p * 3 + ch]!);
+        img.data[p * 4 + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      const bytes = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer());
+      let s = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return btoa(s);
+    };
+    if (CHECK_IMAGES) images.ref = await png(ref);
+    // K6.S2a: Σ alpha of the scatter and the history textures
+    const texSums = async () => {
+      const t = vdbFrameRendererTextures(frameRenderer.core!);
+      if (!t) return null;
+      const one = async (tx: GPUTexture) => {
+        const [w, h, d] = [tx.width, tx.height, tx.depthOrArrayLayers];
+        const bpr = Math.ceil((w * 8) / 256) * 256;
+        const buf = device.createBuffer({ size: bpr * h * d, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const enc = device.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: tx }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: h }, [w, h, d]);
+        device.queue.submit([enc.finish()]);
+        await buf.mapAsync(GPUMapMode.READ);
+        const u = new Uint16Array(buf.getMappedRange());
+        let s = 0;
+        for (let z = 0; z < d; z++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) s += THREE.DataUtils.fromHalfFloat(u[(z * h + y) * (bpr / 2) + x * 4 + 3]!);
+        buf.unmap();
+        buf.destroy();
+        return +s.toFixed(1);
+      };
+      return { scatter: await one(t.scatter), history: t.history ? await Promise.all(t.history.map(one)) : null };
+    };
+    let historyAfterFirst: Awaited<ReturnType<typeof texSums>> = null;
     for (let k = 1; k <= n; k++) {
       last = await render();
-      if ((k & (k - 1)) === 0 || k === n) at[k] = psnr(last);
+      if (CHECK_HISTORY && k === 1) historyAfterFirst = await texSums();
+      if (CHECK_IMAGES && k <= 4) images[`t${k}`] = await png(last);
+      curve.push(psnr(last));
+      biasCurve.push(relBiasOf(last));
+      if ((k & (k - 1)) === 0 || k === n) at[k] = curve[k - 1]!;
     }
     Object.assign(settings, { densityFilter: DENSITY, temporal: false });
     result.densityCheck = {
@@ -597,6 +667,11 @@ async function main(): Promise<void> {
       psnrMean: psnr(meanF),
       psnrTemporal: psnr(last!),
       psnrTemporalAt: at,
+      psnrTemporalCurve: curve,
+      relBiasTemporalCurve: biasCurve,
+      filter: CHECK_FILTER,
+      ...(CHECK_IMAGES ? { images } : {}),
+      ...(CHECK_HISTORY ? { historyAfterFirst } : {}),
       relRmsSingle: relRms(single!),
       relRmsTemporal: relRms(last!),
     };

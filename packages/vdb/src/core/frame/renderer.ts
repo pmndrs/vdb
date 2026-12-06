@@ -1268,6 +1268,24 @@ class FrameRenderer implements VDBFrameRenderer {
     this.outputs.version++;
   }
 
+  /**
+   * K6.S2a (#78): zeroes a new history pair in a command buffer of its own, submitted now (before the host submits this
+   * update's encoder). On Metal (Chrome for Testing 151, Apple M5 Pro) the first temporal update's write into a history
+   * texture made in that update was lost in 12 of 20 page loads: the next update read an all-zero history (the
+   * clamp then pulls every froxel to its darkest neighbour: whole-image bias +40 to +97 %, 15–18 dB, decaying over ~16
+   * frames through the blend). The same zero copies recorded in the update's own encoder did not help; a separate submit
+   * did, every time (DIVERGES V480). The textures are zero by WebGPU's rules anyway, so no frame changes.
+   */
+  #initHistory(history: readonly GPUTexture[], w: number, h: number, d: number): void {
+    const bytesPerRow = Math.ceil((w * 8) / 256) * 256;
+    // a new buffer is zero (WebGPU): one slice, copied into every slice of both textures
+    const zeros = this.device.createBuffer({ label: `${this.#label} history init`, size: bytesPerRow * h, usage: BUFFER_USAGE.COPY_SRC });
+    const encoder = this.device.createCommandEncoder({ label: `${this.#label} history init` });
+    for (const t of history) for (let z = 0; z < d; z++) encoder.copyBufferToTexture({ buffer: zeros, bytesPerRow, rowsPerImage: h }, { texture: t, origin: [0, 0, z] }, [w, h, 1]);
+    this.device.queue.submit([encoder.finish()]);
+    this.#retire.retire(zeros);
+  }
+
   #ensureTextures(W: number, H: number, D: number, temporal: boolean, multi: boolean, layers: number, spectral = false): Textures {
     const t = this.#textures;
     // K7.16: the multi-group partials go after VDB_FRAME_RELEASE_UPDATES updates in a row with one gather group (the
@@ -1316,7 +1334,8 @@ class FrameRenderer implements VDBFrameRenderer {
     if (temporal && !next.history) {
       // K6.4 spectral: the scatter history at z < D, the alpha history at z >= D
       const depth = spectral ? 2 * D : D;
-      next.history = [createFroxelTexture(this.device, `${this.#label} history 0`, [W, H, depth], "rgba16float"), createFroxelTexture(this.device, `${this.#label} history 1`, [W, H, depth], "rgba16float")];
+      next.history = [createFroxelTexture(this.device, `${this.#label} history 0`, [W, H, depth], "rgba16float", true, true), createFroxelTexture(this.device, `${this.#label} history 1`, [W, H, depth], "rgba16float", true, true)];
+      this.#initHistory(next.history, W, H, depth);
       this.#historyValid = false;
       this.#historyIndex = 0;
     }

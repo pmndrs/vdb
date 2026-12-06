@@ -93,12 +93,12 @@ export const BUFFER_USAGE = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, UNIFO
 export const STAGE = { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 } as const;
 
 /** A froxel-sized 3D storage texture (write by compute, read by sampling or `textureLoad`, copy for readbacks). */
-export function createFroxelTexture(device: GPUDevice, label: string, size: readonly [number, number, number], format: GPUTextureFormat, sampled = true): GPUTexture {
+export function createFroxelTexture(device: GPUDevice, label: string, size: readonly [number, number, number], format: GPUTextureFormat, sampled = true, copyDst = false): GPUTexture {
   return device.createTexture({
     label,
     size: [size[0], size[1], size[2]],
     dimension: "3d",
     format,
-    usage: TEXTURE_USAGE.STORAGE_BINDING | TEXTURE_USAGE.COPY_SRC | (sampled ? TEXTURE_USAGE.TEXTURE_BINDING : 0),
+    usage: TEXTURE_USAGE.STORAGE_BINDING | TEXTURE_USAGE.COPY_SRC | (copyDst ? TEXTURE_USAGE.COPY_DST : 0) | (sampled ? TEXTURE_USAGE.TEXTURE_BINDING : 0),
   });
 }

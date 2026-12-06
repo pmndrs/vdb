@@ -135,6 +135,55 @@ describe("K7.16 the frame renderer frees the textures of features turned off (hi
     expect(t.live.size).toBe(0);
   });
 
+  it("K6.S2a (#78): a new history pair is zeroed in its own submit, before the update's encoder is submitted", async () => {
+    const t = setup({ lighting: "volume", temporal: false });
+    await t.run(2);
+    // log every copyBufferToTexture (its encoder and destination) and the order encoders are submitted in
+    const encProto = Object.getPrototypeOf(t.device.createCommandEncoder()) as Record<string, (...a: unknown[]) => unknown>;
+    const copies: { encoder: object; texture: string; z: number }[] = [];
+    const submitted: object[] = [];
+    const origCopy = encProto.copyBufferToTexture!;
+    const origFinish = encProto.finish!;
+    encProto.copyBufferToTexture = function (this: object, src: unknown, dst: { texture: FakeTexture; origin: number[] }, size: unknown) {
+      copies.push({ encoder: this, texture: dst.texture.label, z: dst.origin[2]! });
+      return origCopy.call(this, src, dst, size);
+    };
+    encProto.finish = function (this: object) {
+      const cb = origFinish.call(this) as Record<string, unknown>;
+      cb.__encoder = this;
+      return cb;
+    };
+    const q = t.fake.queue as unknown as { submit: (cbs: Record<string, unknown>[]) => void };
+    const origSubmit = q.submit.bind(q);
+    q.submit = (cbs) => {
+      for (const cb of cbs) submitted.push(cb.__encoder as object);
+      origSubmit(cbs);
+    };
+    try {
+      t.renderer.settings.temporal = true;
+      t.update();
+      const history = vdbFrameRendererTextures(t.renderer)!.history! as unknown as FakeTexture[];
+      expect(history.every((h) => (h.usage & 0x02) !== 0)).toBe(true); // COPY_DST
+      // every slice of both textures, in one encoder submitted before the update's own (the last submit)
+      const init = copies.filter((c) => c.texture.includes("history"));
+      expect(init.map((c) => `${c.texture}:${c.z}`).sort()).toEqual(history.flatMap((h) => Array.from({ length: h.depthOrArrayLayers }, (_, z) => `${h.label}:${z}`)).sort());
+      const encoder = init[0]!.encoder;
+      expect(init.every((c) => c.encoder === encoder)).toBe(true);
+      expect(submitted.indexOf(encoder)).toBeGreaterThanOrEqual(0);
+      expect(submitted.indexOf(encoder)).toBeLessThan(submitted.length - 1);
+      // only when the pair is made: the next updates copy nothing into it
+      copies.length = 0;
+      t.update();
+      t.update();
+      expect(copies.filter((c) => c.texture.includes("history"))).toEqual([]);
+    } finally {
+      encProto.copyBufferToTexture = origCopy;
+      encProto.finish = origFinish;
+      q.submit = origSubmit;
+    }
+    t.renderer.dispose();
+  });
+
   it("'volume' lighting frees the 'frame' stacks (all of the grid without castShadows); 'frame' again re-creates and redraws them", async () => {
     const t = setup({ lighting: "frame", temporal: false });
     await t.run(1);

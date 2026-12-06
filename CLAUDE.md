@@ -1530,3 +1530,11 @@ From v1; details in docs/archive/handoffs/.
   frame: the probe's first window is not judged, and a judged window with no marks reads as "0 pages, fits".
 - A spec file's tests run one after another unless the file says `test.describe.configure({ mode: "parallel" })`:
   `--workers=N` alone ran `k4-partial-channels.spec.ts`'s 7 tests on 1 worker (10 min).
+- K6.S2a (#78): on Metal (Chrome for Testing 151) a write into a texture made in the same update can be silently LOST
+  (no validation error; about 2 page loads in 3, deterministic within a load, not across loads), and a zero copy recorded
+  in that update's encoder does not prevent it; a separate submit at creation does (`#initHistory`, V480). Symptom: a
+  temporal warm-up that reads a zero history at frame 2 (whole-image bias +40 % or more, 15–18 dB, ~16 frames to recover).
+  A quality gate on Metal must run several page loads (the first load can look fine), and `k3-timing ?densityCheck=N&checkHistory=1`
+  reads Σ alpha of the history after frame 1 (0 = the write was lost). `?checkFilter=trilinear` takes the stochastic noise out.
+- `k3-timing ?densityCheck=` on WDAS pyramid hd gives a single-frame stochastic PSNR of 53.8 or 49.1 dB depending on the
+  page load (same tree, same query): compare curves within one load's numbers, never one load's frame 1 with another's.
