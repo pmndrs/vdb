@@ -599,6 +599,9 @@ export { nvdbPartialBrickArrived, nvdbPartialBrickFillCpu } from "./cpu/partial.
 // K4.22a-c7: the partial grid's LODs (the pyramid over the partial rule, the HDDA skip that never skips a missing leaf).
 export { nvdbPartialBoxPyramidCpu, nvdbPartialCellMissing, nvdbPartialNodeAverageCpu, nvdbPartialNodeLodCpu, nvdbPartialSkipEmptyCpu, nvdbPartialVoxelCpu } from "./cpu/partial.js";
 export type { NvdbPartialBoxPyramidOptions } from "./cpu/partial.js";
+// K4.22a-c8: the stochastic pick and the mask / albedo / emission reads of a partial grid.
+export { nvdbPartialChannelCpu, nvdbPartialStochasticCpu } from "./cpu/partial.js";
+export type { NvdbPartialStochastic } from "./cpu/partial.js";
 export type { NvdbPartialAffines, NvdbPartialSample, NvdbPartialSampleOptions } from "./cpu/partial.js";
 export { leafAddress } from "./cpu/march.js";
 export { vdbMakeFpNLeafCodec } from "./nanovdb/index.js";
