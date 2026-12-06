@@ -10,7 +10,9 @@
  * affine (the pool's f32 records); this twin does the same in f32, in the WGSL's `dot` order (GPUs may fuse, so parity
  * allows a tolerance where the fallback is read).
  */
-import { leafAddress, vdbReadValueF32Cpu, type Vec3 } from "./march.js";
+import { cellBoundTrilinear, getDim, hddaCellEnd, hddaInit, hddaStep, indexBBox, isActive, leafAddress, nodeAverage, nodeMax, vdbReadValueF32Cpu, type Vec3 } from "./march.js";
+import { vdbBoxMipAtlasF32, type VDBBoxPyramid } from "../frame/sparse.js";
+import { vdbBoxPyramidLayout } from "../frame/pyramid-layout.js";
 import { sampleTrilinearF32 } from "./level-set.js";
 import { GRID_OFF_MAP, MAP_OFF_INVMATD, MAP_OFF_MATD, MAP_OFF_VECD } from "../nanovdb/bytes.js";
 import { VDBToolsError } from "../errors.js";
@@ -202,4 +204,240 @@ export function nvdbPartialSampleCpu(
   opts: NvdbPartialSampleOptions = {},
 ): number {
   return nvdbPartialSampleDetailCpu(full, arrived, preview, pWorld, opts).value;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// K4.22a-c7: the LODs of a partial grid (the coarse pyramid's base kernel and the HDDA skip)
+
+/** Options of {@link nvdbPartialBoxPyramidCpu}. */
+export interface NvdbPartialBoxPyramidOptions extends Pick<NvdbPartialSampleOptions, "fullAffines" | "previewAffines"> {
+  /** Inclusive voxel index box (default: the full grid's index bbox). */
+  readonly indexBox?: { min: Vec3; max: Vec3 };
+  /** Texels on the longest side of the base at most (default 128). */
+  readonly pyramidMax?: number;
+  /** Base level override. */
+  readonly level?: number;
+}
+
+/**
+ * K4.22a-c7: the value and activity a partial grid's coarse pyramid reads at voxel `ijk` (twin of the partial base
+ * kernel's `pyrVoxel`): the full grid's voxel when `ijk` lies in a tile, the background or a leaf below `arrived`;
+ * else the preview's f32 trilinear at the voxel centre's world position, active when it is not 0. `preview` null (no
+ * fallback): the full grid everywhere.
+ */
+export function nvdbPartialVoxelCpu(
+  full: Uint32Array,
+  arrived: number,
+  preview: Uint32Array | null,
+  ijk: Vec3,
+  fa: NvdbPartialAffines,
+  pa: NvdbPartialAffines | null,
+): { value: number; active: boolean; fallback: boolean } {
+  if (preview && pa) {
+    const l = leafAddress(full, ijk);
+    if (l !== 0 && l >= arrived) {
+      const value = sampleTrilinearF32(preview, affineF32(pa.worldToIndex, affineF32(fa.indexToWorld, ijk)));
+      return { value, active: value !== 0, fallback: true };
+    }
+  }
+  return { value: vdbReadValueF32Cpu(full, ijk), active: isActive(full, ijk), fallback: false };
+}
+
+/**
+ * K4.22a-c7: twin of the coarse pyramid a partial sparse source builds while a volume has a fallback
+ * (`vdbCreateBoxPyramid` with the internal `partial` option: `csPyrBase` reads `pyrVoxel`): the base kernel's
+ * area-weighted box filter (exact integer overlaps, x then y then z, f32 in the kernel's order) over
+ * {@link nvdbPartialVoxelCpu}, the empty-tile shortcut and the 8³-texel block mask, then his 2x2x2 mips
+ * (`vdbBoxMipAtlasF32`). With `preview` null it is the plain kernel's twin (`vdbBoxPyramid` within f32 rounding).
+ */
+export function nvdbPartialBoxPyramidCpu(
+  full: Uint8Array | Uint32Array,
+  arrived: number,
+  preview: Uint8Array | Uint32Array | null,
+  opts: NvdbPartialBoxPyramidOptions = {},
+): VDBBoxPyramid {
+  const fw = words(full, "full");
+  const pw = preview ? words(preview, "preview") : null;
+  const fa = opts.fullAffines ?? nvdbFileAffinesF32(fw);
+  const pa = pw ? (opts.previewAffines ?? nvdbFileAffinesF32(pw)) : null;
+  const box = opts.indexBox ?? indexBBox(fw);
+  const T: Vec3 = [box.max[0] - box.min[0] + 1, box.max[1] - box.min[1] + 1, box.max[2] - box.min[2] + 1];
+  if (T.some((t) => !(t > 0))) throw new VDBToolsError("VDB_BAD_OPTION", "nvdbPartialBoxPyramidCpu: empty index box");
+  const layout = vdbBoxPyramidLayout(T, { ...(opts.pyramidMax !== undefined ? { pyramidMax: opts.pyramidMax } : {}), ...(opts.level !== undefined ? { level: opts.level } : {}) });
+  const D: Vec3 = [layout.dimensions[0], layout.dimensions[1], layout.dimensions[2]];
+  const data = new Float32Array(D[0] * D[1] * D[2]);
+  const blocks: Vec3 = [Math.ceil(D[0] / 8), Math.ceil(D[1] / 8), Math.ceil(D[2] / 8)];
+  const flags = new Uint8Array(blocks[0] * blocks[1] * blocks[2]);
+  const block = (x: number, y: number, z: number) => (x >> 3) + ((y >> 3) + (z >> 3) * blocks[1]) * blocks[0];
+  for (let jz = 0; jz < D[2]; jz++) {
+    for (let jy = 0; jy < D[1]; jy++) {
+      for (let jx = 0; jx < D[0]; jx++) {
+        const j = [jx, jy, jz];
+        const b0 = j.map((v, a) => v * T[a]!);
+        const b1 = b0.map((v, a) => v + T[a]!);
+        const r0 = b0.map((v, a) => Math.floor(v / D[a]!));
+        const r1 = b1.map((v, a) => Math.floor((v + D[a]! - 1) / D[a]!) - 1);
+        let empty = true;
+        const c0 = r0.map((v, a) => (box.min[a]! + v) >> 3);
+        const c1 = r1.map((v, a) => (box.min[a]! + v) >> 3);
+        for (let cz = c0[2]!; cz <= c1[2]! && empty; cz++) {
+          for (let cy = c0[1]!; cy <= c1[1]! && empty; cy++) {
+            for (let cx = c0[0]!; cx <= c1[0]! && empty; cx++) {
+              const c: Vec3 = [cx * 8, cy * 8, cz * 8];
+              empty = getDim(fw, c) > 1 && vdbReadValueF32Cpu(fw, c) === 0 && !isActive(fw, c);
+            }
+          }
+        }
+        if (empty) continue; // 0, no active tap
+        let touched = false;
+        let sz = 0;
+        const w = (a: number, r: number) => f(f(Math.min(b1[a]!, (r + 1) * D[a]!) - Math.max(b0[a]!, r * D[a]!)) / f(T[a]!));
+        for (let z = r0[2]!; z <= r1[2]!; z++) {
+          const wz = w(2, z);
+          let sy = 0;
+          for (let y = r0[1]!; y <= r1[1]!; y++) {
+            const wy = w(1, y);
+            let sx = 0;
+            for (let x = r0[0]!; x <= r1[0]!; x++) {
+              const v = nvdbPartialVoxelCpu(fw, arrived, pw, [box.min[0] + x, box.min[1] + y, box.min[2] + z], fa, pa);
+              sx = f(sx + f(w(0, x) * v.value));
+              touched ||= v.active;
+            }
+            sy = f(sy + f(wy * sx));
+          }
+          sz = f(sz + f(wz * sy));
+        }
+        data[jx + (jy + jz * D[1]) * D[0]] = sz;
+        if (touched) flags[block(jx, jy, jz)] = 1;
+      }
+    }
+  }
+  for (let jz = 0; jz < D[2]; jz++) {
+    for (let jy = 0; jy < D[1]; jy++) for (let jx = 0; jx < D[0]; jx++) if (!flags[block(jx, jy, jz)]) data[jx + (jy + jz * D[1]) * D[0]] = 0;
+  }
+  const atlas = vdbBoxMipAtlasF32(data, D);
+  return { level: layout.level, dimensions: D, data, atlas, lodLevels: layout.level + (atlas?.levels ?? 0) };
+}
+
+/**
+ * K4.22a-c7: twin of a partial source's `vdbSrcNodeAverage(v, g, p, dim)` (`lod: 'node-average'`): tools
+ * `vdbFrameNodeAverageSample` (trilinear over the aligned `dim`-cells' averages, f32 in WGSL order), except that a
+ * leaf-level tap (`dim` 8) on a leaf at or past `arrived` reads the preview's f32 trilinear at the leaf's centre (origin
+ * + 3.5) through the world round trip. `preview` null: no fallback. `p` is the full grid's index position.
+ */
+export function nvdbPartialNodeAverageCpu(
+  full: Uint8Array | Uint32Array,
+  arrived: number,
+  preview: Uint8Array | Uint32Array | null,
+  p: readonly number[],
+  dim: number,
+  opts: Pick<NvdbPartialSampleOptions, "fullAffines" | "previewAffines"> = {},
+): number {
+  const fw = words(full, "full");
+  const pw = preview ? words(preview, "preview") : null;
+  const fa = opts.fullAffines ?? nvdbFileAffinesF32(fw);
+  const pa = pw ? (opts.previewAffines ?? nvdbFileAffinesF32(pw)) : null;
+  const fd = f(dim);
+  const half = f(f(0.5 * fd) - 0.5);
+  const q = [0, 1, 2].map((a) => f(f(f(p[a]!) - half) / fd));
+  const base = q.map(Math.floor);
+  const w = q.map((v, a) => f(v - base[a]!));
+  const v: number[] = [];
+  for (let k = 0; k < 8; k++) {
+    const cell: Vec3 = [(base[0]! + (k & 1)) * dim, (base[1]! + ((k >> 1) & 1)) * dim, (base[2]! + ((k >> 2) & 1)) * dim];
+    let n = nodeAverage(fw, cell, dim);
+    if (dim === 8 && pw && pa) {
+      const l = leafAddress(fw, cell);
+      if (l !== 0 && l >= arrived) n = sampleTrilinearF32(pw, affineF32(pa.worldToIndex, affineF32(fa.indexToWorld, [f(cell[0] + 3.5), f(cell[1] + 3.5), f(cell[2] + 3.5)])));
+    }
+    v.push(n);
+  }
+  const mix = (a: number, b: number, t: number) => f(a + f(t * f(b - a)));
+  const x00 = mix(v[0]!, v[1]!, w[0]!);
+  const x10 = mix(v[2]!, v[3]!, w[0]!);
+  const x01 = mix(v[4]!, v[5]!, w[0]!);
+  const x11 = mix(v[6]!, v[7]!, w[0]!);
+  return mix(mix(x00, x10, w[1]!), mix(x01, x11, w[1]!), w[2]!);
+}
+
+/**
+ * K4.22a-c7: twin of a partial source's `vdbSrcNodeLod(v, g, p, lod)` (`'node-average'` density at `lod`, clamped by the
+ * caller): level 0 through the partial rule below 3, leaf averages at 3, lower-node averages from 7, blended between
+ * (WGSL `mix` as `a + (b - a) t`). `preview` null: no fallback.
+ */
+export function nvdbPartialNodeLodCpu(
+  full: Uint8Array | Uint32Array,
+  arrived: number,
+  preview: Uint8Array | Uint32Array | null,
+  p: readonly number[],
+  lod: number,
+  opts: Pick<NvdbPartialSampleOptions, "fullAffines" | "previewAffines"> = {},
+): number {
+  const fw = words(full, "full");
+  const avg = (dim: number) => nvdbPartialNodeAverageCpu(fw, arrived, preview, p, dim, opts);
+  const l = f(lod);
+  const fine = l < 3;
+  const level0 = () => (preview ? nvdbPartialSampleCpu(fw, arrived, preview, [p[0]!, p[1]!, p[2]!], { ...opts, space: "index" }) : sampleTrilinearF32(fw, p));
+  const a = fine ? level0() : avg(8);
+  if (l <= 0) return a;
+  if (l >= 7) return avg(128);
+  const b = avg(fine ? 8 : 128);
+  const t = fine ? f(l / 3) : f(f(l - 3) / 4);
+  return f(a + f(f(b - a) * t));
+}
+
+/**
+ * K4.22a-c7: true when a level-0 trilinear sample whose base voxel lies in the 8³ cell at `voxel` (`dilate` false:
+ * the cell and its +x/+y/+z neighbours, `cellBoundTrilinear`'s 2x2x2 block) or a coarse tap within 8 voxels of it
+ * (`dilate`: the 3x3x3 block) may read a missing leaf, whose node statistics do not bound what is read there (the
+ * preview stands in). The partial HDDA skip never skips such a cell.
+ */
+export function nvdbPartialCellMissing(full: Uint32Array, arrived: number, voxel: readonly number[], dilate: boolean): boolean {
+  const n = dilate ? 27 : 8;
+  for (let k = 0; k < n; k++) {
+    const c: Vec3 = dilate
+      ? [voxel[0]! + ((k % 3) - 1) * 8, voxel[1]! + ((Math.floor(k / 3) % 3) - 1) * 8, voxel[2]! + (Math.floor(k / 9) - 1) * 8]
+      : [voxel[0]! + (k & 1) * 8, voxel[1]! + ((k >> 1) & 1) * 8, voxel[2]! + ((k >> 2) & 1) * 8];
+    const l = leafAddress(full, c);
+    if (l !== 0 && l >= arrived) return true;
+  }
+  return false;
+}
+
+/**
+ * K4.22a-c7: twin of the partial source's HDDA empty-space query (`vdbSrcSkipCells` with a fallback): tools
+ * `vdbFrameSkipEmpty`, except that a cell {@link nvdbPartialCellMissing} reports has no bound (never skipped).
+ */
+export function nvdbPartialSkipEmptyCpu(
+  full: Uint8Array | Uint32Array,
+  arrived: number,
+  o: Vec3,
+  d: Vec3,
+  t0: number,
+  t1: number,
+  cutoff: number,
+  dilate: boolean,
+  maxCells = 64,
+): [number, number] {
+  const fw = words(full, "full");
+  const h = hddaInit(o, t0, d, t1, 8);
+  const back = f(1e-3 / Math.max(Math.hypot(d[0], d[1], d[2]), 1e-6));
+  let ts = t0;
+  for (let n = 0; n < maxCells; n++) {
+    const te = hddaCellEnd(h);
+    let b: number;
+    if (nvdbPartialCellMissing(fw, arrived, h.voxel, dilate)) b = Infinity;
+    else if (!dilate) b = cellBoundTrilinear(fw, h.voxel, 8);
+    else {
+      b = -Infinity;
+      for (let k = 0; k < 27; k++) {
+        const c: Vec3 = [h.voxel[0] + ((k % 3) - 1) * 8, h.voxel[1] + ((Math.floor(k / 3) % 3) - 1) * 8, h.voxel[2] + (Math.floor(k / 9) - 1) * 8];
+        b = Math.max(b, nodeMax(fw, c, 8));
+      }
+    }
+    if (b > cutoff) return [Math.max(t0, f(ts - back)), te];
+    ts = te;
+    if (!hddaStep(h)) return [t1, t1];
+  }
+  return [Math.max(t0, f(ts - back)), Math.max(t0, f(ts - back))];
 }

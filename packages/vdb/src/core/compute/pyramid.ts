@@ -230,6 +230,61 @@ export function boxPyramidWgsl(type: VDBGridTypeName): string {
   return `${vdbModuleWgsl({ slot: COMPUTE_SLOT, types: [type], profile: "march" })}\n${PARAMS_WGSL}\n${KERNELS_WGSL}`;
 }
 
+/** `fallback.grid` when the partial pyramid has none (the sparse source's `VDB_SPARSE_NO_FALLBACK`). */
+const NO_FALLBACK = 0xffffffff;
+
+const swap = (text: string, from: string, to: string): string => {
+  if (text.split(from).length !== 2) throw new Error(`boxPyramidPartialWgsl: expected one "${from.trim()}" in the pyramid kernels`);
+  return text.replace(from, to);
+};
+
+/**
+ * K4.22a-c7: the voxel the partial base kernel filters (twin: tools `nvdbPartialVoxelCpu`). With a fallback, a voxel
+ * in a leaf at a byte offset >= `fbArrived` (a stand-in) reads the fallback grid's trilinear at the voxel centre's
+ * world position (active when not 0), as the level-0 rule reads the preview there; tiles and the background count as
+ * arrived. One fallback accessor per invocation, kept across voxels (copied in and out: no ptr<private> argument).
+ */
+const PARTIAL_VOXEL_WGSL = /* wgsl */ `
+var<private> pyrFb: VdbAccessor;
+var<private> pyrFbInit = false;
+fn pyrVoxel(acc: ptr<function, VdbAccessor>, ijk: vec3i) -> vec2f {
+    let value = vdbReadValue(acc, ijk);
+    let on = vdbIsActive(acc, ijk);
+    if pyr.fbGrid != ${NO_FALLBACK}u {
+        let l = vdbLeafAddress(acc, ijk);
+        if l != 0u && l >= pyr.fbArrived {
+            if !pyrFbInit {
+                pyrFb = vdbAccessorInit(pyr.fbGrid);
+                pyrFbInit = true;
+            }
+            var f = pyrFb;
+            let q = vdbSample(&f, vdbWorldToIndex(pyr.fbGrid, vdbIndexToWorld(pyr.grid, vec3f(ijk))));
+            pyrFb = f;
+            return vec2f(q, select(0.0, 1.0, q != 0.0));
+        }
+    }
+    return vec2f(value, select(0.0, 1.0, on));
+}
+`;
+
+/**
+ * K4.22a-c7 (internal): the pyramid kernels of a partial sparse source, for grids of any of `types` (the full grid
+ * and its fallback may differ in type). The base kernel filters `pyrVoxel` (the partial rule per voxel); the params'
+ * two pad words carry the fallback grid and the arrived offset. The plain kernels ({@link boxPyramidWgsl}) are
+ * unchanged.
+ */
+export function boxPyramidPartialWgsl(types: readonly VDBGridTypeName[]): string {
+  let params = swap(PARAMS_WGSL, "    pad1: u32,", "    fbGrid: u32,");
+  params = swap(params, "    pad2: u32,", "    fbArrived: u32,");
+  let kernels = swap(
+    KERNELS_WGSL,
+    "                sx += wx * vdbReadValue(&acc, ijk);\n                touched = touched || vdbIsActive(&acc, ijk);",
+    "                let pv = pyrVoxel(&acc, ijk);\n                sx += wx * pv.x;\n                touched = touched || pv.y != 0.0;",
+  );
+  kernels = swap(kernels, "\n// Texels of an 8³ block", `${PARTIAL_VOXEL_WGSL}\n// Texels of an 8³ block`);
+  return `${vdbModuleWgsl({ slot: COMPUTE_SLOT, types, profile: "march", helpers: new Set(["leafAddress"]) })}\n${params}\n${kernels}`;
+}
+
 interface PyramidPipelines {
   base: GPUComputePipeline;
   mask: GPUComputePipeline;
@@ -240,13 +295,19 @@ interface PyramidPipelines {
   error: Promise<GPUError | null>;
 }
 
-const pipelines = new WeakMap<GPUDevice, Map<VDBGridTypeName, PyramidPipelines>>();
+const pipelines = new WeakMap<GPUDevice, Map<string, PyramidPipelines>>();
 
-function pyramidPipelines(device: GPUDevice, type: VDBGridTypeName): PyramidPipelines {
+/**
+ * The pipelines of the plain kernels for grids of `type`, or (K4.22a-c7) with `partialTypes` the partial kernels for
+ * grids of those types (cached per device under `partial:<types>`).
+ */
+function pyramidPipelines(device: GPUDevice, type: VDBGridTypeName, partialTypes?: readonly VDBGridTypeName[]): PyramidPipelines {
   let byType = pipelines.get(device);
   if (!byType) pipelines.set(device, (byType = new Map()));
-  const cached = byType.get(type);
+  const key = partialTypes ? `partial:${partialTypes.join(",")}` : type;
+  const cached = byType.get(key);
   if (cached) return cached;
+  if (partialTypes) type = partialTypes.join(",") as VDBGridTypeName; // labels only
   device.pushErrorScope("validation");
   const group0 = device.createBindGroupLayout({
     label: `vdb boxPyramid ${type} group 0`,
@@ -259,7 +320,7 @@ function pyramidPipelines(device: GPUDevice, type: VDBGridTypeName): PyramidPipe
     label: `vdb boxPyramid ${type} group 1`,
     entries: [0, 1, 2, 3].map((binding) => ({ binding, visibility: STAGE_COMPUTE, buffer: { type: "storage" as const } })),
   });
-  const module = device.createShaderModule({ label: `vdb boxPyramid ${type}`, code: boxPyramidWgsl(type) });
+  const module = device.createShaderModule({ label: `vdb boxPyramid ${partialTypes ? "partial " : ""}${type}`, code: partialTypes ? boxPyramidPartialWgsl(partialTypes) : boxPyramidWgsl(type) });
   const layout = device.createPipelineLayout({ bindGroupLayouts: [group0, group1] });
   const make = (entryPoint: string) => device.createComputePipeline({ label: `vdb boxPyramid ${entryPoint} ${type}`, layout, compute: { module, entryPoint } });
   const p: PyramidPipelines = {
@@ -271,17 +332,20 @@ function pyramidPipelines(device: GPUDevice, type: VDBGridTypeName): PyramidPipe
     group1,
     error: device.popErrorScope(),
   };
-  byType.set(type, p);
+  byType.set(key, p);
   return p;
 }
 
 /**
  * @internal Compiles (once per device and type, cached) the pyramid pipelines for grids of `types`, so a later
  * pyramid over a grid of one of them (G16a: a sparse source following a coarse-first swap to another grid type)
- * creates no pipeline. Returns the pipelines' validation results.
+ * creates no pipeline. Returns the pipelines' validation results. K4.22a-c7: with `partial`, the one partial
+ * pipeline set for all of `types` instead.
  */
-export function warmBoxPyramidPipelines(device: GPUDevice, types: Iterable<VDBGridTypeName>): Promise<GPUError | null>[] {
-  return [...types].map((type) => pyramidPipelines(device, type).error);
+export function warmBoxPyramidPipelines(device: GPUDevice, types: Iterable<VDBGridTypeName>, partial = false): Promise<GPUError | null>[] {
+  const list = [...types];
+  if (partial) return [pyramidPipelines(device, list[0]!, list).error];
+  return list.map((type) => pyramidPipelines(device, type).error);
 }
 
 /** Options of {@link vdbCreateBoxPyramid}. */
@@ -302,6 +366,21 @@ export interface VDBBoxPyramidOptions {
   targets?: { base: GPUTexture; atlas: GPUTexture | null; baseOrigin?: VDBVec3; atlasOrigin?: VDBVec3 };
   /** Debug label of the GPU objects. */
   label?: string;
+}
+
+/**
+ * K4.22a-c7 (internal, `core/internal.ts`): options of a partial sparse source's pyramid. `partial.types`: the grid
+ * types the full grid and its fallbacks may have (one module decodes them all); the base kernel then filters the
+ * partial rule per voxel, with the fallback set by {@link vdbBoxPyramidSetFallback}.
+ */
+export interface VDBBoxPyramidInternalOptions extends VDBBoxPyramidOptions {
+  partial?: { readonly types: readonly VDBGridTypeName[] };
+}
+
+/** K4.22a-c7: a partial pyramid's fallback (a pool grid id and the arrived byte offset of the full grid's image). */
+export interface VDBBoxPyramidFallback {
+  readonly grid: number;
+  readonly arrived: number;
 }
 
 /** Options of {@link VDBBoxPyramid.record}. */
@@ -370,8 +449,12 @@ class BoxPyramid implements VDBBoxPyramid {
   #origins: { base: VDBVec3; atlas: VDBVec3 } = { base: [0, 0, 0], atlas: [0, 0, 0] };
   #group1: GPUBindGroup | null = null;
   #destroyed = false;
+  /** K4.22a-c7: the partial kernels' types (null: the plain kernels), the fallback and what the last build read. */
+  readonly #partialTypes: readonly VDBGridTypeName[] | null;
+  #fallback: VDBBoxPyramidFallback | null = null;
+  #builtFallback = "none";
 
-  constructor(device: GPUDevice, pool: VDBGridPool, gridId: number, o: VDBBoxPyramidOptions) {
+  constructor(device: GPUDevice, pool: VDBGridPool, gridId: number, o: VDBBoxPyramidInternalOptions) {
     if (!device || typeof (device as { createBuffer?: unknown }).createBuffer !== "function") bad("expected a GPUDevice as the first argument.");
     if (!pool || typeof (pool as { info?: unknown }).info !== "function") bad("expected a VDBGridPool as the second argument.");
     if (pool.device !== device) bad("the pool lives on a different GPUDevice. Pass pool.device.");
@@ -447,12 +530,42 @@ class BoxPyramid implements VDBBoxPyramid {
       textures: 2 * (baseCount + atlasCount),
       scratch: [this.#baseF32, this.#atlasF32, this.#flags, this.#packed, this.#params].reduce((s, b) => s + b.size, 0),
     };
-    this.error = pyramidPipelines(device, info.type).error;
+    if (o.partial) {
+      const types = o.partial.types;
+      if (!Array.isArray(types) || types.length === 0) bad("partial.types must list grid types.");
+      if (!types.includes(info.type)) bad(`partial.types (${types.join(", ")}) must include the grid's type ${info.type}.`);
+    }
+    this.#partialTypes = o.partial ? Object.freeze([...o.partial.types]) : null;
+    this.error = pyramidPipelines(device, info.type, this.#partialTypes ?? undefined).error;
     this.#writeParams();
+  }
+
+  /** K4.22a-c7: what a build with the current fallback reads besides the grid ("none", or grid:arrived:revision). */
+  #fallbackKey(): string {
+    const fb = this.#fallback;
+    if (!fb) return "none";
+    let revision = -1;
+    try {
+      revision = this.#pool.info(fb.grid).imageRevision;
+    } catch {
+      // removed: the key still differs from a resident build's
+    }
+    return `${fb.grid}:${fb.arrived}:${revision}`;
+  }
+
+  /** K4.22a-c7: sets the partial base kernel's fallback (null: the full grid everywhere); the next update rebuilds. */
+  setFallback(fallback: VDBBoxPyramidFallback | null): void {
+    if (!this.#partialTypes) bad("setFallback needs a pyramid made with the internal partial option.");
+    if (fallback) {
+      const type = this.#pool.info(fallback.grid).type;
+      if (!this.#partialTypes!.includes(type)) bad(`the fallback grid ${fallback.grid} is ${type}, not one of partial.types (${this.#partialTypes!.join(", ")}).`);
+    }
+    this.#fallback = fallback ? { grid: fallback.grid, arrived: fallback.arrived } : null;
   }
 
   get stale(): boolean {
     if (this.#destroyed) return false;
+    if (this.#partialTypes && this.#fallbackKey() !== this.#builtFallback) return true;
     return this.builtRevision === null || this.#pool.info(this.gridId).imageRevision !== this.builtRevision;
   }
 
@@ -478,6 +591,8 @@ class BoxPyramid implements VDBBoxPyramid {
       u[7] = p.rowWords ?? 0;
       u[11] = this.#blocks[0];
       u[15] = this.#blocks[1];
+      // K4.22a-c7: the partial kernels' fbGrid (pad1) is "none" until a build with a fallback writes slot 0's.
+      if (this.#partialTypes) u[19] = NO_FALLBACK;
     };
     put(0, { dims });
     put(1, { srcFromBase: 1, rowWords: this.#rows.base, dims, srcDims: dims });
@@ -494,7 +609,16 @@ class BoxPyramid implements VDBBoxPyramid {
   record(encoder: GPUCommandEncoder, options: VDBBoxPyramidRecordOptions = {}): void {
     if (this.#destroyed) throw new VDBError("VDB_DISPOSED", "vdbCreateBoxPyramid: record() after destroy().");
     const info = checkTarget("vdbCreateBoxPyramid", this.#device, this.#pool, this.gridId);
-    const p = pyramidPipelines(this.#device, info.type);
+    const p = pyramidPipelines(this.#device, info.type, this.#partialTypes ?? undefined);
+    if (this.#partialTypes) {
+      // K4.22a-c7: slot 0's fbGrid / fbArrived (pad1, pad2) for this build; a fallback that is not resident is not read.
+      const fb = this.#fallback;
+      if (!this.#partialTypes.includes(info.type)) bad(`the grid's new type ${info.type} is not one of partial.types.`);
+      const use = fb !== null && this.#pool.info(fb.grid).resident;
+      this.#device.queue.writeBuffer(this.#params, 19 * 4, new Uint32Array([use ? fb.grid : NO_FALLBACK]));
+      this.#device.queue.writeBuffer(this.#params, 23 * 4, new Uint32Array([use ? fb.arrived : 0]));
+      this.#builtFallback = use ? this.#fallbackKey() : fb ? "unresident" : "none";
+    }
     // Group 0 names the pool's current buffer: rebuilt every record (a growth replaces it).
     const group0 = this.#device.createBindGroup({
       layout: p.group0,
@@ -532,7 +656,7 @@ class BoxPyramid implements VDBBoxPyramid {
   update(encoder: GPUCommandEncoder): boolean {
     if (this.#destroyed) return false;
     const info = this.#pool.info(this.gridId);
-    if (!info.resident || info.imageRevision === this.builtRevision) return false;
+    if (!info.resident || !this.stale) return false;
     this.record(encoder);
     return true;
   }
@@ -562,4 +686,14 @@ class BoxPyramid implements VDBBoxPyramid {
  */
 export function vdbCreateBoxPyramid(device: GPUDevice, pool: VDBGridPool, gridId: number, options: VDBBoxPyramidOptions = {}): VDBBoxPyramid {
   return new BoxPyramid(device, pool, gridId, options);
+}
+
+/**
+ * K4.22a-c7 (internal): sets (null: clears) the fallback of a pyramid made with `{ partial: { types } }`
+ * ({@link VDBBoxPyramidInternalOptions}); `stale` turns true and the next `update()` rebuilds with it. A fallback that is
+ * not resident when the build is recorded is not read (the full grid everywhere) and the pyramid stays stale.
+ */
+export function vdbBoxPyramidSetFallback(pyramid: VDBBoxPyramid, fallback: VDBBoxPyramidFallback | null): void {
+  if (!(pyramid instanceof BoxPyramid)) bad("vdbBoxPyramidSetFallback: not a vdbCreateBoxPyramid pyramid.");
+  (pyramid as BoxPyramid).setFallback(fallback);
 }

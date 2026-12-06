@@ -39,6 +39,9 @@ export { VDBDenseFiller, vdbDenseFillFits, vdbDenseFillLayout, vdbDenseFillWgsl 
 export type { VDBDenseFillLayout } from "./source/dense-fill.js";
 export { vdbDenseSourceTextures } from "./source/dense.js";
 export { boxPyramidWgsl } from "./compute/index.js";
+// K4.22a-c7: a partial sparse source's pyramid (the partial rule per voxel in the base kernel).
+export { boxPyramidPartialWgsl, vdbBoxPyramidSetFallback } from "./compute/pyramid.js";
+export type { VDBBoxPyramidFallback, VDBBoxPyramidInternalOptions } from "./compute/pyramid.js";
 export {
   VDB_FRAME_MULTI_SCALE_PARAMS_BYTES,
   VDB_FRAME_MULTI_SCALE_SAMPLER,

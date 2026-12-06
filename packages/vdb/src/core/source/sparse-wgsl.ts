@@ -349,8 +349,26 @@ fn vdbSrcLevel0(g: u32, xyz: vec3f) -> f32 {
   if (bb) out.push(brickWgsl(c.brick!, c.maxVolumes, c.brickUse, c.partial ? "vdbSrcPartialLevel0(v, g, p)" : undefined));
 
   if (c.lod === "node-average") {
+    // K4.22a-c7: with partial, a leaf-level (dim 8) tap on a leaf at or past arrived (a stand-in, whose statistics hold no
+    // active voxel) reads the fallback's trilinear at the leaf's centre instead (twin tools nvdbPartialNodeAverageCpu).
+    // Lower-node taps (dim 128) read the full grid's statistics, which arrive with the internal nodes.
+    const nv = c.partial ? "v, " : "";
+    const tap = c.partial
+      ? `
+        let cell = c + vec3i(vec3u(k & 1u, (k >> 1u) & 1u, (k >> 2u) & 1u)) * i32(dim);
+        n[k] = vdbNodeAverage(&acc, cell, dim);
+        if dim == 8u && fb.x != 0xffffffffu {
+            let l = vdbLeafAddress(&acc, cell);
+            if l != 0u && l >= fb.y {
+                var f = vdbAccessorInit(fb.x);
+                n[k] = ${call}(&f, vdbWorldToIndex(fb.x, vdbIndexToWorld(g, vec3f(cell) + vec3f(3.5))));
+            }
+        }`
+      : `
+        n[k] = vdbNodeAverage(&acc, c + vec3i(vec3u(k & 1u, (k >> 1u) & 1u, (k >> 2u) & 1u)) * i32(dim), dim);`;
     out.push(`
-fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {
+fn vdbSrcNodeAverage(${c.partial ? "v: u32, " : ""}g: u32, p: vec3f, dim: u32) -> f32 {${c.partial ? `
+    let fb = ${R}.fallback;` : ""}
     var acc = vdbAccessorInit(g);
     let fd = f32(dim);
     let q = (p - vec3f(0.5 * fd - 0.5)) / fd;
@@ -359,8 +377,7 @@ fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {
     let c = vec3i(base) * i32(dim);
     // One call site in a loop: SwiftShader compiles 8 inlined tree walks very slowly.
     var n: array<f32, 8>;
-    for (var k = 0u; k < 8u; k++) {
-        n[k] = vdbNodeAverage(&acc, c + vec3i(vec3u(k & 1u, (k >> 1u) & 1u, (k >> 2u) & 1u)) * i32(dim), dim);
+    for (var k = 0u; k < 8u; k++) {${tap}
     }
     let x00 = n[0] + w.x * (n[1] - n[0]);
     let x10 = n[2] + w.x * (n[3] - n[2]);
@@ -371,21 +388,21 @@ fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {
     return y0 + w.z * (y1 - y0);
 }
 // Level 0 -> 3 (leaf averages) -> 7 (lower-node averages), two taps at most; one level-0 call site.
-fn vdbSrcNodeLod(${bb ? "v: u32, " : ""}g: u32, p: vec3f, lod: f32) -> f32 {
+fn vdbSrcNodeLod(${bb || c.partial ? "v: u32, " : ""}g: u32, p: vec3f, lod: f32) -> f32 {
     let fine = lod < 3.0;
     var a = 0.0;
     if fine {
         a = ${level0("p")};
     } else {
-        a = vdbSrcNodeAverage(g, p, 8u);
+        a = vdbSrcNodeAverage(${nv}g, p, 8u);
     }
     if lod <= 0.0 {
         return a;
     }
     if lod >= 7.0 {
-        return vdbSrcNodeAverage(g, p, 128u);
+        return vdbSrcNodeAverage(${nv}g, p, 128u);
     }
-    let b = vdbSrcNodeAverage(g, p, select(128u, 8u, fine));
+    let b = vdbSrcNodeAverage(${nv}g, p, select(128u, 8u, fine));
     let t = select((lod - 3.0) / 4.0, lod / 3.0, fine);
     return mix(a, b, t);
 }`);
@@ -434,7 +451,7 @@ fn vdbSrcPyrSample(v: u32, uvw: vec3f, lod: f32) -> f32 {
     density = `    return ${norm(level0("p"))};`;
   } else if (c.lod === "node-average") {
     density = `    let l = clamp(lod, 0.0, ${R}.lod.x);
-    return ${norm(`vdbSrcNodeLod(${bb ? "v, " : ""}g, p, l)`)};`;
+    return ${norm(`vdbSrcNodeLod(${bb || c.partial ? "v, " : ""}g, p, l)`)};`;
   } else {
     // lod in (0, L0) blends level 0 toward the pyramid base; lod >= L0 samples the pyramid. One level-0 call site.
     density = `    let l = clamp(lod, 0.0, ${R}.lod.x);
@@ -587,9 +604,30 @@ fn vdbSrcSkipSpan(v: u32, o: vec3f, d: vec3f, t0: f32, t1: f32, lod: f32, cutoff
         }
     }`;
       }
+      // K4.22a-c7: with a fallback, a cell whose samples may read a missing leaf (the cell's 2x2x2 block, dilated 3x3x3)
+      // has no bound: the preview stands in there and the stand-in leaf's statistics do not bound it (twin tools
+      // nvdbPartialSkipEmptyCpu). Without partial the text is the K3.2 one byte for byte.
+      const partialArgs = c.partial ? ", fb: vec2u" : "";
+      const partialBound = c.partial
+        ? `
+        var missing = false;
+        if fb.x != 0xffffffffu {
+            let n = select(8u, 27u, dilate != 0u);
+            for (var k = 0u; k < n; k++) {
+                let near = vec3i(vec3u(k & 1u, (k >> 1u) & 1u, (k >> 2u) & 1u));
+                let ring = vec3i(i32(k % 3u) - 1, i32((k / 3u) % 3u) - 1, i32(k / 9u) - 1);
+                let l = vdbLeafAddress(&acc, h.voxel + select(near, ring, dilate != 0u) * 8);
+                missing = missing || (l != 0u && l >= fb.y);
+            }
+        }
+        if missing {
+            b = 1e30;
+        } else if dilate == 0u {`
+        : `
+        if dilate == 0u {`;
       out.push(`
 // The HDDA empty-space query (K3.2; twin tools vdbFrameSkipEmpty): over 8^3 cells of o + d t in index space.
-fn vdbSrcSkipCells(g: u32, o: vec3f, d: vec3f, t0: f32, t1: f32, cutoff: f32, dilate: u32) -> vec2f {
+fn vdbSrcSkipCells(g: u32, o: vec3f, d: vec3f, t0: f32, t1: f32, cutoff: f32, dilate: u32${partialArgs}) -> vec2f {
     var acc = vdbAccessorInit(g);
     var h: VdbHdda;
     vdbHddaInit(&h, o, t0, d, t1, 8u);
@@ -597,8 +635,7 @@ fn vdbSrcSkipCells(g: u32, o: vec3f, d: vec3f, t0: f32, t1: f32, cutoff: f32, di
     var ts = t0;
     for (var n = 0u; n < 64u; n++) {
         let te = vdbHddaCellEnd(&h);
-        var b = 0.0;
-        if dilate == 0u {
+        var b = 0.0;${partialBound}
             b = vdbCellBoundTrilinear(&acc, h.voxel, 8u);
         } else {
             b = -1e30;
@@ -638,7 +675,7 @@ fn vdbSrcSkipSpan(v: u32, o: vec3f, d: vec3f, t0: f32, t1: f32, lod: f32, cutoff
     }`
         : ""
     }
-    return vdbSrcSkipCells(${R}.ids.x, bmin - 0.5 + o * bsize, d * bsize, t0, t1, c, dilate);
+    return vdbSrcSkipCells(${R}.ids.x, bmin - 0.5 + o * bsize, d * bsize, t0, t1, c, dilate${c.partial ? `, ${R}.fallback.xy` : ""});
 }`);
     }
     out.push(`
