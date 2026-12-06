@@ -85,7 +85,7 @@ export type { VDBSparseVolumeFallback } from "./source/sparse.js";
 // Issue #2: `wgsl()` options the kernels pass beyond the public ones (`stochastic`; internal as `densityFilter` is).
 export type { VDBVolumeSourceWgslInternalOptions } from "./source/types.js";
 export { VDBSparseBrickCache, vdbBrickFillWgsl } from "./source/brick-cache.js";
-export type { VDBSparseBrickCounters, VDBSparseBrickKernelCounters, VDBSparseBrickKernelMarks, VDBSparseBrickMode, VDBSparseBrickOptions, VDBBrickVolume } from "./source/brick-cache.js";
+export type { VDBSparseBrickAdmission, VDBSparseBrickCounters, VDBSparseBrickKernelCounters, VDBSparseBrickKernelMarks, VDBSparseBrickMode, VDBSparseBrickOptions, VDBBrickVolume } from "./source/brick-cache.js";
 // K6.1: the core frame renderer's internals: kernels, specs, uniform layouts, twins' probes (the renderer is public since K6.8).
 export * from "./frame/index.js";
 // K7.16 / K7.16a: updates in a row that need less before the frame renderer frees textures (harnesses, tests).

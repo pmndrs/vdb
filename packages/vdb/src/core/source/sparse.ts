@@ -119,6 +119,11 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
    */
   brickMarkStats?: boolean;
   /**
+   * K3.2f-e1: per-volume admission (default true): a volume whose marked pages do not fit the atlas reads the tree and
+   * marks nothing (exact either way), and probes again later. false: K3.2f (an overflowing volume evicts and refills).
+   */
+  brickAdmission?: boolean;
+  /**
    * K4.22a-c2: compile the partial-grid rule in (a volume table field per volume, `vdbSrcPartialLevel0` and the module
    * helper `'leafAddress'`), so {@link VDBSparseVolumeFallback} fallbacks set by `vdbSparseSetFallback` are read.
    * Default false: the WGSL, the module and the table are the ones before it byte for byte.
@@ -549,6 +554,7 @@ class SparseSource implements VDBSparseSource {
               ...(o.brickPagesMax !== undefined ? { pagesMax: o.brickPagesMax } : {}),
               kernels: brickKernels,
               markStats: this.#brickMarkStats,
+              ...(o.brickAdmission !== undefined ? { admission: o.brickAdmission } : {}),
               ...(this.partial ? { partial: true } : {}),
             },
             { retire: (destroy) => this.#retire(destroy), rebind: () => this.#ownVersion++ },
