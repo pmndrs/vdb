@@ -13,6 +13,8 @@ import { collectErrors } from "./console-errors";
 const DEMO = "/src/demos/16-streaming/index.html";
 const SOURCE = "/fixtures/vdb-samples/smoke.vdb";
 const BASE = "presentation=readback&test=1&still=1&asset=smoke&quality=low&temporal=0";
+/** The A/B rows record every step locally and every 4th on CI (each step holds the stream for a few settled frames). */
+const AB_EVERY = process.env.CI ? 4 : 1;
 /** His smoke.wvdb needs 15,155 B before LOD0 can draw (demo 09's gate); ours with whole 1 KiB chunks. */
 const GATE = Math.floor(14.8 * 1024);
 
@@ -245,13 +247,13 @@ test.describe("demo 16 — gallery: streaming", () => {
       const fixture = await page.request.head(SOURCE);
       test.skip(!fixture.ok(), `fixtures missing (${SOURCE} -> ${fixture.status()}): pnpm fixtures:vdb-samples`);
       const errors = collectErrors(page);
-      await page.goto(`${DEMO}?${BASE}&gallery=0&partial=1${brick === "off" ? "" : `&brick=${brick}`}${lod === "none" ? "&lod=none" : ""}${codec === "none" ? "" : `&codec=${codec}`}`);
+      await page.goto(`${DEMO}?${BASE}&gallery=0&partial=1&ab=1&abEvery=${AB_EVERY}${brick === "off" ? "" : `&brick=${brick}`}${lod === "none" ? "&lod=none" : ""}${codec === "none" ? "" : `&codec=${codec}`}`);
       await page.waitForFunction(() => window.__DEMO16__?.error !== undefined || window.__DEMO16__?.done === true, undefined, { timeout: 880_000 });
       const state = (await page.evaluate(() => window.__DEMO16__))!;
       expect(state.error).toBeUndefined();
       expect(state.uncaptured).toEqual([]);
       const ab = state.partialRun?.ab;
-      expect(ab, "no A/B (needs ?test=1&partial=1)").toBeDefined();
+      expect(ab, "no A/B (needs ?test=1&partial=1&ab=1)").toBeDefined();
       const rows = ab!.steps.map(
         (s) =>
           `| ${s.bytes} | ${s.leaves}/${s.leafCount} | ${ab!.previewPsnr.toFixed(2)} | ${(ab!.previewWithin2 * 100).toFixed(1)} % | ${s.psnr.toFixed(2)} | ${(s.within2 * 100).toFixed(1)} % | ${s.firstPsnr.toFixed(2)} | ${s.drawn} |`,

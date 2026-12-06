@@ -173,7 +173,7 @@ interface PartialRun {
   steps: { arrived: number; from: number; to: number; leaves: number }[];
   /** The frame drawn at the first step (the full grid partial, the preview under it). */
   firstFrame: Snapshot | null;
-  /** K4.22a-c (agent E) `?test=1`: the per-step A/B against the final frame (see {@link PartialAb}). */
+  /** K4.22a-c (agent E) `?test=1&ab=1`: the per-step A/B against the final frame (see {@link PartialAb}). */
   ab?: PartialAb;
 }
 
@@ -269,6 +269,10 @@ const STILL_MODE = TEST || params.get("still") === "1";
  */
 const NVDB_PARTIAL = params.get("partial") === "1";
 const FLOAT_BAKE = NVDB_PARTIAL || params.get("bake") === "float";
+/** K4.22a-c A/B (`?partial=1&test=1&ab=1`): per-step frames vs the final. Its own flag: it holds the stream for every
+ * step (minutes on CI), so the K4.22a-c6 test of the same query must not pay for it. `&abEvery=N` records every Nth step. */
+const AB = TEST && NVDB_PARTIAL && params.get("ab") === "1";
+const AB_EVERY = Math.max(1, Math.floor(Number(params.get("abEvery") ?? "1")) || 1);
 /** Smallest `arrived` advance that makes a partial step after the first (bytes). */
 const PARTIAL_STEP = Math.max(0, Number(params.get("partialStep") ?? 262144));
 /** K4.22a-c A/B: `?brick=f32|f16` gives the sparse source the (internal) brick cache. */
@@ -741,11 +745,11 @@ async function run(): Promise<void> {
 
     let held: Promise<void> | null = null;
     let versionAfterPreview = -1;
-    // K4.22a-c A/B (`?partial=1&test=1`): the frame without a volume, the preview's, the final one, and each step's.
+    // K4.22a-c A/B (`?partial=1&test=1&ab=1`): the frame without a volume, the preview's, the final one, and each step's.
     const abSteps: { bytes: number; arrived: number; leaves: number; leafCount: number; first: Uint8ClampedArray; settled: Uint8ClampedArray; drawn: number }[] = [];
     let abPreview: Uint8ClampedArray | null = null;
     let abFinal: Uint8ClampedArray | null = null;
-    const abEmpty = TEST && NVDB_PARTIAL ? (await serial(() => settle())).pixels : null;
+    const abEmpty = AB ? (await serial(() => settle())).pixels : null;
     const speed = controls.speed * 1024;
     t0 = performance.now();
     const throttled = throttle(opened.response, {
@@ -790,7 +794,7 @@ async function run(): Promise<void> {
         });
         held.catch((err: unknown) => shell.fail(err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err)));
       }
-      if (TEST && sparse && !e.complete) {
+      if (AB && sparse && !e.complete && (run.events - 1) % AB_EVERY === 0) {
         // K4.22a-c A/B: every step's first frame and settled frame (the stream waits for them).
         const record = { bytes: state.transferred, arrived: run.lastArrived, leaves: e.leavesArrived, leafCount: e.leafCount };
         held = serial(async () => {
@@ -829,7 +833,7 @@ async function run(): Promise<void> {
         await present(); // the first frame (compiles at the first grid)
         const settled = await present(); // a settled frame
         if (e.final && settled) state.finalHash = fnv(settled);
-        if (TEST && NVDB_PARTIAL) {
+        if (AB) {
           const s = (await settle()).pixels;
           if (s) {
             if (e.final) abFinal = new Uint8ClampedArray(s);
