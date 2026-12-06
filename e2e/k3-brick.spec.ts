@@ -55,6 +55,7 @@ interface Result {
   kernels?: KernelCase[];
   eviction?: { mode: string; rounds: { half: number; mismatches: number; over: number; hits: number; counters: Counters }[] }[];
   imageChange?: { mode: string; mismatches: number; over: number; hits: number; dropped: number }[];
+  admission?: { mode: string; pages: Record<number, number>; capacity: number; denied: number; windows: number; bad: number; deniedOffTree: number; deniedSamples: number; hits: number; counters: { admission: Record<string, unknown> }; pass: boolean; why: string[] }[];
   warnings: string[];
   uncaptured: string[];
 }
@@ -188,4 +189,28 @@ test("K3.2f-e fail-before: mutation 'wgsl-brick-section' (the grid marks the gat
   expect(r.error, detail).toBeUndefined();
   expect(r.kernels!.length, detail).toBe(6);
   expect(r.kernels!.filter((k) => k.stats).every((k) => !k.pass), detail).toBe(true);
+});
+
+// K3.2f-e1: per-volume admission. An atlas sized to every volume's lod-0 working set but the largest's: the largest is
+// denied (header closed, it marks nothing), the others stay warm; every window exact (the denied volume's samples are
+// the tree's bits in f32 AND f16), through its probe and second denial.
+test("K3.2f-e1 brick admission: an overflowing volume reads the tree and marks nothing, the others keep the cache, values exact", async ({ page }) => {
+  const r = await run(page, "?phase=admission");
+  const detail = JSON.stringify({ error: r.error, admission: r.admission }, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  console.log(
+    `k3-brick admission (${r.adapter}):\n  ` +
+      r.admission!.map((a) => `${a.mode}: pages ${JSON.stringify(a.pages)}, capacity ${a.capacity}, denied v${a.denied}, windows ${a.windows}, bad ${a.bad}, denied samples ${a.deniedSamples} (off tree ${a.deniedOffTree}), hits ${a.hits}, ${JSON.stringify(a.counters.admission)}, ${a.pass ? "ok" : a.why.join("; ")}`).join("\n  "),
+  );
+  expect(r.admission!.length, detail).toBe(2);
+  for (const a of r.admission!) expect(a.pass, `${a.mode}: ${a.why.join("; ")}\n${detail}`).toBe(true);
+});
+
+test("K3.2f-e1 fail-before: mutation 'wgsl-brick-header' (the sampler ignores a closed header) fails the admission probe", async ({ page }) => {
+  const r = await run(page, "?phase=admission&mode=f32&mutate=wgsl-brick-header");
+  const detail = JSON.stringify({ error: r.error, admission: r.admission?.map((a) => ({ pass: a.pass, why: a.why })) }, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.admission!.length, detail).toBe(1);
+  expect(r.admission![0]!.pass, detail).toBe(false);
 });

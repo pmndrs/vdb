@@ -6,7 +6,8 @@
  * read and mark (`brickKernels`), the per-kernel mark sections (`brickMarkStats`) and their counters. Kernels do not
  * run on the fake: the GPU parity probe is e2e/k3-brick.spec.ts, the allocator's own tests
  * test/tools/brick-cache.test.ts. K4.22a-c3: a partial source's fill jobs, its fallback-change invalidation and its
- * partial fill and miss WGSL.
+ * partial fill and miss WGSL. K3.2f-e1: per-volume admission (an overflowing volume's header closes; probes, waits,
+ * hysteresis; image, layout and fallback changes).
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { VDBGridPool } from "../../src/core/index.js";
@@ -274,7 +275,8 @@ describe("brick cache page table (K3.2f)", () => {
 
   it("overflows instead of evicting bricks marked in the same window; the budget caps fills per update", async () => {
     const a = pool.add(image([32, 8, 8], [0, 0, 0]));
-    const source = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f16", brickCapacity: 3, brickBudget: 2 } as VDBSparseSourceInternalOptions);
+    // K3.2f-e1: without admission (4 marked pages would not fit 3 bricks: the volume would be denied).
+    const source = vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f16", brickCapacity: 3, brickBudget: 2, brickAdmission: false } as VDBSparseSourceInternalOptions);
     source.volume({ density: a }, { stats: STATS });
     frame(source);
     mark([0, 1, 2, 3]);
@@ -697,5 +699,171 @@ describe("constant pages (K3.2f-d)", () => {
     }
     expect(vdbSparseBrickCacheInfo(source)!.constant).toBe(0);
     expect(pagesBuffer().words()[H]).toBe(0);
+  });
+});
+
+describe("brick cache admission (K3.2f-e1)", () => {
+  const NO = 0xffffffff;
+  const source = (extra: Partial<VDBSparseSourceInternalOptions> = {}) =>
+    vdbSparseSource(pool, { lod: "none", types: ["float"], brickCache: "f32", ...extra } as VDBSparseSourceInternalOptions);
+  /** `n` frames, each after marking `pages` (the sampler marks every frame it reads them), each followed by a settle. */
+  async function run(s: VDBSparseSource, pages: readonly number[], n: number): Promise<void> {
+    for (let i = 0; i < n; i++) {
+      mark(pages);
+      frame(s);
+      await s.settled();
+    }
+  }
+  const head = (v: number) => pagesBuffer().words()[4 * v];
+  const range = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => a + i);
+
+  it("adds no WGSL: on or off, the source text is the same (a denied volume's header reads 'no pages')", () => {
+    const base: VDBSparseSourceWgslInternalOptions = { slot: { group: 2, firstBinding: 0 }, profile: "march" };
+    for (const brickCache of ["f32", "f16"] as const) {
+      const on = vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"], brickCache } as VDBSparseSourceInternalOptions);
+      const off = vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"], brickCache, brickAdmission: false } as VDBSparseSourceInternalOptions);
+      expect(on.wgsl(base)).toBe(off.wgsl(base));
+      expect(on.wgsl(base)).toContain("if h.x != 0xffffffffu && all(c < h.yzw) {");
+    }
+    expect(() => source({ brickAdmission: "yes" as unknown as boolean })).toThrow(/brickAdmission/);
+  });
+
+  it("denies a volume whose marks overflow the atlas: header closed, bricks freed; a volume that fits keeps the cache", async () => {
+    const a = pool.add(image([32, 8, 8], [0, 0, 0])); // 4 pages: 0..3
+    const b = pool.add(image([8, 8, 8], [0, 0, 0], 2)); // 1 page: 4
+    const s = source({ brickCapacity: 3 });
+    s.volume({ density: a }, { stats: STATS });
+    s.volume({ density: b }, { stats: STATS });
+    frame(s);
+    await run(s, [0, 1, 4], 4);
+    let info = vdbSparseBrickCacheInfo(s)!;
+    expect([info.resident, info.admission.denied, info.admission.denials]).toEqual([3, 0, 0]);
+    const cache = bricks(s);
+    expect(cache.admission(0)).toEqual({ admitted: true, probing: false, pages: 2, retryAt: 0, backoff: 0 });
+    // a now reads 4 pages: 1 + 4 > 3, the smaller b stays. a's two bricks go, its header closes.
+    await run(s, [0, 1, 2, 3, 4], 4);
+    info = vdbSparseBrickCacheInfo(s)!;
+    expect(cache.admission(0)).toMatchObject({ admitted: false, probing: false, pages: 4, backoff: 16 });
+    expect(cache.admission(1)).toMatchObject({ admitted: true, pages: 1 });
+    expect(info.admission).toMatchObject({ enabled: true, denied: 1, deniedPages: 4, denials: 1, probes: 0 });
+    expect(info.resident).toBe(1);
+    expect(info.dropped).toBe(2);
+    expect([head(0), head(1)]).toEqual([NO, 4]);
+    const H = cache.headerWords;
+    const w = pagesBuffer().words();
+    expect([w[H], w[H + 1], w[H + 2], w[H + 3]]).toEqual([0, 0, 0, 0]);
+    expect(w[H + 4]).not.toBe(0);
+    // Marks of a that were in flight (frames before the header closed) take no bricks.
+    const fillsBefore = info.fills;
+    await run(s, [0, 1, 2, 4], 4);
+    info = vdbSparseBrickCacheInfo(s)!;
+    expect(info.fills).toBe(fillsBefore);
+    expect(info.resident).toBe(1);
+  });
+
+  it("probes again after its wait; an overflowing probe doubles the wait, one that fits 7/8 of the atlas is admitted", async () => {
+    const a = pool.add(image([64, 8, 8], [0, 0, 0])); // 8 pages
+    const s = source({ brickCapacity: 4 });
+    s.volume({ density: a }, { stats: STATS });
+    frame(s);
+    const cache = bricks(s);
+    await run(s, range(0, 8), 4);
+    expect(cache.admission(0)).toMatchObject({ admitted: false, backoff: 16 });
+    // Closed: frames until the probe opens it again, about 16 updates after the denial.
+    let waited = 0;
+    while (!cache.admission(0)!.admitted && waited < 40) {
+      await run(s, [], 1);
+      waited++;
+    }
+    expect(waited).toBeGreaterThan(10);
+    expect(waited).toBeLessThanOrEqual(16);
+    expect(cache.admission(0)).toMatchObject({ admitted: true, probing: true });
+    expect(head(0)).toBe(0);
+    expect(vdbSparseBrickCacheInfo(s)!.admission.probes).toBe(1);
+    // The probe still reads 8 pages: denied again, the wait doubles; nothing was filled.
+    await run(s, range(0, 8), 6);
+    expect(cache.admission(0)).toMatchObject({ admitted: false, probing: false, pages: 8, backoff: 32 });
+    expect(vdbSparseBrickCacheInfo(s)!.fills).toBe(0);
+    // Camera moved: 4 pages fit the atlas but not 7/8 of it (3): the next probe stays out.
+    for (let i = 0; i < 40 && !cache.admission(0)!.admitted; i++) await run(s, [], 1);
+    expect(cache.admission(0)!.probing).toBe(true);
+    await run(s, range(0, 4), 6);
+    expect(cache.admission(0)).toMatchObject({ admitted: false, pages: 4, backoff: 64 });
+    // 3 pages: admitted, filled, the wait resets on the next denial only.
+    for (let i = 0; i < 80 && !cache.admission(0)!.admitted; i++) await run(s, [], 1);
+    await run(s, range(0, 3), 6);
+    expect(cache.admission(0)).toMatchObject({ admitted: true, probing: false, pages: 3 });
+    const info = vdbSparseBrickCacheInfo(s)!;
+    expect(info.admission).toMatchObject({ denied: 0, denials: 3, probes: 3, admits: 1 });
+    expect(info.resident).toBe(3);
+    // Admitted, it may grow to the whole atlas (no hysteresis once in).
+    await run(s, range(0, 4), 6);
+    expect(cache.admission(0)).toMatchObject({ admitted: true, pages: 4 });
+    expect(vdbSparseBrickCacheInfo(s)!.resident).toBe(4);
+  });
+
+  it("judges against the largest atlas, not the layers made so far: a set past one layer that fits is admitted and grows it", async () => {
+    const a = pool.add(image([64, 40, 64], [0, 0, 0])); // 320 pages
+    const s = source({ brickCapacity: 512, brickBudget: 400 });
+    s.volume({ density: a }, { stats: STATS });
+    frame(s);
+    expect(vdbSparseBrickCacheInfo(s)!.capacity).toBe(256);
+    await run(s, range(0, 300), 6);
+    expect(bricks(s).admission(0)).toMatchObject({ admitted: true, pages: 300 });
+    const info = vdbSparseBrickCacheInfo(s)!;
+    expect([info.capacity, info.resident]).toEqual([512, 300]);
+  });
+
+  it("without admission an overflowing volume keeps marking and evicting (K3.2f)", async () => {
+    const a = pool.add(image([64, 8, 8], [0, 0, 0]));
+    const s = source({ brickCapacity: 4, brickAdmission: false });
+    s.volume({ density: a }, { stats: STATS });
+    frame(s);
+    await run(s, range(0, 8), 8);
+    const info = vdbSparseBrickCacheInfo(s)!;
+    expect(head(0)).toBe(0);
+    expect(info.admission).toMatchObject({ enabled: false, denied: 0, denials: 0 });
+    expect(info.resident).toBe(4);
+    expect(bricks(s).admission(0)).toMatchObject({ admitted: true, pages: -1 });
+  });
+
+  it("an image change keeps the denial; a layout change keeps a kept volume's, a new volume starts admitted", async () => {
+    const a = pool.add(image([64, 8, 8], [0, 0, 0]));
+    const b = pool.add(image([8, 8, 8], [0, 0, 0], 2));
+    const s = source({ brickCapacity: 4 });
+    s.volume({ density: a }, { stats: STATS });
+    frame(s);
+    const cache = bricks(s);
+    await run(s, range(0, 8), 4);
+    expect(cache.admission(0)!.admitted).toBe(false);
+    pool.replace(a, image([64, 8, 8], [0, 0, 0], 7));
+    frame(s);
+    expect(cache.admission(0)!.admitted).toBe(false);
+    expect(head(0)).toBe(NO);
+    s.volume({ density: b }, { stats: STATS });
+    frame(s);
+    expect(cache.admission(0)!.admitted).toBe(false);
+    expect(cache.admission(1)).toMatchObject({ admitted: true, pages: -1 });
+    expect([head(0), head(1)]).toEqual([NO, 8]);
+    await run(s, [8], 4);
+    expect(vdbSparseBrickCacheInfo(s)!.resident).toBe(1);
+  });
+
+  it("partial sources: a denied volume's misses read the partial rule; a fallback change does not reopen it", async () => {
+    const a = pool.add(image([64, 8, 8], [0, 0, 0]));
+    const preview = pool.add(image([8, 4, 4], [0, 0, 0], 5));
+    const s = source({ brickCapacity: 4, partial: true });
+    s.volume({ density: a }, { stats: STATS });
+    vdbSparseSetFallback(s, 0, { grid: preview, arrived: 4000 });
+    frame(s);
+    await run(s, range(0, 8), 4);
+    expect(bricks(s).admission(0)!.admitted).toBe(false);
+    vdbSparseSetFallback(s, 0, { grid: preview, arrived: 9000 });
+    frame(s);
+    expect(bricks(s).admission(0)!.admitted).toBe(false);
+    expect(head(0)).toBe(NO);
+    const w = s.wgsl({ slot: { group: 2, firstBinding: 0 }, profile: "march" });
+    const fn = w.slice(w.indexOf("fn vdbSrcBrickLevel0("));
+    expect(fn.slice(0, fn.indexOf("\n}") + 2)).toMatch(/\n {4}return vdbSrcPartialLevel0\(v, g, p\);\n\}$/);
   });
 });

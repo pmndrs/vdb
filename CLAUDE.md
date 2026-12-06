@@ -1517,5 +1517,11 @@ From v1; details in docs/archive/handoffs/.
   a slot: code that reads the page table (`checkAtlas`-style readbacks, probes) must skip `e >= 0x80000000` before
   `e - 1`. Constant pages leave the residency, so `resident` counts bricks only (`constant` counts the others). The
   k3-brick probe's constant pages are all zero: a mutation that keeps 0 → 0 passes there.
+- K3.2f-e1 brick admission (on whenever `brickCache` is): a volume whose policy pages do not fit `capacityMax` (smallest
+  working set first) is DENIED: header word 0 = `0xffffffff`, no marks, bricks dropped, probe after 16 → 256 updates. A
+  working-set measurement of an overflowing volume (`brick-working-set.mjs`, `kernelMarks`) needs `?brickAdmission=0`
+  (a denied volume marks nothing after its first window), and so does any test of eviction with a small `brickCapacity`
+  (k3-brick's eviction phase, the fake-device overflow test). A fake-device test of a probe must mark before EVERY
+  frame: the probe's first window is not judged, and a judged window with no marks reads as "0 pages, fits".
 - A spec file's tests run one after another unless the file says `test.describe.configure({ mode: "parallel" })`:
   `--workers=N` alone ran `k4-partial-channels.spec.ts`'s 7 tests on 1 worker (10 min).

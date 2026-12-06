@@ -12,7 +12,11 @@ import {
   vdbBrickConstantValue,
   vdbBrickConstantWord,
   vdbBrickConstantWordOf,
+  VDB_BRICK_ADMIT_RETRY,
+  VDB_BRICK_ADMIT_RETRY_MAX,
   VDB_BRICK_KERNELS,
+  vdbBrickAdmit,
+  vdbBrickAdmitBackoff,
   VDB_BRICK_SIDE,
   vdbBrickKernelUse,
   vdbBrickMarkSections,
@@ -355,5 +359,41 @@ describe("constant pages (K3.2f-d)", () => {
     }
     expect([...seen].sort()).toEqual([0, 0.5]);
     expect(varying).toBeGreaterThan(0);
+  });
+});
+
+describe("per-volume admission (K3.2f-e1)", () => {
+  const vol = (v: number, pages: number, probing = false) => ({ v, pages, probing });
+
+  it("admits the smallest working sets first while their sum fits; a volume past the capacity alone is denied", () => {
+    expect([...vdbBrickAdmit([vol(0, 100)], 100)]).toEqual([0]);
+    expect([...vdbBrickAdmit([vol(0, 101)], 100)]).toEqual([]);
+    // 60 + 30 fit, 70 does not on top of them; order of arrival does not matter.
+    expect([...vdbBrickAdmit([vol(0, 70), vol(1, 60), vol(2, 30)], 100)].sort()).toEqual([1, 2]);
+    expect([...vdbBrickAdmit([vol(2, 30), vol(0, 70), vol(1, 60)], 100)].sort()).toEqual([1, 2]);
+    // Ties by slot; an empty working set always fits.
+    expect([...vdbBrickAdmit([vol(5, 60), vol(3, 60), vol(9, 0)], 100)].sort()).toEqual([3, 9]);
+    // A smaller volume later in the order still gets in after a larger one was denied.
+    expect([...vdbBrickAdmit([vol(0, 50), vol(1, 60), vol(2, 70)], 120)].sort()).toEqual([0, 1]);
+  });
+
+  it("a probing volume must fit in 7/8 of the capacity (hysteresis); an admitted one in all of it", () => {
+    expect([...vdbBrickAdmit([vol(0, 90)], 100)]).toEqual([0]);
+    expect([...vdbBrickAdmit([vol(0, 90, true)], 100)]).toEqual([]);
+    expect([...vdbBrickAdmit([vol(0, 87, true)], 100)]).toEqual([0]);
+    expect([...vdbBrickAdmit([vol(0, 88, true)], 100)]).toEqual([]);
+    // A small probe takes its place before a larger admitted volume that then no longer fits (no flapping: the
+    // larger one's own probe meets the hysteresis next time).
+    expect([...vdbBrickAdmit([vol(0, 900), vol(1, 200, true)], 1000)]).toEqual([1]);
+    expect([...vdbBrickAdmit([vol(0, 900, true), vol(1, 200)], 1000)]).toEqual([1]);
+  });
+
+  it("the wait after a denial starts at the retry and doubles up to the max", () => {
+    const waits: number[] = [];
+    let b = 0;
+    for (let i = 0; i < 7; i++) waits.push((b = vdbBrickAdmitBackoff(b)));
+    expect(waits).toEqual([16, 32, 64, 128, 256, 256, 256]);
+    expect(VDB_BRICK_ADMIT_RETRY).toBe(16);
+    expect(VDB_BRICK_ADMIT_RETRY_MAX).toBe(256);
   });
 });

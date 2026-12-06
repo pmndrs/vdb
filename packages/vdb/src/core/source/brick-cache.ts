@@ -36,6 +36,8 @@ import {
   vdbBrickOrigin,
   vdbBrickPageLayout,
   vdbBrickPolicyPages,
+  vdbBrickAdmit,
+  vdbBrickAdmitBackoff,
   type VDBBrickKernels,
   type VDBBrickPageLayout,
 } from "../../tools/frame/brick-cache.js";
@@ -69,6 +71,27 @@ export interface VDBSparseBrickOptions {
    * freed and its page word holds the value. Default false (the K3.2f fill kernel and jobs byte for byte).
    */
   readonly constant?: boolean;
+  /**
+   * K3.2f-e1: per-volume admission (default true). A volume whose marked pages do not fit what the atlas can give it
+   * (`tools` `vdbBrickAdmit`) is denied: its header reads "no pages", so it reads the tree and marks nothing, and its
+   * bricks are freed; it probes again after a wait that doubles per denial. false: K3.2f (every volume marks and
+   * competes for bricks; an overflowing one evicts and refills every window).
+   */
+  readonly admission?: boolean;
+}
+
+/** K3.2f-e1: a volume's admission state (`VDBSparseBrickCache.admission(v)`). */
+export interface VDBSparseBrickAdmission {
+  /** The volume reads and marks the cache (its header is open). */
+  readonly admitted: boolean;
+  /** Admitted again for a probe, not judged yet. */
+  readonly probing: boolean;
+  /** Its policy pages in the last judged observation (-1: none yet). */
+  readonly pages: number;
+  /** Denied: the update at which it probes again (0 while admitted). */
+  readonly retryAt: number;
+  /** The wait of its last denial (0: never denied). */
+  readonly backoff: number;
 }
 
 /** K4.22a-c3: a volume's preview fallback as the cache reads it (the source's `setFallback`). */
@@ -136,6 +159,11 @@ export interface VDBSparseBrickCounters {
   /** K3.2f-d (`constant`): pages that read their constant from the page word now, and slots freed so (total). */
   readonly constant: number;
   readonly constantFreed: number;
+  /**
+   * K3.2f-e1: admission. `denied`: volumes now reading the tree; `deniedPages`: their policy pages when last judged;
+   * `denials` / `probes` / `admits`: totals (a probe is a denied volume opened again; an admit, a probe that fitted).
+   */
+  readonly admission: { readonly enabled: boolean; readonly denied: number; readonly deniedPages: number; readonly denials: number; readonly probes: number; readonly admits: number; readonly strayMarks: number };
 }
 
 const BUFFER = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, STORAGE: 0x80 } as const;
@@ -432,6 +460,20 @@ interface Region {
    */
   fallbackKey: string;
   previewRevision: number;
+  /**
+   * K3.2f-e1: admission. `admitted`: the header is open (the volume reads and marks); `openedAt`: the update whose
+   * frames first saw it open (an observation is judged for the volume only if its window starts at or after it);
+   * `probing`: opened again after a denial and not judged yet; `pages`: policy pages when last judged; `retryAt`,
+   * `backoff`: when a denied volume probes again, and the wait that gave it.
+   */
+  admitted: boolean;
+  openedAt: number;
+  probing: boolean;
+  pages: number;
+  retryAt: number;
+  backoff: number;
+  /** K3.2f-e1: the update whose frames first saw the header closed (a window from it on holds none of its marks). */
+  closedAt: number;
 }
 
 /** K3.2f-d: the constant results of one fill, on their way back. */
@@ -450,6 +492,8 @@ interface MarksReadback {
   readonly buffer: GPUBuffer;
   readonly epoch: number;
   readonly recordedAt: number;
+  /** K3.2f-e1: the update at which this window's marks started (the clear before it): frames after updates `windowFrom … recordedAt − 1`. */
+  readonly windowFrom: number;
   mapping: Promise<void> | null;
 }
 
@@ -487,7 +531,10 @@ export class VDBSparseBrickCache {
   #jobs: GPUBuffer | null = null;
   #readback: MarksReadback | null = null;
   #spare: GPUBuffer | null = null;
-  #observation: { bits: Uint32Array; epoch: number } | null = null;
+  #observation: { bits: Uint32Array; epoch: number; windowFrom: number } | null = null;
+  /** K3.2f-e1: per-volume admission on. */
+  readonly #admission: boolean;
+  #admissionCounters = { denials: 0, probes: 0, admits: 0, strayMarks: 0 };
   #epoch = 0;
   #updates = 0;
   /** The update at which the marks buffer was last cleared or made (its marks start after it). */
@@ -521,6 +568,8 @@ export class VDBSparseBrickCache {
     this.#partial = o.partial ?? false;
     this.#constantOn = o.constant ?? false;
     if (this.#constantOn && (o.mode !== "f32" || this.#partial)) throw bad("brickConstant needs brickCache 'f32' and no partial.");
+    if (o.admission !== undefined && typeof o.admission !== "boolean") throw bad("brickAdmission must be a boolean.");
+    this.#admission = o.admission ?? true;
     const limits = (device.limits ?? {}) as { maxTextureDimension3D?: number; maxBufferSize?: number };
     const maxLayers = Math.max(1, Math.floor((limits.maxTextureDimension3D ?? 2048) / VDB_BRICK_SIDE));
     // Dawn's zero-fill of a new texture goes through one buffer of its padded size: stay under half maxBufferSize.
@@ -602,6 +651,12 @@ export class VDBSparseBrickCache {
     return r ? { base: r.base, layout: r.layout, gridId: r.gridId } : null;
   }
 
+  /** K3.2f-e1: a volume slot's admission state, for tests and probes (null: no such volume). */
+  admission(v: number): VDBSparseBrickAdmission | null {
+    const r = this.#regions.find((x) => x.volume.v === v);
+    return r ? { admitted: r.admitted, probing: r.probing, pages: r.pages, retryAt: r.admitted ? 0 : r.retryAt, backoff: r.backoff } : null;
+  }
+
   get counters(): VDBSparseBrickCounters {
     const t = this.#atlas;
     const c = this.#counters;
@@ -636,6 +691,12 @@ export class VDBSparseBrickCache {
       kernelMarks,
       constant: this.#constant.size,
       constantFreed: c.constantFreed,
+      admission: {
+        enabled: this.#admission,
+        denied: this.#regions.filter((r) => r.base >= 0 && !r.admitted).length,
+        deniedPages: this.#regions.reduce((n, r) => n + (r.base >= 0 && !r.admitted ? Math.max(0, r.pages) : 0), 0),
+        ...this.#admissionCounters,
+      },
     };
   }
 
@@ -660,6 +721,15 @@ export class VDBSparseBrickCache {
         ready: same ? prev.ready : false,
         fallbackKey: same ? prev.fallbackKey : "",
         previewRevision: same ? prev.previewRevision : -1,
+        // K3.2f-e1: a kept range keeps its admission (a denied one stays denied until its retry); a new one starts
+        // admitted. The marks start again after this layout, so every open volume is judged from the next window.
+        admitted: same ? prev.admitted : true,
+        openedAt: this.#updates + 1,
+        probing: same ? prev.probing : false,
+        pages: same ? prev.pages : -1,
+        retryAt: same ? prev.retryAt : 0,
+        closedAt: same ? prev.closedAt : 0,
+        backoff: same ? prev.backoff : 0,
       });
       if (fits) pages += layout.count;
     }
@@ -686,7 +756,7 @@ export class VDBSparseBrickCache {
     table.fill(VDB_BRICK_NO_PAGES, 0, this.headerWords);
     for (const r of next) {
       if (r.base < 0) continue;
-      table.set([r.base, ...r.layout.dims], 4 * r.volume.v);
+      table.set([r.admitted ? r.base : VDB_BRICK_NO_PAGES, ...r.layout.dims], 4 * r.volume.v);
     }
     for (const [page, slot] of this.#residency.entries()) table[this.headerWords + page] = slot + 1;
     this.#table = table;
@@ -709,7 +779,15 @@ export class VDBSparseBrickCache {
   // ---- per update ----
 
   #setEntry(page: number, value: number): void {
-    const w = this.headerWords + page;
+    this.#setWord(this.headerWords + page, value);
+  }
+
+  /** K3.2f-e1: opens (first page) or closes (`VDB_BRICK_NO_PAGES`) a volume's header. */
+  #setHeader(r: Region): void {
+    if (r.base >= 0) this.#setWord(4 * r.volume.v, r.admitted ? r.base : VDB_BRICK_NO_PAGES);
+  }
+
+  #setWord(w: number, value: number): void {
     this.#table[w] = value;
     this.#dirty = this.#dirty[0] === this.#dirty[1] ? [w, w + 1] : [Math.min(this.#dirty[0], w), Math.max(this.#dirty[1], w + 1)];
   }
@@ -803,12 +881,20 @@ export class VDBSparseBrickCache {
         r.ready = true;
       }
       if (this.#partial) this.#followFallback(r);
+      // K3.2f-e1: a denied volume whose wait is over opens its header again for a probe (judged from the next window).
+      if (this.#admission && !r.admitted && r.base >= 0 && this.#updates >= r.retryAt) {
+        r.admitted = true;
+        r.probing = true;
+        r.openedAt = this.#updates;
+        this.#setHeader(r);
+        this.#admissionCounters.probes++;
+      }
     }
     if (this.#constantOn) this.#constantIn(encoder);
     const obs = this.#observation;
     if (obs && obs.epoch === this.#epoch) {
       this.#observation = null;
-      this.#apply(encoder, obs.bits);
+      this.#apply(encoder, obs.bits, obs.windowFrom);
     }
     if (this.#dirty[1] > this.#dirty[0]) {
       const [lo, hi] = this.#dirty;
@@ -818,15 +904,35 @@ export class VDBSparseBrickCache {
     this.#marksOut(encoder);
   }
 
-  #apply(encoder: GPUCommandEncoder, bits: Uint32Array): void {
-    const ready = this.#regions.filter((r) => r.ready && r.base >= 0);
+  #apply(encoder: GPUCommandEncoder, bits: Uint32Array, windowFrom: number): void {
+    // K3.2f-e1: with admission, only volumes whose header was open for the whole window count (a denied volume's
+    // marks from before its header closed, and a probe's partial window, take no bricks).
+    let ready = this.#regions.filter((r) => r.ready && r.base >= 0 && (!this.#admission || (r.admitted && r.openedAt <= windowFrom)));
+    const regionOf = (page: number) => ready.find((r) => page >= r.base && page < r.base + r.layout.count);
     // Only pages of resident images take a brick (the others keep reading the tree).
-    const isReady = (page: number) => ready.some((r) => page >= r.base && page < r.base + r.layout.count);
+    const isReady = (page: number) => regionOf(page) !== undefined;
     // K3.2f-e: the marks of each section (one per kernel with markStats), then the pages the policy gives bricks to.
-    const sections = vdbBrickMarkSections(bits, this.#sections, this.#pages).map((list) => list.filter(isReady));
-    const policy = vdbBrickPolicyPages(this.#kernels, sections);
-    // K3.2f-d: a constant page reads its page word; it takes no brick.
-    const marked = this.#constant.size ? policy.filter((page) => !this.#constant.has(page)) : policy;
+    const raw = vdbBrickMarkSections(bits, this.#sections, this.#pages);
+    if (this.#admission) {
+      // K3.2f-e1: marks of volumes closed for the whole window (the GPU must leave none: a check, not a policy).
+      const closed = this.#regions.filter((r) => r.base >= 0 && !r.admitted && r.closedAt <= windowFrom);
+      let stray = 0;
+      for (const list of raw) for (const page of list) if (closed.some((r) => page >= r.base && page < r.base + r.layout.count)) stray++;
+      this.#admissionCounters.strayMarks = stray;
+    }
+    let sections = raw.map((list) => list.filter(isReady));
+    let marked = vdbBrickPolicyPages(this.#kernels, sections);
+    // K3.2f-d: a constant page reads its page word; it takes no brick (nor counts for admission).
+    if (this.#constant.size) marked = marked.filter((page) => !this.#constant.has(page));
+    const markedAll = marked.length;
+    if (this.#admission) {
+      const admitted = this.#admit(ready, marked);
+      if (admitted.size < ready.length) {
+        ready = ready.filter((r) => admitted.has(r.volume.v));
+        sections = sections.map((list) => list.filter(isReady));
+        marked = marked.filter(isReady);
+      }
+    }
     let missing = 0;
     for (const page of marked) if (this.#residency.slotOf(page) < 0) missing++;
     const kernelMisses = this.#kernelMarks ? sections.map((list) => list.reduce((n, page) => n + (this.#residency.slotOf(page) < 0 ? 1 : 0), 0)) : null;
@@ -835,7 +941,7 @@ export class VDBSparseBrickCache {
     if (this.#kernelMarks && kernelMisses) this.#countKernels(sections, kernelMisses, o.allocated);
     const c = this.#counters;
     c.observations++;
-    c.marked = marked.length;
+    c.marked = markedAll;
     c.misses = o.misses;
     c.overflow = o.overflow;
     c.evictions += o.evicted.length;
@@ -853,6 +959,46 @@ export class VDBSparseBrickCache {
     this.#fill(encoder, jobs, o.allocated.map(([, slot]) => slot));
     if (this.#constantOn) this.#constantPending = { jobs: o.allocated.map(([page, slot]) => [page, slot] as const), gen: this.#constantGen };
     c.fills += o.allocated.length;
+  }
+
+  /**
+   * K3.2f-e1: judges the volumes of a window (`ready`: open for all of it) on their policy pages (`marked`, ascending)
+   * with `vdbBrickAdmit` against the atlas's largest capacity. A denied volume's header closes (it reads the tree and
+   * marks nothing from the next frame on), its bricks are freed, and it probes again after its wait.
+   */
+  #admit(ready: readonly Region[], marked: readonly number[]): Set<number> {
+    const counts = new Map<Region, number>(ready.map((r) => [r, 0]));
+    let i = 0;
+    for (const r of [...ready].sort((a, b) => a.base - b.base)) {
+      while (i < marked.length && marked[i]! < r.base) i++;
+      let n = 0;
+      while (i < marked.length && marked[i]! < r.base + r.layout.count) {
+        n++;
+        i++;
+      }
+      counts.set(r, n);
+    }
+    const admitted = vdbBrickAdmit(
+      ready.map((r) => ({ v: r.volume.v, pages: counts.get(r)!, probing: r.probing })),
+      this.#capacityMax,
+    );
+    for (const r of ready) {
+      r.pages = counts.get(r)!;
+      if (admitted.has(r.volume.v)) {
+        if (r.probing) this.#admissionCounters.admits++;
+        r.probing = false;
+        continue;
+      }
+      r.admitted = false;
+      r.probing = false;
+      r.backoff = vdbBrickAdmitBackoff(r.backoff);
+      r.retryAt = this.#updates + r.backoff;
+      r.closedAt = this.#updates;
+      this.#setHeader(r);
+      this.#dropRegion(r);
+      this.#admissionCounters.denials++;
+    }
+    return admitted;
   }
 
   /** K3.2f-e: the per-kernel counters of one observation (`markStats`). */
@@ -988,7 +1134,7 @@ export class VDBSparseBrickCache {
           .then(() => {
             const bits = new Uint32Array(r.buffer.getMappedRange().slice(0));
             r.buffer.unmap();
-            if (r.epoch === this.#epoch) this.#observation = { bits, epoch: r.epoch };
+            if (r.epoch === this.#epoch) this.#observation = { bits, epoch: r.epoch, windowFrom: r.windowFrom };
           })
           .catch(() => {})
           .finally(() => {
@@ -1017,8 +1163,9 @@ export class VDBSparseBrickCache {
     }
     encoder.copyBufferToBuffer(this.#marks, 0, buffer, 0, size);
     encoder.clearBuffer(this.#marks, 0, size);
+    const windowFrom = this.#marksFrom;
     this.#marksFrom = this.#updates;
-    this.#readback = { buffer, epoch: this.#epoch, recordedAt: this.#updates, mapping: null };
+    this.#readback = { buffer, epoch: this.#epoch, recordedAt: this.#updates, windowFrom, mapping: null };
   }
 
   /** Resolves when the marks readback in flight has landed. */
