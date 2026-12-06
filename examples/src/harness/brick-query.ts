@@ -9,6 +9,8 @@
  * - K3.2f-e: `?brickKernels=all|gather-marks|gather-only` (which frame kernels read and mark the cache),
  *   `?brickStats=1` (`brickMarkStats`: marks counted per kernel, `kernelMarks` in the counters; the images do not
  *   change), `?brickCapacity=N` and `?brickBudget=N` (bricks; defaults: the core's).
+ * - K3.2f-e1: `?brickAdmission=0|1` (per-volume admission; default the core's, on). Working-set measurements of a volume
+ *   that overflows need `0`: a denied volume marks nothing after its first judged window.
  *
  * `brickCounters()` reports each core source's counters (`result.brick` in the harnesses).
  */
@@ -33,11 +35,14 @@ const count = (name: string): number | undefined => {
   if (!Number.isInteger(n) || n < 1) throw new Error(`?${name}= must be a positive integer, got ${v}`);
   return n;
 };
+const admission = params.get("brickAdmission");
+if (admission !== null && admission !== "0" && admission !== "1") throw new Error(`?brickAdmission= must be 0 or 1, got ${admission}`);
 const BRICK_EXTRA = {
   ...(kernels !== null ? { brickKernels: kernels as BrickKernels } : {}),
   ...(params.get("brickStats") === "1" ? { brickMarkStats: true } : {}),
   ...(count("brickCapacity") !== undefined ? { brickCapacity: count("brickCapacity")! } : {}),
   ...(count("brickBudget") !== undefined ? { brickBudget: count("brickBudget")! } : {}),
+  ...(admission !== null ? { brickAdmission: admission === "1" } : {}),
 };
 
 const band = params.get("band");
@@ -50,7 +55,7 @@ if (band !== null && band !== "base" && band !== "narrow") throw new Error(`?ban
 export const PYRAMID_BAND: "base" | "narrow" = band === "narrow" ? "narrow" : "base";
 
 /** Spread into the `./three` `vdbSparseSource` options (internal `brickCache`, K3.2f-e `brickKernels` …). */
-export function brickOptions(): { brickCache?: "f32" | "f16"; brickKernels?: BrickKernels; brickMarkStats?: boolean; brickCapacity?: number; brickBudget?: number; pyramidBand?: "narrow" } {
+export function brickOptions(): { brickCache?: "f32" | "f16"; brickKernels?: BrickKernels; brickMarkStats?: boolean; brickCapacity?: number; brickBudget?: number; brickAdmission?: boolean; pyramidBand?: "narrow" } {
   return { ...(BRICK ? { brickCache: BRICK, ...BRICK_EXTRA } : {}), ...(PYRAMID_BAND === "narrow" ? { pyramidBand: PYRAMID_BAND } : {}) };
 }
 

@@ -196,7 +196,12 @@ export {
   VDB_BRICK_SIDE,
   VDB_BRICK_TEXELS,
   VDB_BRICK_KERNELS,
+  VDB_BRICK_ADMIT_HYSTERESIS,
+  VDB_BRICK_ADMIT_RETRY,
+  VDB_BRICK_ADMIT_RETRY_MAX,
   VDBBrickResidency,
+  vdbBrickAdmit,
+  vdbBrickAdmitBackoff,
   vdbBrickFillCpu,
   vdbBrickFromHalf,
   vdbBrickHalfBound,
@@ -211,7 +216,7 @@ export {
   vdbBrickTaps,
   vdbBrickToHalf,
 } from "./frame/brick-cache.js";
-export type { VDBBrickKernel, VDBBrickKernels, VDBBrickKernelUse, VDBBrickObservation, VDBBrickPageLayout } from "./frame/brick-cache.js";
+export type { VDBBrickAdmissionVolume, VDBBrickKernel, VDBBrickKernels, VDBBrickKernelUse, VDBBrickObservation, VDBBrickPageLayout } from "./frame/brick-cache.js";
 export type { VDBBoxPyramidLayout, VDBPyramidAtlasLevel, VDBPyramidPacking } from "./frame/pyramid-layout.js";
 export {
   vdbFrameGridCascades,

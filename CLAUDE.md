@@ -1518,5 +1518,11 @@ From v1; details in docs/archive/handoffs/.
   missing leaves, whose mean is not the trilinear rule's (`k4-partial-channels ?mutate=wgsl-st-voxel`).
 - K4.22a-c8: the k4-partial* harnesses' WGSL mutations go through `replaceAll`: a text that the level-0 rule and the
   pick share (`if fb.x != 0xffffffffu {`) mutates both. Anchor a pick-only mutation on its signature line.
+- K3.2f-e1 brick admission (on whenever `brickCache` is): a volume whose policy pages do not fit `capacityMax` (smallest
+  working set first) is DENIED: header word 0 = `0xffffffff`, no marks, bricks dropped, probe after 16 → 256 updates. A
+  working-set measurement of an overflowing volume (`brick-working-set.mjs`, `kernelMarks`) needs `?brickAdmission=0`
+  (a denied volume marks nothing after its first window), and so does any test of eviction with a small `brickCapacity`
+  (k3-brick's eviction phase, the fake-device overflow test). A fake-device test of a probe must mark before EVERY
+  frame: the probe's first window is not judged, and a judged window with no marks reads as "0 pages, fits".
 - A spec file's tests run one after another unless the file says `test.describe.configure({ mode: "parallel" })`:
   `--workers=N` alone ran `k4-partial-channels.spec.ts`'s 7 tests on 1 worker (10 min).

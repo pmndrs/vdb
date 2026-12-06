@@ -455,7 +455,7 @@ async function main(): Promise<void> {
     source.volume({ density: ids.cloud }, { indexBox: cloud.textureIndexBox, image: cloud.image });
     source.volume({ density: ids.s1 }, { indexBox: { min: [-5, 10, 75], max: [18, 30, 94] }, image: S1 });
     const probe = await makeProbe(device, source);
-    const cpu = new Map(source.volumes.map((s) => [s.v, cpuVolume(pool, source, s, images, c.options.pyramidMax ?? 128)]));
+    const cpu = new Map(source.volumes.map((s) => [s.v, cpuVolume(pool, source, s, images, ("pyramidMax" in c.options ? c.options.pyramidMax : undefined) ?? 128)]));
     const samples = inputs(c.seed, source.volumes, N);
     const out = await runProbe(device, source, probe, samples);
     const r = compare(c.name, source, cpu, samples, out);
