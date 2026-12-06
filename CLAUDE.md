@@ -1452,9 +1452,9 @@ From v1; details in docs/archive/handoffs/.
 - K4.22a-c4: with `partialGrids` ZIP grids decode through our `ZlibInflateStream`, which checks the Adler-32; without it they
   go through fflate, which does not. A file with a bad Adler-32 reads without the option and fails with it. The inflater
   rolls back with a thrown non-Error sentinel (`NEED_INPUT`): code inside it must not catch and rewrap errors.
-- K4.22a-c2: the sparse source's partial rule (`partial: true`, `vdbSrcPartialLevel0`) covers the DENSITY's level-0 read
-  only: the HDDA skip, the pyramid / node-average LODs, mask / albedo / emission and the stochastic voxel still read the
-  image (missing leaves are stand-ins there). A brick-cache miss path must call `vdbSrcPartialLevel0`, not
+- K4.22a-c2: the sparse source's partial rule (`partial: true`, `vdbSrcPartialLevel0`) covers the DENSITY's level-0 read;
+  since K4.22a-c7 also the coarse pyramid, the node-average leaf taps and the HDDA skip. Mask / albedo / emission, the
+  stochastic voxel (#76) and the stats readback (`meanNonZero`) still read the image (missing leaves are stand-ins there). A brick-cache miss path must call `vdbSrcPartialLevel0`, not
   `vdbSrcLevel0`, or a missing leaf reads its stand-in. `setFallback` does not move `version` (no rebuild, no relayout);
   the slot's `revision` moves.
 - The vendored read accessor zeroes `leaf.address` when a lookup leaves the cached leaf (`iscached0`), so after a tile
@@ -1466,10 +1466,19 @@ From v1; details in docs/archive/handoffs/.
   (`event.fallback.grid`), removed at the complete step: set `source.setFallback(null)` first (`onPartial` does, with `fallback: null`). Demo 16
   `?partial=1` is a different control from the `.wvdb` `?partial=upsample|…` modes (a value of `1` is the `.nvdb` partial stream); it needs a float
   codec-NONE bake (`?bake=float` makes the same file without the partial mode: the e2e reference). Since K4.22a-c4/c5 ZIP, BLOSC and Fp / Half grids emit them too (`?codec=zip|blosc` bakes the float file with that codec).
-- K4.22a-c (E): the partial-grid fallback covers LEVEL 0 density only. A sparse source with `lod: 'coarse-pyramid'` (the
-  default) builds its pyramid from the partial image, whose missing leaves are stand-ins (the lower node's average in every
-  voxel): demo 16 `?partial=1` is ~16 dB WORSE than showing the preview until ~85 % of the leaves are in. Judge partial
-  streaming with `?lod=none` until K4.22a-c7; the demo 16 A/B's coarse-pyramid row is `test.fail` for that.
+- K4.22a-c (E) / c7: before K4.22a-c7 a partial source's coarse pyramid was built from stand-ins (demo 16 `?partial=1`
+  ~16 dB worse than the preview). Since c7 the pyramid base kernel applies the partial rule per voxel (a missing leaf's
+  voxel reads the preview, trilinear, through the affines; `nvdbPartialBoxPyramidCpu` is the twin) and the demo 16 A/B
+  holds for both lods. The partial base kernel is ONE module for all of the source's types (pipeline cache key
+  `partial:<types>`; the plain `boxPyramidWgsl(type)` text is unchanged), with the fallback in params words 19 / 23
+  (`0xffffffff` = none). A pyramid rebuilds when the fallback's grid, `arrived` or the preview's image revision moves,
+  so a stream rebuilds every pyramid level per partial step (cost not timed).
+- K4.22a-c7: a partial source with `lod: 'node-average'` did not COMPILE before c7 ("unresolved value 'v'" in
+  `vdbSrcNodeLod`): the K4.22a-c2 WGSL tests compared strings only. Compile every new partial variant on SwiftShader
+  (`k4-partial-lod`). Its leaf taps (dim 8) read the preview at the missing leaf's centre (`+ 3.5`), not an average.
+- K4.22a-c7: under `partial` the HDDA skip never skips a cell whose 2x2x2 (or dilated 3x3x3) block holds a missing leaf
+  (bound 1e30), so a stream marches more cells until its leaves are in; tiles and the background still skip. A skip
+  test must sample the partial FIELD (`nvdbPartialSampleCpu`), not the image: the image's stand-ins read low.
 - K4.22a-c (E): BLOSC partial events come per 1 MiB Blosc block (our writer: typesize 4 × 2^18), and a small grid's upper
   nodes (270 KB each; the sphere fog has 8) fill the first MiBs: `sphere_fog` float-blosc gives one partial step, fpn-blosc
   none. A test that needs several BLOSC steps needs a larger grid.

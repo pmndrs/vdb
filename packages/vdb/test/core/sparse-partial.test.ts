@@ -16,6 +16,8 @@ import {
   sparseRecordOffset,
   sparseRecordStructWgsl,
   sparseSourceWgsl,
+  boxPyramidPartialWgsl,
+  boxPyramidWgsl,
   vdbModuleWgsl,
   vdbSparseSetFallback,
   vdbSparseSource,
@@ -40,9 +42,11 @@ function expectCode(fn: () => unknown, c: string, message?: RegExp): void {
 
 let fake: FakeDevice;
 let pool: VDBGridPool;
+let passes: ReturnType<typeof computeFake>["passes"];
 beforeEach(async () => {
   const c = computeFake();
   fake = c.fake;
+  passes = c.passes;
   pool = await VDBGridPool.create(c.device, { initialBytes: 64 << 10 });
 });
 
@@ -110,7 +114,11 @@ describe("partial mode WGSL and module", () => {
           const where = `${lod} cache=${cacheAccessor} fast=${fastTrilinear}`;
           expect(plain, where).not.toMatch(/Partial|fallback|vdbLeafAddress/);
           expect(p, where).toContain("fn vdbSrcPartialLevel0(v: u32, g: u32, p: vec3f) -> f32");
-          expect(p.match(/vdbLeafAddress\(/g)?.length, `${where}: one call site (a loop)`).toBe(1);
+          const rule = p.slice(p.indexOf("fn vdbSrcPartialLevel0("), p.indexOf("fn vdbSrcPartialLevel0(") + 1200);
+          expect(rule.match(/vdbLeafAddress\(/g)?.length, `${where}: one call site (a loop)`).toBe(1);
+          // K4.22a-c7: the HDDA skip has its own (one loop call site), never skipping a cell that may read a missing leaf.
+          expect(p.match(/vdbLeafAddress\(/g)?.length, where).toBe(lod === "node-average" ? 3 : 2); // node-average: its leaf taps too
+          expect(p, where).toContain("fn vdbSrcSkipCells(g: u32, o: vec3f, d: vec3f, t0: f32, t1: f32, cutoff: f32, dilate: u32, fb: vec2u) -> vec2f {");
           expect(p, where).toContain(`return ${fastTrilinear ? "vdbSampleFast" : "vdbSample"}(&f, vdbWorldToIndex(fb.x, vdbIndexToWorld(g, p)));`);
           // Every level-0 density read goes through the rule; mask / albedo / emission do not.
           const density = p.slice(p.indexOf("fn vdbSrcDensity("), p.indexOf("fn vdbSrcMask("));
@@ -123,6 +131,21 @@ describe("partial mode WGSL and module", () => {
           const back = p
             .replace(sparseRecordStructWgsl(true), sparseRecordStructWgsl())
             .replace(/\nfn vdbSrcPartialLevel0[\s\S]*?\n}\n/, "")
+            // K4.22a-c7: the skip's missing-leaf test
+            .replace(", fb: vec2u) -> vec2f {", ") -> vec2f {")
+            // K4.22a-c7: node-average's level-0 call site takes the slot (it calls vdbSrcPartialLevel0(v, …))
+            .replace("fn vdbSrcNodeLod(v: u32, g: u32,", "fn vdbSrcNodeLod(g: u32,")
+            .replace("vdbSrcNodeLod(v, g, p, l)", "vdbSrcNodeLod(g, p, l)")
+            // K4.22a-c7: node-average's leaf taps read the fallback at a missing leaf's centre
+            .replace("fn vdbSrcNodeAverage(v: u32, g: u32, p: vec3f, dim: u32) -> f32 {\n    let fb = vdbSrcVolumes[v].fallback;", "fn vdbSrcNodeAverage(g: u32, p: vec3f, dim: u32) -> f32 {")
+            .replace(
+              /\n {8}let cell = (c \+ vec3i\(vec3u\(k & 1u, \(k >> 1u\) & 1u, \(k >> 2u\) & 1u\)\) \* i32\(dim\));\n {8}n\[k\] = vdbNodeAverage\(&acc, cell, dim\);[\s\S]*?\n {12}}\n {8}}/,
+              "\n        n[k] = vdbNodeAverage(&acc, $1, dim);",
+            )
+            .split("vdbSrcNodeAverage(v, g, ")
+            .join("vdbSrcNodeAverage(g, ")
+            .replace(", dilate, vdbSrcVolumes[v].fallback.xy);", ", dilate);")
+            .replace(/\n {8}var missing = false;\n {8}if fb\.x[\s\S]*?\n {8}} else if dilate == 0u \{/, "\n        if dilate == 0u {")
             .split("vdbSrcPartialLevel0(v, g, ")
             .join("vdbSrcLevel0(g, ");
           expect(back, where).toBe(plain);
@@ -204,5 +227,71 @@ describe("vdbSparseSetFallback", () => {
     expect(b.moduleWgsl(slot)).toBe(a.moduleWgsl(slot));
     expect(a.layoutEntries(slot).find((e) => e.buffer?.type === "uniform")?.buffer?.minBindingSize).toBe(64 * 224);
     expect(a.volumes[0]!.revision).toBe(a.volumes[0]!.version);
+  });
+});
+
+describe("K4.22a-c7: a partial source's pyramids follow the fallback", () => {
+  /** Word w of the pyramid's params slot 0 (fbGrid at 19, fbArrived at 23). */
+  const paramWord = (w: number) => {
+    const b = (fake as unknown as { buffers: { label: string; data: Uint8Array; destroyed: boolean }[] }).buffers.filter((x) => x.label.endsWith(" params") && !x.destroyed).pop()!;
+    return new Uint32Array(b.data.buffer, b.data.byteOffset, b.data.byteLength >> 2)[w];
+  };
+  const baseCode = () => passes.filter((p) => p.pipeline.code?.includes("fn csPyrBase(")).at(-1)!.pipeline.code;
+  beforeEach(() => {
+    // The pyramid's textures, sampler and copies (sparse-source.test.ts's sparseFake, the parts a build needs).
+    const f = fake as unknown as Record<string, unknown>;
+    f.createTexture = (d: GPUTextureDescriptor) => {
+      const size = d.size as number[];
+      return { width: size[0]!, height: size[1] ?? 1, depthOrArrayLayers: size[2] ?? 1, format: d.format, usage: d.usage, destroy() {}, createView() {} };
+    };
+    f.createSampler = (d: GPUSamplerDescriptor) => ({ ...d });
+    const encProto = Object.getPrototypeOf(fake.createCommandEncoder()) as Record<string, unknown>;
+    encProto.clearBuffer = () => {};
+    encProto.copyBufferToTexture = () => {};
+  });
+
+  it("rebuilds when the fallback is set, moves, its image changes or it is cleared; the base kernel reads pyrVoxel", () => {
+    const full = pool.add(makeImage({ gridType: 1, bboxMin: [0, 0, 0], bboxMax: [31, 31, 15] }));
+    const prev = pool.add(makeImage({ gridType: 1, bboxMin: [0, 0, 0], bboxMax: [15, 15, 7], voxelSize: 2, seed: 3 }));
+    const source = vdbSparseSource(pool, { types: ["float"], pyramidMax: 8, partial: true } as never);
+    const vol = source.volume({ density: full }, { stats: STATS });
+    expect(frame(source).pyramidBuilds).toBe(1);
+    expect(baseCode()).toBe(boxPyramidPartialWgsl(["float"]));
+    expect(paramWord(19)).toBe(VDB_SPARSE_NO_FALLBACK);
+    expect(frame(source).pyramidBuilds).toBe(0);
+    vdbSparseSetFallback(source, vol.v, { grid: prev, arrived: 4096 });
+    expect(frame(source).pyramidBuilds).toBe(1);
+    expect([paramWord(19), paramWord(23)]).toEqual([prev, 4096]);
+    expect(frame(source).pyramidBuilds).toBe(0);
+    vdbSparseSetFallback(source, vol.v, { grid: prev, arrived: 8192 });
+    expect(frame(source).pyramidBuilds).toBe(1);
+    expect(paramWord(23)).toBe(8192);
+    pool.replace(prev, makeImage({ gridType: 1, bboxMin: [0, 0, 0], bboxMax: [15, 15, 7], voxelSize: 2, seed: 4 }));
+    expect(frame(source).pyramidBuilds, "the fallback's image changed").toBe(1);
+    expect(frame(source).pyramidBuilds).toBe(0);
+    vdbSparseSetFallback(source, vol.v, null);
+    expect(frame(source).pyramidBuilds).toBe(1);
+    expect(paramWord(19)).toBe(VDB_SPARSE_NO_FALLBACK);
+    expect(frame(source).pyramidBuilds).toBe(0);
+  });
+
+  it("without partial: the plain kernels (boxPyramidWgsl, byte for byte) and no fallback words", () => {
+    const full = pool.add(makeImage({ gridType: 1, bboxMin: [0, 0, 0], bboxMax: [31, 31, 15] }));
+    const source = vdbSparseSource(pool, { types: ["float"], pyramidMax: 8 });
+    source.volume({ density: full }, { stats: STATS });
+    expect(frame(source).pyramidBuilds).toBe(1);
+    expect(baseCode()).toBe(boxPyramidWgsl("float"));
+    expect(baseCode()).not.toContain("pyrVoxel");
+    expect(paramWord(19)).toBe(0);
+  });
+
+  it("the partial kernels are the plain ones with the voxel read swapped for pyrVoxel", () => {
+    const p = boxPyramidPartialWgsl(["float", "fpn"]);
+    expect(p.match(/pyrVoxel\(/g)?.length).toBe(2); // the definition and one call
+    expect(p).toContain("fbGrid: u32,");
+    expect(p).toContain("fbArrived: u32,");
+    expect(p).not.toContain("pad1");
+    expect(wgslNameProblems(p)).toEqual([]);
+    expect(p.includes("`")).toBe(false);
   });
 });

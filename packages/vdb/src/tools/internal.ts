@@ -596,6 +596,9 @@ export { NvdbPartialFiller } from "./nvdb-partial.js";
 export { nvdbFileAffinesF32, nvdbPartialSampleCpu, nvdbPartialSampleDetailCpu, nvdbPartialTapsArrived } from "./cpu/partial.js";
 // K4.22a-c3: the brick cache's partial fill rule and its twin.
 export { nvdbPartialBrickArrived, nvdbPartialBrickFillCpu } from "./cpu/partial.js";
+// K4.22a-c7: the partial grid's LODs (the pyramid over the partial rule, the HDDA skip that never skips a missing leaf).
+export { nvdbPartialBoxPyramidCpu, nvdbPartialCellMissing, nvdbPartialNodeAverageCpu, nvdbPartialNodeLodCpu, nvdbPartialSkipEmptyCpu, nvdbPartialVoxelCpu } from "./cpu/partial.js";
+export type { NvdbPartialBoxPyramidOptions } from "./cpu/partial.js";
 export type { NvdbPartialAffines, NvdbPartialSample, NvdbPartialSampleOptions } from "./cpu/partial.js";
 export { leafAddress } from "./cpu/march.js";
 export { vdbMakeFpNLeafCodec } from "./nanovdb/index.js";

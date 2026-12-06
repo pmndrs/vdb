@@ -37,7 +37,7 @@ import type { VDBGridInfo, VDBGridPool } from "../pool/pool.js";
 import { VDB_ALL_SCALAR_TYPES, type VDBGridTypeName, type VDBSlot } from "../types.js";
 import { vdbModuleEntries, vdbModuleWgsl } from "../wgsl/generate.js";
 import type { VDBModuleHelper } from "../wgsl/types.js";
-import { vdbCreateBoxPyramid, warmBoxPyramidPipelines, type VDBBoxPyramid } from "../compute/pyramid.js";
+import { vdbBoxPyramidSetFallback, vdbCreateBoxPyramid, warmBoxPyramidPipelines, type VDBBoxPyramid, type VDBBoxPyramidInternalOptions } from "../compute/pyramid.js";
 import { vdbBoxPyramidLayout, vdbPackPyramidBlocks, type VDBBoxPyramidLayout } from "../../tools/frame/pyramid-layout.js";
 import { vdbSparseDensityStats } from "../../tools/frame/sparse.js";
 import type { VDBVolumeChannels, VDBVolumeSlot, VDBVolumeSource, VDBVolumeSourceWgslInternalOptions, VDBVolumeSourceWgslOptions } from "./types.js";
@@ -529,7 +529,7 @@ class SparseSource implements VDBSparseSource {
       });
       this.#atlas = this.#newAtlas([1, 1, 1]);
       // G16a: a following source compiles the pyramid kernels of every type now, so a swap creates no pipeline.
-      if (this.followImage) warmBoxPyramidPipelines(this.#device, this.#types);
+      if (this.followImage) warmBoxPyramidPipelines(this.#device, this.#types, this.partial);
     } else {
       this.#sampler = null;
     }
@@ -763,10 +763,29 @@ class SparseSource implements VDBSparseSource {
         level: e.layout.level,
         targets: { base: target, atlas: e.layout.atlas ? target : null, baseOrigin: e.base, ...(e.atlas ? { atlasOrigin: e.atlas } : {}) },
         label: `${this.#label} pyramid grid ${e.gridId}`,
-      });
+        // K4.22a-c7: a partial source's pyramids filter the partial rule per voxel (the fallback set below, per update).
+        ...(this.partial ? { partial: { types: this.#types } } : {}),
+      } as VDBBoxPyramidInternalOptions);
       e.dirty = true;
     }
     this.#tableDirty = true;
+  }
+
+  /**
+   * K4.22a-c7: hands a pyramid the fallback of the volumes that read it (they share the density grid and box; the first
+   * volume with a fallback gives it), so its base kernel filters what level 0 shows: the preview where a leaf is missing.
+   * The pyramid rebuilds when the fallback, its arrived offset or the fallback's image changes, and from the full grid
+   * once the fallback is cleared.
+   */
+  #syncPyramidFallback(e: PyramidEntry, gpu: VDBBoxPyramid): void {
+    let fb: VDBSparseVolumeFallback | null = null;
+    for (const s of this.volumes) {
+      if (s.entry === e && s.fallback) {
+        fb = s.fallback;
+        break;
+      }
+    }
+    vdbBoxPyramidSetFallback(gpu, fb);
   }
 
   /** G16a: re-reads a following volume's layout once every channel grid's new image is resident. */
@@ -826,6 +845,7 @@ class SparseSource implements VDBSparseSource {
     for (const e of this.#pyramids.values()) {
       const gpu = e.gpu;
       if (!gpu) continue;
+      if (this.partial) this.#syncPyramidFallback(e, gpu);
       let info: VDBGridInfo;
       try {
         info = this.pool.info(e.gridId);
