@@ -19,7 +19,7 @@
  * leaves' far corners) plus uniform ones in the index box.
  *
  * Query: `?cases=float-none,fpn-zip,…` (default: float and fpn × none, zip, blosc, then fp8-none, half-none);
- * `?chunk=` bytes (default file / 48); `?events=` partial steps per grid (default 12); `?mutate=fallback|range|arrived`
+ * `?bloscBlock=` (BLOSC block size, default 16384; 0 = native's 2^18), `?chunk=` bytes (default file / 48); `?events=` partial steps per grid (default 12); `?mutate=fallback|range|arrived`
  * (host-side breaks the probe must catch: setFallback never called, each replaceRange one word short, `arrived` stuck
  * at the first event's). Results: `window.__VDB_K4_PARTIAL_STREAM__` (e2e/k4-partial-stream.spec.ts).
  */
@@ -47,6 +47,7 @@ import {
   vdbQuantize,
   vdbReadValueF32Cpu,
   vdbResampleGrid,
+  type WriteNvdbInternalOptions,
   vdbTreeNodes,
   writeNvdb,
 } from "../../../packages/vdb/src/tools/internal.js";
@@ -271,7 +272,10 @@ async function runCase(device: GPUDevice, name: string, base: Uint32Array, gridN
   const [quant, codec] = name.split("-") as [Quant, Codec];
   const full = quant === "float" ? base : vdbQuantize(base, quant);
   const preview = makePreview(full, gridName);
-  const file = new Uint8Array(writeNvdb([preview, full], { codec }));
+  // K4.22a-c9: BLOSC decodes per Blosc block; the fixture's leaves are < 3 blocks of the native 1 MiB, so the probe's
+  // BLOSC files use 16 KiB blocks (the frame header carries the size; `?bloscBlock=0` writes native's 2^18).
+  const bloscBlockSize = Number(params.get("bloscBlock") ?? 1 << 14) || undefined;
+  const file = new Uint8Array(writeNvdb([preview, full], { codec, bloscBlockSize } as WriteNvdbInternalOptions));
   const parsed = NvdbFile.fromArrayBuffer(file.slice().buffer);
   const fullImage = parsed.gridImage(1);
   const previewImage = parsed.gridImage(0);

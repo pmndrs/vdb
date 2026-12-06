@@ -114,6 +114,15 @@ export interface WriteNvdbOptions {
   segments?: "one" | "per-grid";
 }
 
+/**
+ * Internal options of {@link writeNvdb} (K4.22a-c9; `tools/internal.ts`): `bloscBlockSize` sets the Blosc
+ * `blocksize` of `codec: 'blosc'` (default 2^18, native's). Frames carry their block size, so our readers and native
+ * ones read any value; it exists so a small test grid streams in several Blosc blocks (partial events come per block).
+ */
+export interface WriteNvdbInternalOptions extends WriteNvdbOptions {
+  bloscBlockSize?: number;
+}
+
 interface ImageMeta {
   image: Uint32Array;
   imageBytes: Uint8Array;
@@ -227,7 +236,7 @@ function extractMeta(image: Uint32Array, i: number): ImageMeta {
  * …, chunk + 16, "lz4", 1 << 18, 1)`). `chunkBytes` is a parameter for tests only: native readers
  * require 1 GiB chunks.
  */
-export function nvdbBloscPayload(bytes: Uint8Array, chunkBytes = NVDB_BLOSC_CHUNK_BYTES): Uint8Array {
+export function nvdbBloscPayload(bytes: Uint8Array, chunkBytes = NVDB_BLOSC_CHUNK_BYTES, blockSize = 1 << 18): Uint8Array {
   if (!Number.isInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > NVDB_BLOSC_CHUNK_BYTES) {
     throw new VDBToolsError("VDB_BAD_OPTION", `nvdbBloscPayload: chunkBytes must be an integer in [1, 2^30], got ${chunkBytes}`);
   }
@@ -235,7 +244,7 @@ export function nvdbBloscPayload(bytes: Uint8Array, chunkBytes = NVDB_BLOSC_CHUN
   let total = 0;
   for (let off = 0; off < bytes.length; off += chunkBytes) {
     const chunk = bytes.subarray(off, Math.min(bytes.length, off + chunkBytes));
-    const frame = compressBlosc(chunk, { clevel: 9, shuffle: true, typesize: 4, blocksize: 1 << 18, destSize: chunk.length + 16 });
+    const frame = compressBlosc(chunk, { clevel: 9, shuffle: true, typesize: 4, blocksize: blockSize, destSize: chunk.length + 16 });
     // With destSize = chunk + 16 Blosc always fits (a memcpy'd frame at worst); native throws here too.
     if (!frame) throw new VDBToolsError("VDB_BAD_IMAGE", "writeNvdb: Blosc could not store a chunk");
     const head = new Uint8Array(8);
@@ -253,9 +262,9 @@ export function nvdbBloscPayload(bytes: Uint8Array, chunkBytes = NVDB_BLOSC_CHUN
 }
 
 /** A grid's on-disk data: the image (NONE), `u64 size + zlib stream` (ZIP) or Blosc chunks (BLOSC). */
-function gridPayload(m: ImageMeta, codec: number, level: number): Uint8Array {
+function gridPayload(m: ImageMeta, codec: number, level: number, blockSize: number): Uint8Array {
   if (codec === CODEC_NONE) return m.imageBytes;
-  if (codec === CODEC_BLOSC) return nvdbBloscPayload(m.imageBytes);
+  if (codec === CODEC_BLOSC) return nvdbBloscPayload(m.imageBytes, NVDB_BLOSC_CHUNK_BYTES, blockSize);
   const compressed = zlibSync(m.imageBytes, { level: level as 9 });
   const out = new Uint8Array(8 + compressed.byteLength);
   new DataView(out.buffer).setBigUint64(0, BigInt(compressed.byteLength), true);
@@ -289,13 +298,18 @@ export function writeNvdb(images: Uint32Array[], opts: WriteNvdbOptions = {}): A
     throw new VDBToolsError("VDB_BAD_OPTION", `writeNvdb: zipLevel must be an integer 0-9, got ${level}`);
   }
 
+  const blockSize = (opts as WriteNvdbInternalOptions).bloscBlockSize ?? 1 << 18;
+  if (!Number.isInteger(blockSize) || blockSize < 256 || blockSize > 1 << 24) {
+    throw new VDBToolsError("VDB_BAD_OPTION", `writeNvdb: bloscBlockSize must be an integer in [256, 2^24], got ${blockSize}`);
+  }
+
   const segments = opts.segments ?? "one";
   if (segments !== "one" && segments !== "per-grid") {
     throw new VDBToolsError("VDB_BAD_OPTION", `writeNvdb: unknown segments "${String(segments)}" (expected "one" or "per-grid")`);
   }
 
   const metas = images.map((img, i) => extractMeta(img, i));
-  const payloads = metas.map((m) => gridPayload(m, codec, level));
+  const payloads = metas.map((m) => gridPayload(m, codec, level, blockSize));
   const groups = segments === "one" ? [metas.map((_, i) => i)] : metas.map((_, i) => [i]);
 
   let total = 0;

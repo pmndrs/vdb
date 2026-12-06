@@ -67,17 +67,12 @@ test("K4.22a-c stream probe: every partial event of NONE / ZIP / BLOSC, FLOAT / 
   expect(r.cases.map((c) => c.case)).toEqual(["float-none", "float-zip", "float-blosc", "fpn-none", "fpn-zip", "fpn-blosc", "fp8-none", "half-none"]);
   for (const c of r.cases) {
     const events = r.events.filter((e) => e.case === c.case);
-    // One probe per event (no two in one push). BLOSC decodes per 1 MiB Blosc block (typesize 4 x 2^18) and the
-    // sphere's 8 upper nodes fill the first 2.4 MB: float-blosc has ONE partial step (at 331 of 788 leaves), fpn-blosc
-    // none (its 0.45 MB of leaves sit in the last block), so only NONE / ZIP get the step gates.
+    // One probe per event (no two in one push). BLOSC decodes per Blosc block: the probe writes 16 KiB blocks (K4.22a-c9;
+    // at native's 1 MiB float-blosc had one partial step and fpn-blosc none), so every case gets the step gates.
     expect(c.merged, c.case).toBe(0);
-    if (c.case === "fpn-blosc") {
-      expect(events.length, c.case).toBe(0);
-      continue;
-    }
     expect(events[0]!.first, c.case).toBe(true);
     expect(events.at(-1)!.complete, c.case).toBe(true);
-    expect(events.length, c.case).toBeGreaterThanOrEqual(c.case === "float-blosc" ? 2 : 6);
+    expect(events.length, c.case).toBeGreaterThanOrEqual(6);
     // Mid-stream steps send samples to the preview, and the GPU reads the preview there.
     const mid = events.filter((e) => !e.complete);
     expect(mid.some((e) => e.fallback > 50), c.case).toBe(true);

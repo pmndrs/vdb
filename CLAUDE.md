@@ -1501,3 +1501,4 @@ From v1; details in docs/archive/handoffs/.
 - k3-timing's scene has only a directional light: `?ao=0|1` measures nothing there (AO pairs act on ambient-class light).
   Since K6.8 its timer brackets the whole core update, so `gridRedrawMs` is never reported: time a redraw as `?jitter=1`
   against the cached still frame.
+- K4.22a-c9: Blosc blocks are at least 64 KiB however small `blocksize` is (`bloscBlockSize` 2^10 and 2^14 give the same block ends), so a grid whose leaf array is under ~200 KiB (a 56^3 FpN ball) gets at most 2 partial steps; the probe's sphere fog and the 96^3 FpN ball give >= 3. `bloscBlockSize` is an internal `writeNvdb` option (`WriteNvdbInternalOptions`); the probe's BLOSC files use 2^14 (`?bloscBlock=0` writes native's).
