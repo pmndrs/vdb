@@ -1488,3 +1488,4 @@ From v1; details in docs/archive/handoffs/.
 - K4.22a-c (E): to read which grid a partial sample came from, make the preview recognisable (`k4-partial-stream.ts`: the
   resample plus 2, the full grid in [0, 1]); a resampled preview of a smooth fog can sit close to the stand-ins (lower node
   averages) nearly everywhere, so "setFallback never called" can pass unseen on it.
+- K4.22a-c9: Blosc blocks are at least 64 KiB however small `blocksize` is (`bloscBlockSize` 2^10 and 2^14 give the same block ends), so a grid whose leaf array is under ~200 KiB (a 56^3 FpN ball) gets at most 2 partial steps; the probe's sphere fog and the 96^3 FpN ball give >= 3. `bloscBlockSize` is an internal `writeNvdb` option (`WriteNvdbInternalOptions`); the probe's BLOSC files use 2^14 (`?bloscBlock=0` writes native's).
