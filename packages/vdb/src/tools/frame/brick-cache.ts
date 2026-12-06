@@ -147,6 +147,50 @@ export function vdbBrickPolicyPages(kernels: VDBBrickKernels, sections: readonly
   return [...all].sort((a, b) => a - b);
 }
 
+/**
+ * K3.2f-e1: per-volume admission. A volume whose marked pages do not fit what the atlas can give it stops marking and
+ * reads the tree (its page-table header reads "no pages"), so it costs what the cache off costs; volumes that fit keep
+ * the cache. Exact either way: a miss reads the tree, which is what a brick holds.
+ */
+export const VDB_BRICK_ADMIT_RETRY = 16;
+/** K3.2f-e1: the longest wait (updates) before a denied volume probes again (the wait doubles per denial). */
+export const VDB_BRICK_ADMIT_RETRY_MAX = 256;
+/** K3.2f-e1: a probing volume is admitted only if it fits in this share of what is left (hysteresis). */
+export const VDB_BRICK_ADMIT_HYSTERESIS = 7 / 8;
+
+/** K3.2f-e1: one volume as the admission sees it (a judged observation: its whole window marked under an open header). */
+export interface VDBBrickAdmissionVolume {
+  /** Volume slot. */
+  readonly v: number;
+  /** Pages of the volume the policy would give bricks in the observation (`vdbBrickPolicyPages`). */
+  readonly pages: number;
+  /** The volume was denied before and is probing again (admitted only within the hysteresis share). */
+  readonly probing: boolean;
+}
+
+/**
+ * K3.2f-e1: which volumes keep the cache. Smallest working set first (ties by slot), a volume is admitted when the
+ * admitted pages before it plus its own fit `capacity` (a probing volume: `capacity · hysteresis`); the others are
+ * denied. Smallest first keeps the most volumes cached and makes the answer independent of the order volumes came in.
+ */
+export function vdbBrickAdmit(volumes: readonly VDBBrickAdmissionVolume[], capacity: number, hysteresis = VDB_BRICK_ADMIT_HYSTERESIS): Set<number> {
+  const admitted = new Set<number>();
+  let used = 0;
+  for (const x of [...volumes].sort((a, b) => a.pages - b.pages || a.v - b.v)) {
+    const limit = x.probing ? Math.floor(capacity * hysteresis) : capacity;
+    if (used + x.pages <= limit) {
+      admitted.add(x.v);
+      used += x.pages;
+    }
+  }
+  return admitted;
+}
+
+/** K3.2f-e1: the wait after a denial (`backoff` is the previous wait, 0 for the first): doubles up to the max. */
+export function vdbBrickAdmitBackoff(backoff: number): number {
+  return backoff <= 0 ? VDB_BRICK_ADMIT_RETRY : Math.min(2 * backoff, VDB_BRICK_ADMIT_RETRY_MAX);
+}
+
 /** The first voxel of a page's brick (`8 · block`). */
 export function vdbBrickOrigin(layout: VDBBrickPageLayout, page: number): Vec3 {
   const [dx, dy] = layout.dims;

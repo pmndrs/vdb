@@ -150,6 +150,8 @@ export interface VDBThreeSparseSourceInternalOptions extends VDBSparseSourceOpti
   brickMarkStats?: boolean;
   brickCapacity?: number;
   brickBudget?: number;
+  /** K3.2f-e1: the core source's `brickAdmission` (default true). */
+  brickAdmission?: boolean;
   /**
    * K4.22a-c6: compile the core source's partial-grid fallback (`vdbStreamCoarseFirst`'s partial mode): a leaf of the
    * density grid that has not arrived reads the preview grid instead. Off by default: the module is then byte for byte
@@ -170,6 +172,7 @@ export interface VDBThreeBrickOptions {
   readonly brickMarkStats?: boolean;
   readonly brickCapacity?: number;
   readonly brickBudget?: number;
+  readonly brickAdmission?: boolean;
 }
 
 /** What the source needs from a pool: `info` and the ids' grids (a `VDBGridPool`). */
@@ -343,6 +346,7 @@ class SparseSource implements VDBThreeSparseSource {
       ...(io.brickMarkStats !== undefined ? { brickMarkStats: io.brickMarkStats } : {}),
       ...(io.brickCapacity !== undefined ? { brickCapacity: io.brickCapacity } : {}),
       ...(io.brickBudget !== undefined ? { brickBudget: io.brickBudget } : {}),
+      ...(io.brickAdmission !== undefined ? { brickAdmission: io.brickAdmission } : {}),
     });
     const followImage = o.followImage ?? false;
     if (typeof followImage !== "boolean") throw bad("followImage must be a boolean.");
