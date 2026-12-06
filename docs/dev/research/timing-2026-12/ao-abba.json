@@ -1,0 +1,876 @@
+{
+  "at": "2026-12-06T15:00:22.020Z",
+  "base": "http://127.0.0.1:5491",
+  "host": "Apple M5 Pro × 18",
+  "browser": "151.0.7922.34",
+  "rounds": 4,
+  "frames": 30,
+  "warmup": 10,
+  "size": "hd",
+  "note": "",
+  "loadBefore": [
+    2.78,
+    2.1,
+    2.61
+  ],
+  "configs": [
+    {
+      "key": "cloud04",
+      "query": "asset=cloud04&source=sparse&lod=pyramid&lighting=frame&jitter=1",
+      "adapter": "apple metal-3 0x0000 Apple M5 Pro",
+      "arms": {
+        "ao": {
+          "failed": 0,
+          "core": {
+            "median": 2.434,
+            "q1": 2.402,
+            "q3": 2.47,
+            "n": 4
+          },
+          "wall": {
+            "median": 3,
+            "q1": 2.975,
+            "q3": 3.075,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 2.464883,
+              "wall": 3,
+              "grid": null,
+              "passes": {
+                "core": 2.464883
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.78,
+                2.1,
+                2.61
+              ]
+            },
+            {
+              "round": 1,
+              "core": 2.403801,
+              "wall": 2.9000000059604645,
+              "grid": null,
+              "passes": {
+                "core": 2.403801
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 2,
+              "core": 2.483636,
+              "wall": 3.300000011920929,
+              "grid": null,
+              "passes": {
+                "core": 2.483636
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 3,
+              "core": 2.396765,
+              "wall": 3,
+              "grid": null,
+              "passes": {
+                "core": 2.396765
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            }
+          ]
+        },
+        "noao": {
+          "failed": 0,
+          "core": {
+            "median": 2.437,
+            "q1": 2.404,
+            "q3": 2.471,
+            "n": 4
+          },
+          "wall": {
+            "median": 3,
+            "q1": 2.975,
+            "q3": 3.075,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 1.001,
+            "q1": 0.999,
+            "q3": 1.001,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            1.002,
+            1,
+            0.996,
+            1.001
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 2.469632,
+              "wall": 3,
+              "grid": null,
+              "passes": {
+                "core": 2.469632
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 1,
+              "core": 2.404895,
+              "wall": 2.9000000059604645,
+              "grid": null,
+              "passes": {
+                "core": 2.404895
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 2,
+              "core": 2.473965,
+              "wall": 3.300000011920929,
+              "grid": null,
+              "passes": {
+                "core": 2.473965
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 3,
+              "core": 2.399895,
+              "wall": 3,
+              "grid": null,
+              "passes": {
+                "core": 2.399895
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "key": "bunny",
+      "query": "asset=bunny&source=sparse&lod=pyramid&lighting=frame&jitter=1",
+      "adapter": "apple metal-3 0x0000 Apple M5 Pro",
+      "arms": {
+        "ao": {
+          "failed": 0,
+          "core": {
+            "median": 3.273,
+            "q1": 3.27,
+            "q3": 3.274,
+            "n": 4
+          },
+          "wall": {
+            "median": 3.8,
+            "q1": 3.8,
+            "q3": 3.8,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 3.271725,
+              "wall": 3.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 3.271725
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.72,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 1,
+              "core": 3.274067,
+              "wall": 3.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 3.274067
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.66,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 2,
+              "core": 3.27515,
+              "wall": 3.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 3.27515
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.66,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 3,
+              "core": 3.266508,
+              "wall": 3.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 3.266508
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.66,
+                2.1,
+                2.6
+              ]
+            }
+          ]
+        },
+        "noao": {
+          "failed": 0,
+          "core": {
+            "median": 3.271,
+            "q1": 3.271,
+            "q3": 3.272,
+            "n": 4
+          },
+          "wall": {
+            "median": 3.8,
+            "q1": 3.8,
+            "q3": 3.825,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 1,
+            "q1": 0.999,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1.007,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            1,
+            0.999,
+            0.999,
+            1.001
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 3.271735,
+              "wall": 3.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 3.271735
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.66,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 1,
+              "core": 3.271217,
+              "wall": 3.899999976158142,
+              "grid": null,
+              "passes": {
+                "core": 3.271217
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.66,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 2,
+              "core": 3.272775,
+              "wall": 3.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 3.272775
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.66,
+                2.1,
+                2.6
+              ]
+            },
+            {
+              "round": 3,
+              "core": 3.270601,
+              "wall": 3.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 3.270601
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.66,
+                2.1,
+                2.6
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "key": "smoke",
+      "query": "asset=smoke&source=sparse&lod=pyramid&lighting=frame&jitter=1",
+      "adapter": "apple metal-3 0x0000 Apple M5 Pro",
+      "arms": {
+        "ao": {
+          "failed": 0,
+          "core": {
+            "median": 3.843,
+            "q1": 3.839,
+            "q3": 3.878,
+            "n": 4
+          },
+          "wall": {
+            "median": 4.4,
+            "q1": 4.4,
+            "q3": 4.45,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 3.975026,
+              "wall": 4.5999999940395355,
+              "grid": null,
+              "passes": {
+                "core": 3.975026
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                3.25,
+                2.23,
+                2.64
+              ]
+            },
+            {
+              "round": 1,
+              "core": 3.840967,
+              "wall": 4.399999976158142,
+              "grid": null,
+              "passes": {
+                "core": 3.840967
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                3.25,
+                2.23,
+                2.64
+              ]
+            },
+            {
+              "round": 2,
+              "core": 3.832016,
+              "wall": 4.399999976158142,
+              "grid": null,
+              "passes": {
+                "core": 3.832016
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                3.25,
+                2.23,
+                2.64
+              ]
+            },
+            {
+              "round": 3,
+              "core": 3.8453,
+              "wall": 4.4000000059604645,
+              "grid": null,
+              "passes": {
+                "core": 3.8453
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.99,
+                2.19,
+                2.63
+              ]
+            }
+          ]
+        },
+        "noao": {
+          "failed": 0,
+          "core": {
+            "median": 3.845,
+            "q1": 3.844,
+            "q3": 3.846,
+            "n": 4
+          },
+          "wall": {
+            "median": 4.4,
+            "q1": 4.4,
+            "q3": 4.4,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 1.001,
+            "q1": 0.992,
+            "q3": 1.002,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 1,
+            "q1": 0.989,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            0.967,
+            1.001,
+            1.003,
+            1
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 3.84414,
+              "wall": 4.4000000059604645,
+              "grid": null,
+              "passes": {
+                "core": 3.84414
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                3.25,
+                2.23,
+                2.64
+              ]
+            },
+            {
+              "round": 1,
+              "core": 3.846074,
+              "wall": 4.4000000059604645,
+              "grid": null,
+              "passes": {
+                "core": 3.846074
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                3.25,
+                2.23,
+                2.64
+              ]
+            },
+            {
+              "round": 2,
+              "core": 3.842074,
+              "wall": 4.4000000059604645,
+              "grid": null,
+              "passes": {
+                "core": 3.842074
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                3.25,
+                2.23,
+                2.64
+              ]
+            },
+            {
+              "round": 3,
+              "core": 3.846449,
+              "wall": 4.4000000059604645,
+              "grid": null,
+              "passes": {
+                "core": 3.846449
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.99,
+                2.19,
+                2.63
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "key": "wdas",
+      "query": "asset=wdas&source=sparse&lod=pyramid&lighting=frame&jitter=1",
+      "adapter": "apple metal-3 0x0000 Apple M5 Pro",
+      "arms": {
+        "ao": {
+          "failed": 0,
+          "core": {
+            "median": 9.072,
+            "q1": 9.052,
+            "q3": 9.114,
+            "n": 4
+          },
+          "wall": {
+            "median": 9.7,
+            "q1": 9.675,
+            "q3": 9.725,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 9.062001,
+              "wall": 9.699999988079071,
+              "grid": null,
+              "passes": {
+                "core": 9.062001
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.99,
+                2.19,
+                2.63
+              ]
+            },
+            {
+              "round": 1,
+              "core": 9.023737,
+              "wall": 9.600000023841858,
+              "grid": null,
+              "passes": {
+                "core": 9.023737
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.83,
+                2.17,
+                2.62
+              ]
+            },
+            {
+              "round": 2,
+              "core": 9.207319,
+              "wall": 9.800000011920929,
+              "grid": null,
+              "passes": {
+                "core": 9.207319
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.83,
+                2.17,
+                2.62
+              ]
+            },
+            {
+              "round": 3,
+              "core": 9.082654,
+              "wall": 9.699999988079071,
+              "grid": null,
+              "passes": {
+                "core": 9.082654
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.92,
+                2.2,
+                2.62
+              ]
+            }
+          ]
+        },
+        "noao": {
+          "failed": 0,
+          "core": {
+            "median": 9.043,
+            "q1": 9.001,
+            "q3": 9.088,
+            "n": 4
+          },
+          "wall": {
+            "median": 9.6,
+            "q1": 9.575,
+            "q3": 9.625,
+            "n": 4
+          },
+          "ratioCore": {
+            "median": 0.995,
+            "q1": 0.993,
+            "q3": 0.997,
+            "n": 4
+          },
+          "ratioWall": {
+            "median": 0.99,
+            "q1": 0.99,
+            "q3": 0.99,
+            "n": 4
+          },
+          "ratioCoreRounds": [
+            0.994,
+            0.996,
+            0.989,
+            1
+          ],
+          "runs": [
+            {
+              "round": 0,
+              "core": 9.00503,
+              "wall": 9.599999994039536,
+              "grid": null,
+              "passes": {
+                "core": 9.00503
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.99,
+                2.19,
+                2.63
+              ]
+            },
+            {
+              "round": 1,
+              "core": 8.990435,
+              "wall": 9.5,
+              "grid": null,
+              "passes": {
+                "core": 8.990435
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.83,
+                2.17,
+                2.62
+              ]
+            },
+            {
+              "round": 2,
+              "core": 9.108472,
+              "wall": 9.699999988079071,
+              "grid": null,
+              "passes": {
+                "core": 9.108472
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.92,
+                2.2,
+                2.62
+              ]
+            },
+            {
+              "round": 3,
+              "core": 9.081779,
+              "wall": 9.600000023841858,
+              "grid": null,
+              "passes": {
+                "core": 9.081779
+              },
+              "brick": [
+                null
+              ],
+              "load": [
+                2.92,
+                2.2,
+                2.62
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "loadAfter": [
+    2.92,
+    2.2,
+    2.62
+  ],
+  "consoleErrors": []
+}

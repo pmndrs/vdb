@@ -325,6 +325,8 @@ async function main(): Promise<void> {
     multipleScattering: params.get("ms") !== "0",
     ambientOcclusion: params.get("ao") !== "0",
     shadowResolution: Number(params.get("shadowRes") ?? 64),
+    // #29 (K7.4a-1): `?spectral=1` turns the renderer's spectral path on (the medium stays grey: same image, the cost A/B)
+    spectral: params.get("spectral") === "1",
     // issue #2 step 2: an internal setting (VDBFrameInternalSettings)
     densityFilter: DENSITY,
   });

@@ -133,7 +133,7 @@ async function main() {
   mkdirSync(PNG_DIR, { recursive: true });
   if (!arg("base", "")) await startServer();
   else BASE = String(arg("base", ""));
-  const browser = await chromium.launch({ ...(CHANNEL ? { channel: CHANNEL } : {}), headless: true, args: launchArgs });
+  const browser = await chromium.launch({ ...(process.env.VDB_TIMING_CHROME ? { executablePath: process.env.VDB_TIMING_CHROME } : CHANNEL ? { channel: CHANNEL } : {}), headless: true, args: launchArgs });
   const record = { task: "K3.9", generated: new Date().toISOString(), note: NOTE, host: { platform: `${os.platform()} ${os.arch()}`, load: os.loadavg().map((x) => +x.toFixed(1)) }, adapter: "", renders: {}, pairs: [], timing: [] };
   try {
     for (const lighting of LIGHTINGS) {
@@ -170,12 +170,14 @@ async function main() {
       }
     }
   } finally {
-    await browser.close();
+    // issue #7: browser.close() could hang (Chrome for Testing 151, Metal); never wait more than 10 s
+    await Promise.race([browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
     server?.kill();
   }
   mkdirSync(path.dirname(OUT), { recursive: true });
   writeFileSync(OUT, `${JSON.stringify(record, null, 2)}\n`);
   console.log(`[k3-9] wrote ${path.relative(ROOT, OUT)}`);
+  process.exit(0);
 }
 main().catch((e) => {
   console.error(e);

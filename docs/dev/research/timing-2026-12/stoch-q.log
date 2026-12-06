@@ -1,0 +1,5 @@
+LOAD_BEFORE { 3.44 2.40 2.66 } foreign 0 at Sun Dec  6 10:01:43 EST 2026
+{"host":"Apple M5 Pro × 18","loadBefore":"3.44 2.40 2.66","lighting":"frame","rounds":4,"frames":30,"check":32,"size":"mid"}
+{"asset":"wdas","lod":"none","lighting":"frame","adapter":"apple metal-3 0x0000 Apple M5 Pro","quality":{"frames":32,"pixels":88074,"relBias":0.000176,"imageZ":35.46,"over4":3077,"psnrSingle":49.25,"psnrMean":59.89,"psnrTemporal":56.12,"psnrTemporalAt":{"1":49.36,"2":50.83,"4":53.22,"8":55.44,"16":55.75,"32":56.12},"relRmsSingle":0.00789,"relRmsTemporal":0.00302},"load":"3.44 2.40 2.66"}
+console errors: ["Failed to load resource: the server responded with a status of 404 (Not Found)"]
+LOAD_AFTER { 3.44 2.40 2.66 } at Sun Dec  6 10:01:45 EST 2026 rc=0

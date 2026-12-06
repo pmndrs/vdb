@@ -1,0 +1,271 @@
+{
+  "at": "2026-12-06T15:02:26.938Z",
+  "host": "Apple M5 Pro × 18",
+  "node": "v22.22.2",
+  "meshoptimizer": "1.3.0",
+  "rounds": 8,
+  "loadBefore": [
+    2.414,
+    2.269,
+    2.603
+  ],
+  "cases": [
+    {
+      "name": "sphere",
+      "inputTriangles": 17424,
+      "oursTriangles": 1874,
+      "arms": {
+        "ours": {
+          "cpuMs": {
+            "median": 254.5,
+            "q1": 244.7,
+            "q3": 261
+          },
+          "wallMsMedian": 245.3,
+          "vsMeshopt": {
+            "median": 111.1,
+            "q1": 109.4,
+            "q3": 116.7
+          },
+          "callsPerSample": 1
+        },
+        "ours-hard": {
+          "cpuMs": {
+            "median": 1172,
+            "q1": 1155,
+            "q3": 1185
+          },
+          "wallMsMedian": 1166,
+          "vsMeshopt": {
+            "median": 522.1,
+            "q1": 502,
+            "q3": 527
+          },
+          "callsPerSample": 1
+        },
+        "meshopt-0.1": {
+          "cpuMs": {
+            "median": 2.249,
+            "q1": 2.227,
+            "q3": 2.321
+          },
+          "wallMsMedian": 2.251,
+          "vsMeshopt": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1
+          },
+          "callsPerSample": 105
+        },
+        "meshopt-ourCount": {
+          "cpuMs": {
+            "median": 2.189,
+            "q1": 2.165,
+            "q3": 2.225
+          },
+          "wallMsMedian": 2.194,
+          "vsMeshopt": {
+            "median": 0.9802,
+            "q1": 0.9297,
+            "q3": 0.998
+          },
+          "callsPerSample": 115
+        }
+      }
+    },
+    {
+      "name": "torus",
+      "inputTriangles": 10064,
+      "oursTriangles": 1698,
+      "arms": {
+        "ours": {
+          "cpuMs": {
+            "median": 168.8,
+            "q1": 166.6,
+            "q3": 169.7
+          },
+          "wallMsMedian": 167.5,
+          "vsMeshopt": {
+            "median": 140.3,
+            "q1": 139.1,
+            "q3": 144.9
+          },
+          "callsPerSample": 2
+        },
+        "ours-hard": {
+          "cpuMs": {
+            "median": 716.6,
+            "q1": 714.5,
+            "q3": 724.9
+          },
+          "wallMsMedian": 712.4,
+          "vsMeshopt": {
+            "median": 604.3,
+            "q1": 592.4,
+            "q3": 610.8
+          },
+          "callsPerSample": 1
+        },
+        "meshopt-0.1": {
+          "cpuMs": {
+            "median": 1.199,
+            "q1": 1.178,
+            "q3": 1.209
+          },
+          "wallMsMedian": 1.2,
+          "vsMeshopt": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1
+          },
+          "callsPerSample": 210
+        },
+        "meshopt-ourCount": {
+          "cpuMs": {
+            "median": 1.094,
+            "q1": 1.083,
+            "q3": 1.134
+          },
+          "wallMsMedian": 1.095,
+          "vsMeshopt": {
+            "median": 0.9238,
+            "q1": 0.9079,
+            "q3": 0.9397
+          },
+          "callsPerSample": 228
+        }
+      }
+    },
+    {
+      "name": "box",
+      "inputTriangles": 7004,
+      "oursTriangles": 1612,
+      "arms": {
+        "ours": {
+          "cpuMs": {
+            "median": 165.4,
+            "q1": 164.4,
+            "q3": 175.1
+          },
+          "wallMsMedian": 164.8,
+          "vsMeshopt": {
+            "median": 184.2,
+            "q1": 180.2,
+            "q3": 194.3
+          },
+          "callsPerSample": 2
+        },
+        "ours-hard": {
+          "cpuMs": {
+            "median": 743.4,
+            "q1": 734.4,
+            "q3": 764.7
+          },
+          "wallMsMedian": 743.9,
+          "vsMeshopt": {
+            "median": 823.3,
+            "q1": 802,
+            "q3": 843.2
+          },
+          "callsPerSample": 1
+        },
+        "meshopt-0.1": {
+          "cpuMs": {
+            "median": 0.9092,
+            "q1": 0.8996,
+            "q3": 0.9188
+          },
+          "wallMsMedian": 0.9103,
+          "vsMeshopt": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1
+          },
+          "callsPerSample": 273
+        },
+        "meshopt-ourCount": {
+          "cpuMs": {
+            "median": 0.9319,
+            "q1": 0.9248,
+            "q3": 0.9351
+          },
+          "wallMsMedian": 0.9326,
+          "vsMeshopt": {
+            "median": 1.027,
+            "q1": 1.02,
+            "q3": 1.036
+          },
+          "callsPerSample": 269
+        }
+      }
+    },
+    {
+      "name": "teapot clip",
+      "inputTriangles": 66096,
+      "oursTriangles": 2940,
+      "arms": {
+        "ours": {
+          "cpuMs": {
+            "median": 1582,
+            "q1": 1518,
+            "q3": 1622
+          },
+          "wallMsMedian": 1566,
+          "vsMeshopt": {
+            "median": 144.3,
+            "q1": 142.1,
+            "q3": 147.2
+          },
+          "callsPerSample": 1
+        },
+        "ours-hard": {
+          "cpuMs": {
+            "median": 7751,
+            "q1": 7590,
+            "q3": 7900
+          },
+          "wallMsMedian": 7724,
+          "vsMeshopt": {
+            "median": 715.4,
+            "q1": 705.6,
+            "q3": 721
+          },
+          "callsPerSample": 1
+        },
+        "meshopt-0.1": {
+          "cpuMs": {
+            "median": 10.89,
+            "q1": 10.74,
+            "q3": 11.04
+          },
+          "wallMsMedian": 10.9,
+          "vsMeshopt": {
+            "median": 1,
+            "q1": 1,
+            "q3": 1
+          },
+          "callsPerSample": 24
+        },
+        "meshopt-ourCount": {
+          "cpuMs": {
+            "median": 10.65,
+            "q1": 10.52,
+            "q3": 10.74
+          },
+          "wallMsMedian": 10.66,
+          "vsMeshopt": {
+            "median": 0.981,
+            "q1": 0.9723,
+            "q3": 0.9914
+          },
+          "callsPerSample": 24
+        }
+      }
+    }
+  ],
+  "loadAfter": [
+    3.072,
+    2.574,
+    2.673
+  ]
+}

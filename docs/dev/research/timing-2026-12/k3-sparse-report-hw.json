@@ -1,0 +1,479 @@
+[
+  {
+    "run": "bunny",
+    "variant": "dense",
+    "nonBackground": 11235,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 2621440
+    },
+    "lodLevels": 7,
+    "flicker": null,
+    "froxelsMs": 0.611685,
+    "wallMs": 65,
+    "uncaptured": 0
+  },
+  {
+    "run": "bunny",
+    "variant": "none",
+    "nonBackground": 10678,
+    "psnrVsDense": 40.26072348048841,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 3611136
+    },
+    "lodLevels": 0,
+    "flicker": null,
+    "froxelsMs": 2.6314219999999997,
+    "wallMs": 71,
+    "uncaptured": 0
+  },
+  {
+    "run": "bunny",
+    "variant": "node",
+    "nonBackground": 12894,
+    "psnrVsDense": 35.42167778642388,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 3611136
+    },
+    "lodLevels": 7,
+    "flicker": null,
+    "froxelsMs": 9.304324000000001,
+    "wallMs": 133,
+    "uncaptured": 0
+  },
+  {
+    "run": "bunny",
+    "variant": "pyramid",
+    "nonBackground": 11223,
+    "psnrVsDense": 68.23766528722062,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 3611136
+    },
+    "lodLevels": 7,
+    "flicker": null,
+    "froxelsMs": 5.05472,
+    "wallMs": 102,
+    "uncaptured": 0
+  },
+  {
+    "run": "bunny",
+    "grid": {
+      "indexBox": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          127,
+          127,
+          127
+        ]
+      },
+      "texels": [
+        128,
+        128,
+        128
+      ],
+      "meanNonZero": 0.29587744026889873,
+      "gridMean": 0.2958774464000994,
+      "denseMean": 0.29587744026889873,
+      "poolBytes": 3611136,
+      "imageBytes": 3611136,
+      "type": "float"
+    },
+    "dense": {
+      "dimensions": [
+        128,
+        128,
+        128
+      ],
+      "meanDensity": 0.29587744026889873,
+      "textureBytes": 2621440
+    },
+    "adapter": "apple metal-3",
+    "timingsNote": "D25 provisional: apple metal-3, median of 15 froxel passes after 3 warm-up, not a quiet machine; never gate on it",
+    "warnings": []
+  },
+  {
+    "run": "smoke",
+    "variant": "dense",
+    "nonBackground": 1215,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 786432
+    },
+    "lodLevels": 7,
+    "flicker": {
+      "meanDiff": 0.003663837448559671,
+      "temporalNoise": 0.0031231628453850676
+    },
+    "froxelsMs": 0.057494,
+    "wallMs": 57,
+    "uncaptured": 0
+  },
+  {
+    "run": "smoke",
+    "variant": "none",
+    "nonBackground": 1026,
+    "psnrVsDense": 38.17240767231046,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 7021792
+    },
+    "lodLevels": 0,
+    "flicker": {
+      "meanDiff": 0.009061213991769547,
+      "temporalNoise": 0.005878894767783657
+    },
+    "froxelsMs": 0.6079209999999999,
+    "wallMs": 56,
+    "uncaptured": 0
+  },
+  {
+    "run": "smoke",
+    "variant": "node",
+    "nonBackground": 1903,
+    "psnrVsDense": 34.40508327799898,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 7021792
+    },
+    "lodLevels": 7,
+    "flicker": {
+      "meanDiff": 0.003751286008230453,
+      "temporalNoise": 0.003702968841857731
+    },
+    "froxelsMs": 0.909235,
+    "wallMs": 76,
+    "uncaptured": 0
+  },
+  {
+    "run": "smoke",
+    "variant": "pyramid",
+    "nonBackground": 1256,
+    "psnrVsDense": 51.19215955231009,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 7021792
+    },
+    "lodLevels": 8,
+    "flicker": {
+      "meanDiff": 0.0036612654320987655,
+      "temporalNoise": 0.003236331569664903
+    },
+    "froxelsMs": 0.066871,
+    "wallMs": 74,
+    "uncaptured": 0
+  },
+  {
+    "run": "smoke",
+    "variant": "none-nohdda",
+    "nonBackground": 1026,
+    "psnrVsDense": 38.17240767231046,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 7021792
+    },
+    "lodLevels": 0,
+    "flicker": {
+      "meanDiff": 0.009061213991769547,
+      "temporalNoise": 0.005878894767783657
+    },
+    "froxelsMs": 0.6198980000000001,
+    "wallMs": 39,
+    "uncaptured": 0
+  },
+  {
+    "run": "smoke",
+    "variant": "pyramid-nohdda",
+    "nonBackground": 1256,
+    "psnrVsDense": 51.19215955231009,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 7021792
+    },
+    "lodLevels": 8,
+    "flicker": {
+      "meanDiff": 0.0036612654320987655,
+      "temporalNoise": 0.003236331569664903
+    },
+    "froxelsMs": 0.178328,
+    "wallMs": 34,
+    "uncaptured": 0
+  },
+  {
+    "run": "smoke",
+    "grid": {
+      "indexBox": {
+        "min": [
+          1,
+          2,
+          1
+        ],
+        "max": [
+          111,
+          223,
+          112
+        ]
+      },
+      "texels": [
+        111,
+        222,
+        112
+      ],
+      "meanNonZero": 0.16344589885526165,
+      "poolBytes": 7021792,
+      "imageBytes": 7021792,
+      "type": "float"
+    },
+    "dense": {
+      "dimensions": [
+        64,
+        128,
+        64
+      ],
+      "meanDensity": 0.1704452361908917,
+      "textureBytes": 786432
+    },
+    "adapter": "apple metal-3",
+    "timingsNote": "D25 provisional: apple metal-3, median of 15 froxel passes after 3 warm-up, not a quiet machine; never gate on it",
+    "warnings": []
+  },
+  {
+    "run": "wdas",
+    "variant": "none",
+    "nonBackground": 2212,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 29042464
+    },
+    "lodLevels": 0,
+    "flicker": {
+      "meanDiff": 0.08746527777777777,
+      "temporalNoise": 0.06318342151675485
+    },
+    "froxelsMs": 3.4578379999999997,
+    "wallMs": 117,
+    "uncaptured": 0
+  },
+  {
+    "run": "wdas",
+    "variant": "node",
+    "nonBackground": 4927,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 29042464
+    },
+    "lodLevels": 7,
+    "flicker": {
+      "meanDiff": 0.023088991769547325,
+      "temporalNoise": 0.015778953556731333
+    },
+    "froxelsMs": 1.658342,
+    "wallMs": 310,
+    "uncaptured": 0
+  },
+  {
+    "run": "wdas",
+    "variant": "pyramid",
+    "nonBackground": 2441,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 29042464
+    },
+    "lodLevels": 10,
+    "flicker": {
+      "meanDiff": 0.01979938271604938,
+      "temporalNoise": 0.009523074661963551
+    },
+    "froxelsMs": 0.05058,
+    "wallMs": 290,
+    "uncaptured": 0
+  },
+  {
+    "run": "wdas",
+    "variant": "none-nohdda",
+    "nonBackground": 2212,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 29042464
+    },
+    "lodLevels": 0,
+    "flicker": {
+      "meanDiff": 0.08746527777777777,
+      "temporalNoise": 0.06318342151675485
+    },
+    "froxelsMs": 0.926138,
+    "wallMs": 45,
+    "uncaptured": 0
+  },
+  {
+    "run": "wdas",
+    "variant": "pyramid-nohdda",
+    "nonBackground": 2441,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 29042464
+    },
+    "lodLevels": 10,
+    "flicker": {
+      "meanDiff": 0.01979938271604938,
+      "temporalNoise": 0.009523074661963551
+    },
+    "froxelsMs": 0.050207,
+    "wallMs": 33,
+    "uncaptured": 0
+  },
+  {
+    "run": "wdas",
+    "grid": {
+      "indexBox": {
+        "min": [
+          -261,
+          -81,
+          -358
+        ],
+        "max": [
+          236,
+          256,
+          254
+        ]
+      },
+      "texels": [
+        498,
+        338,
+        613
+      ],
+      "meanNonZero": 0.530893143809532,
+      "poolBytes": 29042464,
+      "imageBytes": 29042464,
+      "type": "fp8"
+    },
+    "adapter": "apple metal-3",
+    "timingsNote": "D25 provisional: apple metal-3, median of 15 froxel passes after 3 warm-up, not a quiet machine; never gate on it",
+    "warnings": []
+  },
+  {
+    "run": "cloud04-orbit",
+    "variant": "dense",
+    "nonBackground": 658,
+    "psnrVsDense": null,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 642560
+    },
+    "lodLevels": 7,
+    "flicker": {
+      "meanDiff": 0.004080504115226338,
+      "temporalNoise": 0.0026374191651969427
+    },
+    "froxelsMs": 0.080625,
+    "wallMs": 56,
+    "uncaptured": 0
+  },
+  {
+    "run": "cloud04-orbit",
+    "variant": "none",
+    "nonBackground": 522,
+    "psnrVsDense": 41.848733448384905,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 1006176
+    },
+    "lodLevels": 0,
+    "flicker": {
+      "meanDiff": 0.009111368312757202,
+      "temporalNoise": 0.0042783656672545555
+    },
+    "froxelsMs": 1.025224,
+    "wallMs": 61,
+    "uncaptured": 0
+  },
+  {
+    "run": "cloud04-orbit",
+    "variant": "node",
+    "nonBackground": 751,
+    "psnrVsDense": 48.19771159510989,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 1006176
+    },
+    "lodLevels": 7,
+    "flicker": {
+      "meanDiff": 0.0043119855967078185,
+      "temporalNoise": 0.002724132863021752
+    },
+    "froxelsMs": 1.598487,
+    "wallMs": 73,
+    "uncaptured": 0
+  },
+  {
+    "run": "cloud04-orbit",
+    "variant": "pyramid",
+    "nonBackground": 662,
+    "psnrVsDense": 63.568580790168134,
+    "psnrVsNoHdda": null,
+    "gpuBytes": {
+      "source": 1006176
+    },
+    "lodLevels": 7,
+    "flicker": {
+      "meanDiff": 0.00400977366255144,
+      "temporalNoise": 0.002583774250440917
+    },
+    "froxelsMs": 0.162241,
+    "wallMs": 56,
+    "uncaptured": 0
+  },
+  {
+    "run": "cloud04-orbit",
+    "grid": {
+      "indexBox": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          83,
+          127,
+          42
+        ]
+      },
+      "texels": [
+        84,
+        128,
+        43
+      ],
+      "meanNonZero": 0.0836558829796568,
+      "gridMean": 0.08365588530059513,
+      "denseMean": 0.0836558829796568,
+      "poolBytes": 1006176,
+      "imageBytes": 1006176,
+      "type": "float"
+    },
+    "dense": {
+      "dimensions": [
+        84,
+        128,
+        43
+      ],
+      "meanDensity": 0.0836558829796568,
+      "textureBytes": 642560
+    },
+    "adapter": "apple metal-3",
+    "timingsNote": "D25 provisional: apple metal-3, median of 15 froxel passes after 3 warm-up, not a quiet machine; never gate on it",
+    "warnings": []
+  }
+]
