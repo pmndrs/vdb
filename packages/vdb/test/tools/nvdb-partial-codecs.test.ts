@@ -18,12 +18,14 @@ import {
   vdbBuildFromDense,
   vdbFloatToHalf,
   vdbHalfToFloat,
+  vdbQuantize,
   vdbReadValueCpu,
   vdbReadValueF32Cpu,
   writeNvdb,
   type NvdbPartialGrid,
   type NvdbStreamGrid,
   type NvdbStreamReaderInternalOptions,
+  type WriteNvdbInternalOptions,
 } from "../../src/tools/internal.js";
 import { BloscFrameStream, decompressBloscInto, readBloscHeader } from "../../src/tools/vdb/blosc.js";
 import { nvdbPartialSupported } from "../../src/tools/nvdb-partial.js";
@@ -386,6 +388,28 @@ describe("NvdbStreamReader partialGrids for BLOSC (K4.22a-c4)", () => {
         expect(r.missingSeen).toBeGreaterThan(0);
       }
     }
+  }, 120_000);
+
+  // K4.22a-c9: `bloscBlockSize` (internal writer option) gives a small grid several Blosc blocks, so FLOAT and FpN BLOSC
+  // grids get at least 3 partial steps (native's 1 MiB blocks gave one and none on the sphere fog fixture). The default
+  // writer bytes do not move, and the frames read back as the image.
+  it("bloscBlockSize: Float and FpN grids stream in >= 3 partial steps; the default bytes are unchanged", () => {
+    // Blosc blocks are at least 64 KiB, so the FpN leaf array (~0.1 MiB per 56^3) needs a larger ball for 3 steps.
+    const bigB = ball(96, "density", 4);
+    const fpn = vdbQuantize(bigB, "fpn", 0.02);
+    const dflt = new Uint8Array(writeNvdb([A, B], { codec: "blosc" }));
+    expect(eq(new Uint8Array(writeNvdb([A, B], { codec: "blosc", bloscBlockSize: 1 << 18 } as WriteNvdbInternalOptions)), dflt)).toBe(true);
+    for (const full of [B, fpn]) {
+      const file = new Uint8Array(writeNvdb([A, full], { codec: "blosc", bloscBlockSize: 1 << 14 } as WriteNvdbInternalOptions));
+      expect(file.length).not.toBe(new Uint8Array(writeNvdb([A, full], { codec: "blosc" })).length);
+      expect(eq(u8(wholeRead(file)[1]!), u8(full))).toBe(true);
+      expect(bloscBlockEnds(file)[1]!.length).toBeGreaterThan(3);
+      for (const step of [1, 4093]) {
+        const r = runBlosc(file, step, [A, full], 2);
+        expect(r.perGrid.get(1), `${typeOf(full)} step ${step}`).toBeGreaterThanOrEqual(3);
+      }
+    }
+    expect(() => writeNvdb([A], { codec: "blosc", bloscBlockSize: 100 } as WriteNvdbInternalOptions)).toThrow(/bloscBlockSize/);
   }, 120_000);
 
   // FpN previews and grids (stand-ins since K4.22a-c5): an event per 1 MiB block end inside the leaves (procedural's
