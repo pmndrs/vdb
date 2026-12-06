@@ -124,6 +124,12 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
    * Default false: the WGSL, the module and the table are the ones before it byte for byte.
    */
   partial?: boolean;
+  /**
+   * K3.2f-e2: the `lod: 'coarse-pyramid'` level-0 band. `'base'` (default): a lookup below the pyramid base L0 reads
+   * level 0, blended toward the base by l / L0. `'narrow'`: level 0 only below lod 1 (blended by l), the pyramid base
+   * from 1 to L0: a smaller brick working set, a coarser image there. Other lods ignore it.
+   */
+  pyramidBand?: "base" | "narrow";
 }
 
 /**
@@ -503,7 +509,19 @@ class SparseSource implements VDBSparseSource {
     if (this.#fixedChannels) Object.assign(this.#channels, { mask: !!o.channels!.mask, albedo: !!o.channels!.albedo, emission: !!o.channels!.emission });
     const brick = o.brickCache ?? "off";
     if (brick !== "off" && brick !== "f32" && brick !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.brickCache)}.`);
-    this.#wgslBase = { lod, fastTrilinear, cacheAccessor, clamp01: normalize === "clamp01", skipEmpty, maxVolumes, ...(brick !== "off" ? { brick } : {}), ...(this.partial ? { partial: true } : {}) };
+    const pyramidBand = o.pyramidBand ?? "base";
+    if (pyramidBand !== "base" && pyramidBand !== "narrow") throw bad(`pyramidBand must be 'base' or 'narrow', got ${JSON.stringify(o.pyramidBand)}.`);
+    this.#wgslBase = {
+      lod,
+      fastTrilinear,
+      cacheAccessor,
+      clamp01: normalize === "clamp01",
+      skipEmpty,
+      maxVolumes,
+      ...(brick !== "off" ? { brick } : {}),
+      ...(this.partial ? { partial: true } : {}),
+      ...(pyramidBand === "narrow" && lod === "coarse-pyramid" ? { pyramidBand } : {}),
+    };
     const brickKernels = o.brickKernels ?? "all";
     if (brickKernels !== "all" && brickKernels !== "gather-marks" && brickKernels !== "gather-only") throw bad(`brickKernels must be 'all', 'gather-marks' or 'gather-only', got ${JSON.stringify(o.brickKernels)}.`);
     if (o.brickMarkStats !== undefined && typeof o.brickMarkStats !== "boolean") throw bad("brickMarkStats must be a boolean.");

@@ -291,6 +291,16 @@ export interface VDBSparseVolumeCpu {
   readonly emission?: VDBSparseChannelCpu;
   /** `'coarse-pyramid'`: the pyramid as the GPU samples it (`vdbPyramidToHalf(vdbBoxPyramid(...))`). */
   readonly pyramid?: VDBBoxPyramid;
+  /**
+   * K3.2f-e2: the source's internal `pyramidBand`. `'base'` (default): level 0 below the base level L0, blended by
+   * l / L0. `'narrow'`: level 0 only below B = min(L0, 1), blended by l / B; the base from B to L0.
+   */
+  readonly pyramidBand?: "base" | "narrow";
+}
+
+/** K3.2f-e2: the end of the 'coarse-pyramid' level-0 band (the lod below which level 0 is read) for base level `L0`. */
+export function vdbSparsePyramidBand(L0: number, band: "base" | "narrow" = "base"): number {
+  return band === "narrow" ? Math.min(L0, 1) : L0;
 }
 
 /** A twin sample: the value and the largest magnitude among the values it was blended from (for tolerances). */
@@ -401,11 +411,12 @@ export function vdbSparseDensityCpu(vol: VDBSparseVolumeCpu, uvw: readonly numbe
   const pyr = vol.pyramid;
   if (!pyr) throw new VDBToolsError("VDB_BAD_OPTION", "vdbSparseDensityCpu: lod 'coarse-pyramid' needs the volume's pyramid");
   const L0 = pyr.level;
+  const B = vdbSparsePyramidBand(L0, vol.pyramidBand);
   if (l <= 0) return out(level0(image, p), false);
-  if (l < L0) {
+  if (l < B) {
     const a = level0(image, p);
     const b = pyramidSample(pyr, uvw, 0);
-    const t = l / L0;
+    const t = l / B;
     return out({ value: a.value * (1 - t) + b.value * t, scale: Math.max(a.scale, b.scale) }, true);
   }
   return out(pyramidSample(pyr, uvw, l - L0), true);
@@ -423,7 +434,8 @@ export function vdbSparseDensityStochasticCpu(vol: VDBSparseVolumeCpu, uvw: read
   // K6.S2: where vdbSrcDensity reads level 0 ('none': every lod; 'coarse-pyramid': below L0, blended with the base;
   // 'node-average': lod 0 only)
   const l = vol.lod === "none" ? 0 : Math.min(Math.max(lod, 0), vdbSparseLodLevelsCpu(vol));
-  const L0 = vol.lod === "coarse-pyramid" ? vol.pyramid?.level : undefined;
+  // K3.2f-e2: the band's end (L0 by default, min(L0, 1) with pyramidBand 'narrow')
+  const L0 = vol.lod === "coarse-pyramid" && vol.pyramid ? vdbSparsePyramidBand(vol.pyramid.level, vol.pyramidBand) : undefined;
   if (vol.lod === "node-average" ? lod > 0 : vol.lod === "coarse-pyramid" && (L0 === undefined || l >= L0)) return vdbSparseDensityCpu(vol, uvw, lod);
   const { image, box } = vol.density;
   const p = samplePos(box, uvw);

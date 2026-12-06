@@ -13,7 +13,10 @@
  * - `?n=` samples per source (default 1024).
  * - `?mutate=` a GPU-side break the probe must catch (the WGSL text patched before compiling): `samplePos` (no half
  *   voxel shift), `slot` (every volume reads slot 0), `origin` (pyramid base ignores its packed origin), `blend`
- *   (wrong level-0 → pyramid blend), `dilate` (coarse HDDA uses the level-0 bound).
+ *   (wrong level-0 → pyramid blend), `dilate` (coarse HDDA uses the level-0 bound), `band` (K3.2f-e2, with
+ *   `?band=narrow`: the band ends at L0 again).
+ * - `?band=narrow`: K3.2f-e2, the 'coarse-pyramid' source with the internal `pyramidBand: 'narrow'` (level 0 only below
+ *   lod 1) and its twin.
  * - `?swap=1`: G16a: a `followImage` source over a coarse FpN preview, then `pool.replace` with the full FLOAT
  *   grid; the shader modules and pipelines created across the swap are counted (must be 0) and the probe repeated
  *   on the new image.
@@ -125,7 +128,9 @@ const MUTATIONS: Record<string, [string, string]> = {
   origin: ["size - 0.5) + vdbSrcVolumes[v].pyrBase.xyz", "size - 0.5)"],
   blend: ["l / L0)", "l / (L0 + 1.0))"],
   dilate: ["dilate = 1u;", "dilate = 0u;"],
+  band: ["let B = min(L0, 1.0);", "let B = L0;"],
 };
+const BAND = params.get("band") === "narrow" ? ("narrow" as const) : undefined;
 
 const PROBE_WGSL = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> probeIn: array<vec4f>;
@@ -390,6 +395,7 @@ function cpuVolume(pool: VDBGridPool, source: VDBSparseSource, slot: VDBSparseVo
     ...(albedo ? { albedo: { images: albedo.map((id) => images.get(id)!), box: own(albedo[0]!) } } : {}),
     ...(ids.emission !== undefined ? { emission: { image: images.get(ids.emission)!, box: own(ids.emission) } } : {}),
     ...(source.lod === "coarse-pyramid" ? { pyramid: vdbPyramidToHalf(vdbBoxPyramid(density, { indexBox: slot.indexBox, pyramidMax })) } : {}),
+    ...(source.lod === "coarse-pyramid" && BAND ? { pyramidBand: BAND } : {}),
   };
 }
 
@@ -436,7 +442,7 @@ async function main(): Promise<void> {
 
   const configs = [
     { name: "none+clamp01", options: { lod: "none" as const, normalize: "clamp01" as const, fastTrilinear: true, cacheAccessor: true }, seed: 11 },
-    { name: "coarse-pyramid", options: { lod: "coarse-pyramid" as const, pyramidMax: 16, fastTrilinear: false, cacheAccessor: true }, seed: 22 },
+    { name: BAND ? "coarse-pyramid-narrow" : "coarse-pyramid", options: { lod: "coarse-pyramid" as const, pyramidMax: 16, fastTrilinear: false, cacheAccessor: true, ...(BAND ? { pyramidBand: BAND } : {}) }, seed: 22 },
     { name: "node-average", options: { lod: "node-average" as const, fastTrilinear: true, cacheAccessor: false }, seed: 33 },
   ];
   for (const c of configs) {

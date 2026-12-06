@@ -40,9 +40,18 @@ const BRICK_EXTRA = {
   ...(count("brickBudget") !== undefined ? { brickBudget: count("brickBudget")! } : {}),
 };
 
+const band = params.get("band");
+if (band !== null && band !== "base" && band !== "narrow") throw new Error(`?band= must be base or narrow, got ${band}`);
+
+/**
+ * K3.2f-e2: `?band=narrow` (the internal `pyramidBand`: 'coarse-pyramid' reads level 0 only below lod 1). Applies with
+ * the cache on or off.
+ */
+export const PYRAMID_BAND: "base" | "narrow" = band === "narrow" ? "narrow" : "base";
+
 /** Spread into the `./three` `vdbSparseSource` options (internal `brickCache`, K3.2f-e `brickKernels` …). */
-export function brickOptions(): { brickCache?: "f32" | "f16"; brickKernels?: BrickKernels; brickMarkStats?: boolean; brickCapacity?: number; brickBudget?: number } {
-  return BRICK ? { brickCache: BRICK, ...BRICK_EXTRA } : {};
+export function brickOptions(): { brickCache?: "f32" | "f16"; brickKernels?: BrickKernels; brickMarkStats?: boolean; brickCapacity?: number; brickBudget?: number; pyramidBand?: "narrow" } {
+  return { ...(BRICK ? { brickCache: BRICK, ...BRICK_EXTRA } : {}), ...(PYRAMID_BAND === "narrow" ? { pyramidBand: PYRAMID_BAND } : {}) };
 }
 
 /** The part of `./three`'s `VDBFrameRenderer` the warm-up reads (the core volume of a frame volume). */

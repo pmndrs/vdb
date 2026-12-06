@@ -1055,6 +1055,11 @@ From v1; details in docs/archive/handoffs/.
   runs only when the grid is redrawn (`jitter` redraws it every frame); the emission direction pass marks only on probe
   redraws. Count per kernel with `?brickStats=1` (`kernelMarks`); a redraw-only pass shows in `markedPeak`, not `marked`
   (the last applied window). `scripts/k3/brick-working-set.mjs` prints the rows.
+- K3.2f-e2: the internal `pyramidBand: 'narrow'` (harness `?band=narrow`) changes nothing on grids whose pyramid base
+  L₀ is 1 (B = min(L₀, 1) = L₀): smoke.vdb and his bunny (≤ 256 voxels across at `pyramidMax` 128) render byte for byte
+  alike with it, so only large grids (WDAS, L₀ 3) can show it. Their reference-report groups cannot judge it; WDAS needs a
+  reference render. Its level-0 reads and blends at lod in [1, L₀) are the only change: a `if l < L0` left on the read
+  gives the same values with the old working set (only the WGSL text or the marks see it).
 - `brickKernels` (internal) changes which kernels mark, not the values: a page is resident only with the current image's
   brick, so a kernel reading it without marking reads the same values, and a miss reads the tree. A test of a non-marking
   kernel must look at the residency and the marks (k3-brick `?phase=kernels`), never only at the image.

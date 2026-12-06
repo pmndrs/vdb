@@ -83,3 +83,22 @@ for (const mutate of ["samplePos", "slot", "origin", "blend", "dilate"]) {
     expect(r.sources.some((s) => !passes(s)), detail).toBe(true);
   });
 }
+
+// K3.2f-e2: the internal pyramidBand 'narrow' (level 0 only below lod 1, the pyramid base from 1 to L0) = its twin;
+// the mutation 'band' (the band ends at L0 again: the default text) must fail it.
+test("K3.2f-e2 narrow coarse-pyramid band = CPU twin", async ({ page }) => {
+  const r = await run(page, "?band=narrow");
+  const detail = JSON.stringify(r, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  expect(r.sources.map((s) => s.name), detail).toEqual(["none+clamp01", "coarse-pyramid-narrow", "node-average"]);
+  for (const s of r.sources) expect(passes(s), `${s.name}\n${detail}`).toBe(true);
+});
+
+test("K3.2f-e2 fail-before: mutation 'band' fails the narrow probe", async ({ page }) => {
+  const r = await run(page, "?band=narrow&mutate=band&n=512");
+  const detail = JSON.stringify(r, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  expect(passes(r.sources.find((s) => s.name === "coarse-pyramid-narrow")!), detail).toBe(false);
+});

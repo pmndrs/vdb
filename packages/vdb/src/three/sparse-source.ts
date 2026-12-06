@@ -156,6 +156,8 @@ export interface VDBThreeSparseSourceInternalOptions extends VDBSparseSourceOpti
    * the one without it. Set the fallback with `setFallback` (the stream's `onPartial` event carries it).
    */
   partial?: boolean;
+  /** K3.2f-e2: the core source's `pyramidBand` ('coarse-pyramid' level-0 band; `'base'` default). */
+  pyramidBand?: "base" | "narrow";
 }
 
 /** K4.22a-c6: the fallback of a partial grid: the preview's pool id and the byte address of the first leaf not in. */
@@ -299,6 +301,8 @@ class SparseSource implements VDBThreeSparseSource {
   readonly brickOptions: VDBThreeBrickOptions;
   /** K4.22a-c6 (internal): the core source compiles the partial-grid fallback. */
   readonly partial: boolean;
+  /** K3.2f-e2 (internal): the core source's 'coarse-pyramid' level-0 band (validated by the core source). */
+  readonly pyramidBand: "base" | "narrow";
   /** K4.22a-c6 (internal): the fallback the frame renderer copies into the core slot; `fallbackRevision` moves with it. */
   fallback: VDBThreeSparseFallback | null = null;
   fallbackRevision = 0;
@@ -337,6 +341,7 @@ class SparseSource implements VDBThreeSparseSource {
     if (brickCache !== "off" && brickCache !== "f32" && brickCache !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(brickCache)}.`);
     this.brickCache = brickCache;
     this.partial = (o as VDBThreeSparseSourceInternalOptions).partial === true;
+    this.pyramidBand = (o as VDBThreeSparseSourceInternalOptions).pyramidBand ?? "base";
     const io = o as VDBThreeSparseSourceInternalOptions;
     this.brickOptions = Object.freeze({
       ...(io.brickKernels !== undefined ? { brickKernels: io.brickKernels } : {}),

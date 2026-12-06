@@ -295,6 +295,7 @@ export class VDBFrameRenderer {
       brickCache?: "off" | "f32" | "f16";
       brickOptions?: Record<string, unknown>;
       partial?: boolean;
+      pyramidBand?: "base" | "narrow";
       fallback?: { grid: number; arrived: number } | null;
       fallbackRevision?: number;
     };
@@ -312,6 +313,8 @@ export class VDBFrameRenderer {
       ...(three.brickCache && three.brickCache !== "off" ? { brickCache: three.brickCache, ...three.brickOptions } : {}),
       // K4.22a-c6 (internal): the partial-grid fallback, compiled only when the three source asks for it
       ...(three.partial ? { partial: true } : {}),
+      // K3.2f-e2 (internal): the narrow level-0 band; absent by default (the key and source are the ones before it)
+      ...(three.pyramidBand && three.pyramidBand !== "base" ? { pyramidBand: three.pyramidBand } : {}),
     };
     const key = JSON.stringify(options);
     let byKey = this.#sparseSources.get(pool);
