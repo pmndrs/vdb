@@ -8,6 +8,10 @@
 import { describe, expect, it } from "vitest";
 import {
   VDBBrickResidency,
+  VDB_BRICK_CONSTANT_FLAG,
+  vdbBrickConstantValue,
+  vdbBrickConstantWord,
+  vdbBrickConstantWordOf,
   VDB_BRICK_ADMIT_RETRY,
   VDB_BRICK_ADMIT_RETRY_MAX,
   VDB_BRICK_KERNELS,
@@ -299,6 +303,62 @@ describe("kernel policy and mark sections (K3.2f-e)", () => {
     // One section (no stats): it holds whatever marked.
     expect(vdbBrickPolicyPages("all", [[3, 8]])).toEqual([3, 8]);
     expect(vdbBrickPolicyPages("gather-marks", [[3, 8]])).toEqual([3, 8]);
+  });
+});
+
+describe("constant pages (K3.2f-d)", () => {
+  const f32 = (bits: number) => new Float32Array(new Uint32Array([bits]).buffer)[0]!;
+  const bitsOf = (v: number) => new Uint32Array(new Float32Array([v]).buffer)[0]!;
+
+  it("the page word holds a constant brick's value exactly; mixed, odd-mantissa, -0 and non-finite bricks keep a brick", () => {
+    for (const v of [0, 0.5, 1, 3, 0.25, -2, f32(0x00000002), f32(0x7f7ffffe)]) {
+      const word = vdbBrickConstantWord(new Float32Array(729).fill(v));
+      expect(word >>> 31, `${v}`).toBe(1);
+      expect(bitsOf(vdbBrickConstantValue(word))).toBe(bitsOf(v));
+    }
+    expect(vdbBrickConstantWord(new Float32Array(729).fill(f32(0x3f800001)))).toBe(0); // odd low bit
+    expect(vdbBrickConstantWord(new Float32Array(729).fill(-0))).toBe(0);
+    expect(vdbBrickConstantWord(new Float32Array(729).fill(Infinity))).toBe(0);
+    expect(vdbBrickConstantWord(new Float32Array(729).fill(NaN))).toBe(0);
+    const mixed = new Float32Array(729).fill(0.5);
+    mixed[728] = 0.5000001;
+    expect(vdbBrickConstantWord(mixed)).toBe(0);
+    // -0 among +0 is not one bit pattern.
+    const zeros = new Float32Array(729);
+    zeros[100] = -0;
+    expect(vdbBrickConstantWord(zeros)).toBe(0);
+    expect(VDB_BRICK_CONSTANT_FLAG).toBe(0x80000000);
+    expect(vdbBrickConstantWordOf(bitsOf(0.5))).toBe((0x80000000 | (bitsOf(0.5) >>> 1)) >>> 0);
+  });
+
+  it("a constant page's value is the tree's trilinear sample everywhere in its block, background and tiles included", () => {
+    // A grid with a constant region (0.5), an empty one (0) and varying voxels, inside a box with background around it.
+    const dims: Vec3 = [40, 24, 24];
+    const values = new Float32Array(dims[0] * dims[1] * dims[2]).map((_, i) => {
+      const x = Math.floor(i / (dims[1] * dims[2]));
+      return x < 16 ? 0.5 : x < 24 ? 0 : 0.1 + ((i * 7919) % 97) / 97;
+    });
+    const image = vdbBuildFromDense(values, dims, { origin: [0, 0, 0] });
+    const layout = vdbBrickPageLayout({ min: [-8, 0, 0], max: [47, 23, 23] });
+    const r = rng(11);
+    const seen = new Set<number>();
+    let varying = 0;
+    for (let page = 0; page < layout.count; page++) {
+      const origin = vdbBrickOrigin(layout, page);
+      const word = vdbBrickConstantWord(vdbBrickFillCpu(image, origin));
+      if (word === 0) {
+        varying++;
+        continue;
+      }
+      const c = vdbBrickConstantValue(word);
+      seen.add(c);
+      for (let k = 0; k < 20; k++) {
+        const p = [origin[0] + 8 * r(), origin[1] + 8 * r(), origin[2] + 8 * r()] as Vec3;
+        expect(vdbSampleTrilinearCpu(image, p)).toBe(c);
+      }
+    }
+    expect([...seen].sort()).toEqual([0, 0.5]);
+    expect(varying).toBeGreaterThan(0);
   });
 });
 

@@ -66,6 +66,12 @@ export interface VDBSparseBrickOptions {
    */
   readonly partial?: boolean;
   /**
+   * K3.2f-d: constant pages give their brick back (f32 only, not partial): the fill kernel also writes, per job, the
+   * constant page word (`tools` `vdbBrickConstantWord`) or 0; read back a few updates later, a constant page's slot is
+   * freed and its page word holds the value. Default false (the K3.2f fill kernel and jobs byte for byte).
+   */
+  readonly constant?: boolean;
+  /**
    * K3.2f-e1: per-volume admission (default true). A volume whose marked pages do not fit what the atlas can give it
    * (`tools` `vdbBrickAdmit`) is denied: its header reads "no pages", so it reads the tree and marks nothing, and its
    * bricks are freed; it probes again after a wait that doubles per denial. false: K3.2f (every volume marks and
@@ -150,6 +156,9 @@ export interface VDBSparseBrickCounters {
   /** K3.2f-e: which kernels' marks take bricks, and the marks per kernel (null without `brickMarkStats`). */
   readonly kernels: VDBBrickKernels;
   readonly kernelMarks: VDBSparseBrickKernelMarks | null;
+  /** K3.2f-d (`constant`): pages that read their constant from the page word now, and slots freed so (total). */
+  readonly constant: number;
+  readonly constantFreed: number;
   /**
    * K3.2f-e1: admission. `denied`: volumes now reading the tree; `deniedPages`: their policy pages when last judged;
    * `denials` / `probes` / `admits`: totals (a probe is a denied volume opened again; an admit, a probe that fitted).
@@ -225,8 +234,9 @@ fn brickHalf(v: f32) -> u32 {
  * preview's trilinear sample at the voxel centre's world position (as K4.22 upsamples a coarser LOD). Twin:
  * `nvdbPartialBrickFillCpu`.
  */
-export function vdbBrickFillWgsl(mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[], partial = false): string {
+export function vdbBrickFillWgsl(mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[], partial = false, constant = false): string {
   if (partial) return brickFillPartialWgsl(mode, types);
+  if (constant) return brickFillConstantWgsl(types);
   const out =
     mode === "f32"
       ? `@group(1) @binding(1) var brickOut: texture_storage_3d<r32float, write>;`
@@ -264,6 +274,55 @@ fn vdbBrickFillCs(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_i
     let slot = u32(a.w);
     var acc = vdbAccessorInit(u32(brickJobs[2u * wid.x + 1u].x));
 ${body}
+}
+`;
+}
+
+/**
+ * K3.2f-d: the f32 fill that also tests the brick for one value (see {@link vdbBrickFillWgsl}); its own pipeline, so
+ * the K3.2f text never moves. Job j's result word (binding 2) is the constant page word or 0 (twin
+ * `vdbBrickConstantWord`: same bits everywhere, low mantissa bit 0, not -0, finite).
+ */
+function brickFillConstantWgsl(types: readonly VDBGridTypeName[]): string {
+  return `${vdbModuleWgsl({ slot: COMPUTE_SLOT, types, profile: "read" })}
+// K3.2f-d brick fill (f32, constant test): job = (brick origin xyz, slot), then (grid id, 0, 0, 0); one result word per job.
+@group(1) @binding(0) var<storage, read> brickJobs: array<vec4i>;
+@group(1) @binding(1) var brickOut: texture_storage_3d<r32float, write>;
+@group(1) @binding(2) var<storage, read_write> brickConst: array<u32>;
+var<workgroup> brickDiffers: atomic<u32>;
+
+fn brickConstantWord(c: u32) -> u32 {
+    if (c & 1u) != 0u || c == 0x80000000u || (c & 0x7f800000u) == 0x7f800000u {
+        return 0u;
+    }
+    return 0x80000000u | (c >> 1u);
+}
+
+@compute @workgroup_size(64)
+fn vdbBrickFillCs(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+    let a = brickJobs[2u * wid.x];
+    let origin = a.xyz;
+    let slot = u32(a.w);
+    var acc = vdbAccessorInit(u32(brickJobs[2u * wid.x + 1u].x));
+    let first = bitcast<u32>(vdbReadValue(&acc, origin));
+    let n = textureDimensions(brickOut) / 9u;
+    let o = vec3u(slot % n.x, (slot / n.x) % n.y, slot / (n.x * n.y)) * 9u;
+    for (var i = lid.x; i < 729u; i += 64u) {
+        let l = vec3u(i % 9u, (i / 9u) % 9u, i / 81u);
+        let value = vdbReadValue(&acc, origin + vec3i(l));
+        textureStore(brickOut, o + l, vec4f(value, 0.0, 0.0, 0.0));
+        if bitcast<u32>(value) != first {
+            atomicOr(&brickDiffers, 1u);
+        }
+    }
+    workgroupBarrier();
+    if lid.x == 0u {
+        var word = 0u;
+        if atomicLoad(&brickDiffers) == 0u {
+            word = brickConstantWord(first);
+        }
+        brickConst[wid.x] = word;
+    }
 }
 `;
 }
@@ -346,10 +405,10 @@ interface FillPipeline {
 
 const fillPipelines = new WeakMap<GPUDevice, Map<string, FillPipeline>>();
 
-function fillPipeline(device: GPUDevice, mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[], partial: boolean): FillPipeline {
+function fillPipeline(device: GPUDevice, mode: VDBSparseBrickMode, types: readonly VDBGridTypeName[], partial: boolean, constant = false): FillPipeline {
   let byKey = fillPipelines.get(device);
   if (!byKey) fillPipelines.set(device, (byKey = new Map()));
-  const key = `${mode}:${types.join(",")}${partial ? ":partial" : ""}`;
+  const key = `${mode}:${types.join(",")}${partial ? ":partial" : ""}${constant ? ":constant" : ""}`;
   const hit = byKey.get(key);
   if (hit) return hit;
   const group0 = device.createBindGroupLayout({ label: `vdb brick fill ${mode} group 0`, entries: vdbModuleEntries({ slot: COMPUTE_SLOT, visibility: STAGE_COMPUTE }) });
@@ -360,9 +419,10 @@ function fillPipeline(device: GPUDevice, mode: VDBSparseBrickMode, types: readon
       mode === "f32"
         ? { binding: 1, visibility: STAGE_COMPUTE, storageTexture: { access: "write-only", format: "r32float", viewDimension: "3d" } }
         : { binding: 1, visibility: STAGE_COMPUTE, buffer: { type: "storage" } },
+      ...(constant ? [{ binding: 2, visibility: STAGE_COMPUTE, buffer: { type: "storage" as const } }] : []),
     ],
   });
-  const module = device.createShaderModule({ label: `vdb brick fill ${mode}`, code: vdbBrickFillWgsl(mode, types, partial) });
+  const module = device.createShaderModule({ label: `vdb brick fill ${mode}`, code: vdbBrickFillWgsl(mode, types, partial, constant) });
   const pipeline = device.createComputePipeline({
     label: `vdb brick fill ${mode}`,
     layout: device.createPipelineLayout({ bindGroupLayouts: [group0, group1] }),
@@ -414,6 +474,18 @@ interface Region {
   backoff: number;
   /** K3.2f-e1: the update whose frames first saw the header closed (a window from it on holds none of its marks). */
   closedAt: number;
+}
+
+/** K3.2f-d: the constant results of one fill, on their way back. */
+interface ConstantReadback {
+  readonly buffer: GPUBuffer;
+  /** The filled `[page, slot]` pairs, in job order. */
+  readonly jobs: readonly (readonly [number, number])[];
+  /** `#constantGen` when filled: a drop or layout change since makes the results stale. */
+  readonly gen: number;
+  readonly recordedAt: number;
+  mapping: Promise<void> | null;
+  words: Uint32Array | null;
 }
 
 interface MarksReadback {
@@ -468,7 +540,15 @@ export class VDBSparseBrickCache {
   /** The update at which the marks buffer was last cleared or made (its marks start after it). */
   #marksFrom = 1;
   readonly #mappings = new Set<Promise<void>>();
-  #counters = { marked: 0, misses: 0, overflow: 0, fills: 0, fillsLast: 0, evictions: 0, observations: 0, dropped: 0 };
+  #counters = { marked: 0, misses: 0, overflow: 0, fills: 0, fillsLast: 0, evictions: 0, observations: 0, dropped: 0, constantFreed: 0 };
+  /** K3.2f-d: constant pages (`constant`): page -> its page word; the results buffer and the readbacks in flight. */
+  readonly #constantOn: boolean;
+  readonly #constant = new Map<number, number>();
+  #constantGen = 0;
+  #constantResults: GPUBuffer | null = null;
+  /** The last fill's jobs, whose results the next update copies out (the fill's results buffer holds them until then). */
+  #constantPending: { jobs: readonly (readonly [number, number])[]; gen: number } | null = null;
+  #constantReadbacks: ConstantReadback[] = [];
 
   constructor(
     device: GPUDevice,
@@ -486,6 +566,8 @@ export class VDBSparseBrickCache {
     this.#retire = hooks.retire;
     this.#rebind = hooks.rebind;
     this.#partial = o.partial ?? false;
+    this.#constantOn = o.constant ?? false;
+    if (this.#constantOn && (o.mode !== "f32" || this.#partial)) throw bad("brickConstant needs brickCache 'f32' and no partial.");
     if (o.admission !== undefined && typeof o.admission !== "boolean") throw bad("brickAdmission must be a boolean.");
     this.#admission = o.admission ?? true;
     const limits = (device.limits ?? {}) as { maxTextureDimension3D?: number; maxBufferSize?: number };
@@ -607,6 +689,8 @@ export class VDBSparseBrickCache {
       },
       kernels: this.#kernels,
       kernelMarks,
+      constant: this.#constant.size,
+      constantFreed: c.constantFreed,
       admission: {
         enabled: this.#admission,
         denied: this.#regions.filter((r) => r.base >= 0 && !r.admitted).length,
@@ -658,6 +742,10 @@ export class VDBSparseBrickCache {
     this.#counters.dropped += this.#residency.drop((page) => to(page) >= 0).length;
     this.#residency.remap(to);
     this.#regions = next;
+    // K3.2f-d: constant pages are not carried over (the table is rebuilt from the residency); marked again, they
+    // refill and are found constant again.
+    this.#constant.clear();
+    this.#constantGen++;
     const sectionBytes = this.#marks.size / this.#sections;
     const grewMarks = Math.ceil(pages / 32) * 4 > sectionBytes;
     this.#pages = pages;
@@ -710,6 +798,14 @@ export class VDBSparseBrickCache {
     const dropped = this.#residency.drop((page) => page < r.base || page >= r.base + r.layout.count);
     for (const page of dropped) this.#setEntry(page, 0);
     this.#counters.dropped += dropped.length;
+    if (this.#constantOn) {
+      this.#constantGen++;
+      for (const page of [...this.#constant.keys()]) {
+        if (page < r.base || page >= r.base + r.layout.count) continue;
+        this.#constant.delete(page);
+        this.#setEntry(page, 0);
+      }
+    }
   }
 
   /**
@@ -794,6 +890,7 @@ export class VDBSparseBrickCache {
         this.#admissionCounters.probes++;
       }
     }
+    if (this.#constantOn) this.#constantIn(encoder);
     const obs = this.#observation;
     if (obs && obs.epoch === this.#epoch) {
       this.#observation = null;
@@ -825,6 +922,8 @@ export class VDBSparseBrickCache {
     }
     let sections = raw.map((list) => list.filter(isReady));
     let marked = vdbBrickPolicyPages(this.#kernels, sections);
+    // K3.2f-d: a constant page reads its page word; it takes no brick (nor counts for admission).
+    if (this.#constant.size) marked = marked.filter((page) => !this.#constant.has(page));
     const markedAll = marked.length;
     if (this.#admission) {
       const admitted = this.#admit(ready, marked);
@@ -858,6 +957,7 @@ export class VDBSparseBrickCache {
       this.#setEntry(page, slot + 1);
     });
     this.#fill(encoder, jobs, o.allocated.map(([, slot]) => slot));
+    if (this.#constantOn) this.#constantPending = { jobs: o.allocated.map(([page, slot]) => [page, slot] as const), gen: this.#constantGen };
     c.fills += o.allocated.length;
   }
 
@@ -939,7 +1039,12 @@ export class VDBSparseBrickCache {
       if (old) this.#retire(() => old.destroy());
       this.#staging = device.createBuffer({ label: `${this.#label} staging`, size: Math.max(count, Math.min(this.#budget, 64)) * STAGING_BRICK_BYTES, usage: BUFFER.STORAGE | BUFFER.COPY_SRC });
     }
-    const p = fillPipeline(device, this.mode, this.#types, this.#partial);
+    const p = fillPipeline(device, this.mode, this.#types, this.#partial, this.#constantOn);
+    if (this.#constantOn && (!this.#constantResults || this.#constantResults.size < count * 4)) {
+      const old = this.#constantResults;
+      if (old) this.#retire(() => old.destroy());
+      this.#constantResults = device.createBuffer({ label: `${this.#label} constants`, size: align(Math.max(count, this.#budget) * 4, 16), usage: BUFFER.STORAGE | BUFFER.COPY_SRC });
+    }
     const group0 = device.createBindGroup({ label: `${this.#label} fill group 0`, layout: p.group0, entries: [this.#pool.bindGroupEntry(COMPUTE_SLOT)] });
     const group1 = device.createBindGroup({
       label: `${this.#label} fill group 1`,
@@ -947,6 +1052,7 @@ export class VDBSparseBrickCache {
       entries: [
         { binding: 0, resource: { buffer: this.#jobs, size: align(jobs.byteLength, 16) } },
         { binding: 1, resource: this.mode === "f32" ? this.#atlas.createView({ dimension: "3d" }) : { buffer: this.#staging! } },
+        ...(this.#constantOn ? [{ binding: 2, resource: { buffer: this.#constantResults! } }] : []),
       ],
     });
     const pass = encoder.beginComputePass({ label: `${this.#label} fill` });
@@ -965,6 +1071,57 @@ export class VDBSparseBrickCache {
         );
       });
     }
+  }
+
+  /**
+   * K3.2f-d: one update's constant work: applies the results that have landed (a page still holding the slot it was
+   * filled into, with no drop or layout change since, gives the slot back and takes its constant page word), maps
+   * the readbacks recorded in earlier updates, and copies the last fill's results out (before this update's fill
+   * reuses the buffer).
+   */
+  #constantIn(encoder: GPUCommandEncoder): void {
+    const freed = new Map<number, number>();
+    for (const r of this.#constantReadbacks) {
+      if (!r.words || r.gen !== this.#constantGen) continue;
+      r.jobs.forEach(([page, slot], j) => {
+        const word = r.words![j]!;
+        if (word !== 0 && this.#residency.slotOf(page) === slot) freed.set(page, word);
+      });
+    }
+    this.#constantReadbacks = this.#constantReadbacks.filter((r) => !r.words);
+    if (freed.size) {
+      this.#residency.drop((page) => !freed.has(page));
+      for (const [page, word] of freed) {
+        this.#constant.set(page, word);
+        this.#setEntry(page, word);
+      }
+      this.#counters.constantFreed += freed.size;
+    }
+    for (const r of this.#constantReadbacks) {
+      if (r.mapping || r.recordedAt >= this.#updates) continue;
+      const mapping = r.buffer
+        .mapAsync(0x1)
+        .then(() => {
+          r.words = new Uint32Array(r.buffer.getMappedRange().slice(0));
+          r.buffer.unmap();
+        })
+        .catch(() => {
+          r.words = new Uint32Array(r.jobs.length);
+        })
+        .finally(() => {
+          this.#mappings.delete(mapping);
+          this.#retire(() => r.buffer.destroy());
+        });
+      r.mapping = mapping;
+      this.#mappings.add(mapping);
+    }
+    const pending = this.#constantPending;
+    this.#constantPending = null;
+    if (!pending || pending.gen !== this.#constantGen || !this.#constantResults) return;
+    const size = align(pending.jobs.length * 4, 16);
+    const buffer = this.#device.createBuffer({ label: `${this.#label} constants readback`, size, usage: BUFFER.MAP_READ | BUFFER.COPY_DST });
+    encoder.copyBufferToBuffer(this.#constantResults, 0, buffer, 0, size);
+    this.#constantReadbacks.push({ buffer, jobs: pending.jobs, gen: pending.gen, recordedAt: this.#updates, mapping: null, words: null });
   }
 
   /** The marks readback: map one copied in an earlier (submitted) update, or copy this window's marks and clear them. */
@@ -1039,7 +1196,8 @@ export class VDBSparseBrickCache {
   }
 
   dispose(): void {
-    for (const b of [this.#pagesBuffer, this.#marks, this.#staging, this.#jobs, this.#spare]) b?.destroy();
+    for (const b of [this.#pagesBuffer, this.#marks, this.#staging, this.#jobs, this.#spare, this.#constantResults]) b?.destroy();
+    for (const r of this.#constantReadbacks) if (!r.mapping) r.buffer.destroy();
     if (this.#readback && !this.#readback.mapping) this.#readback.buffer.destroy();
     this.#atlas.destroy();
   }

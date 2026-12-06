@@ -1518,6 +1518,10 @@ From v1; details in docs/archive/handoffs/.
   missing leaves, whose mean is not the trilinear rule's (`k4-partial-channels ?mutate=wgsl-st-voxel`).
 - K4.22a-c8: the k4-partial* harnesses' WGSL mutations go through `replaceAll`: a text that the level-0 rule and the
   pick share (`if fb.x != 0xffffffffu {`) mutates both. Anchor a pick-only mutation on its signature line.
+- K3.2f-d `brickConstant` (internal, off): a page word with bit 31 set is a CONSTANT page (`bitcast<f32>(e << 1)`), not
+  a slot: code that reads the page table (`checkAtlas`-style readbacks, probes) must skip `e >= 0x80000000` before
+  `e - 1`. Constant pages leave the residency, so `resident` counts bricks only (`constant` counts the others). The
+  k3-brick probe's constant pages are all zero: a mutation that keeps 0 → 0 passes there.
 - K3.2f-e1 brick admission (on whenever `brickCache` is): a volume whose policy pages do not fit `capacityMax` (smallest
   working set first) is DENIED: header word 0 = `0xffffffff`, no marks, bricks dropped, probe after 16 → 256 updates. A
   working-set measurement of an overflowing volume (`brick-working-set.mjs`, `kernelMarks`) needs `?brickAdmission=0`

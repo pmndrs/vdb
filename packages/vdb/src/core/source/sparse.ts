@@ -119,6 +119,13 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
    */
   brickMarkStats?: boolean;
   /**
+   * K3.2f-d: constant pages share no brick: the fill also tests whether a brick's 729 texels are one value, and such
+   * pages (read back a few updates later) give their atlas slot back and read the value from their page word
+   * (`tools` `VDB_BRICK_CONSTANT_FLAG`). f32 only, not with `partial`. Default false: the K3.2f WGSL and fill byte
+   * for byte.
+   */
+  brickConstant?: boolean;
+  /**
    * K3.2f-e1: per-volume admission (default true): a volume whose marked pages do not fit the atlas reads the tree and
    * marks nothing (exact either way), and probes again later. false: K3.2f (an overflowing volume evicts and refills).
    */
@@ -516,6 +523,10 @@ class SparseSource implements VDBSparseSource {
     if (brick !== "off" && brick !== "f32" && brick !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.brickCache)}.`);
     const pyramidBand = o.pyramidBand ?? "base";
     if (pyramidBand !== "base" && pyramidBand !== "narrow") throw bad(`pyramidBand must be 'base' or 'narrow', got ${JSON.stringify(o.pyramidBand)}.`);
+    if (o.brickConstant !== undefined && typeof o.brickConstant !== "boolean") throw bad("brickConstant must be a boolean.");
+    const brickConstant = o.brickConstant === true && brick !== "off";
+    if (brickConstant && brick !== "f32") throw bad("brickConstant needs brickCache 'f32'.");
+    if (brickConstant && this.partial) throw bad("brickConstant is not supported with partial.");
     this.#wgslBase = {
       lod,
       fastTrilinear,
@@ -524,6 +535,7 @@ class SparseSource implements VDBSparseSource {
       skipEmpty,
       maxVolumes,
       ...(brick !== "off" ? { brick } : {}),
+      ...(brickConstant ? { brickConstant: true } : {}),
       ...(this.partial ? { partial: true } : {}),
       ...(pyramidBand === "narrow" && lod === "coarse-pyramid" ? { pyramidBand } : {}),
     };
@@ -572,6 +584,7 @@ class SparseSource implements VDBSparseSource {
               ...(o.brickPagesMax !== undefined ? { pagesMax: o.brickPagesMax } : {}),
               kernels: brickKernels,
               markStats: this.#brickMarkStats,
+              ...(brickConstant ? { constant: true } : {}),
               ...(o.brickAdmission !== undefined ? { admission: o.brickAdmission } : {}),
               ...(this.partial ? { partial: true } : {}),
             },

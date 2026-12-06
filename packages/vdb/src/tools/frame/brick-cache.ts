@@ -211,6 +211,39 @@ export function vdbBrickFillCpu(image: Uint32Array, origin: readonly number[]): 
   return out;
 }
 
+/**
+ * K3.2f-d: the page-word flag of a constant page. A page word is 0 (not resident), `slot + 1` (< 2³¹: a brick), or
+ * `VDB_BRICK_CONSTANT_FLAG | (bits >>> 1)`: every texel of the page's 9³ brick holds the f32 `bits`, and the sampler
+ * returns `bitcast<f32>(word << 1)` without an atlas slot.
+ */
+export const VDB_BRICK_CONSTANT_FLAG = 0x80000000;
+
+/**
+ * K3.2f-d, twin of the constant fill kernel: the page word of a brick whose 729 texels share one f32 bit pattern, or
+ * 0 when it keeps a brick. Only values the word holds exactly and that a trilinear blend returns unchanged qualify:
+ * the low mantissa bit must be 0 (the word drops it), and -0, infinities and NaNs keep their brick (the tree's lerp
+ * `a + w (b - a)` gives +0 for -0 and NaN for an infinity).
+ */
+export function vdbBrickConstantWord(brick: Float32Array): number {
+  const bits = new Uint32Array(brick.buffer, brick.byteOffset, brick.length);
+  const c = bits[0]!;
+  for (let i = 1; i < bits.length; i++) if (bits[i] !== c) return 0;
+  return vdbBrickConstantWordOf(c);
+}
+
+/** K3.2f-d: the constant page word for the f32 bit pattern `bits` (0 when it does not qualify; see {@link vdbBrickConstantWord}). */
+export function vdbBrickConstantWordOf(bits: number): number {
+  const c = bits >>> 0;
+  if ((c & 1) !== 0 || c === 0x80000000 || (c & 0x7f800000) === 0x7f800000) return 0;
+  return (VDB_BRICK_CONSTANT_FLAG | (c >>> 1)) >>> 0;
+}
+
+/** K3.2f-d: the value of a constant page word (twin of the sampler's `bitcast<f32>(word << 1u)`). */
+export function vdbBrickConstantValue(word: number): number {
+  const u = new Uint32Array([(word << 1) >>> 0]);
+  return new Float32Array(u.buffer)[0]!;
+}
+
 /** The r16f brick: each value rounded to binary16, nearest even (the fill kernel's pack; NanoVDB `FloatToHalf`). */
 export function vdbBrickToHalf(values: Float32Array): Uint16Array {
   const out = new Uint16Array(values.length);

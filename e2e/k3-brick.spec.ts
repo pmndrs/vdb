@@ -114,6 +114,32 @@ test("K3.2f brick cache: f32 = tree bit for bit, f16 within its bound, atlas = f
   }
 });
 
+test("K3.2f-d constant pages: f32 = tree bit for bit with constant pages out of the atlas, words = twin", async ({ page }) => {
+  const r = await run(page, "?constant=1&mode=f32");
+  const detail = JSON.stringify({ error: r.error, uncaptured: r.uncaptured, cases: r.cases.map((c) => ({ name: c.name, hits: c.hits, mismatches: c.mismatches, over: c.over, atlas: c.atlas, counters: c.counters })) }, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  console.log(
+    `k3-brick constant (${r.adapter}):\n  ` +
+      r.cases.map((c) => `${c.name}: hits ${c.hits}/${c.samples}, mismatches ${c.mismatches}, atlas ${c.atlas.bricks} bricks + ${(c.atlas as { constant?: number }).constant} constant pages, offMore ${c.atlas.offMore}, resident ${c.counters.resident}`).join("\n  "),
+  );
+  expect(r.cases.length, detail).toBe(3);
+  for (const c of r.cases) {
+    expect(passes(c), `${c.name}\n${detail}`).toBe(true);
+    expect(c.hits, `${c.name} hits\n${detail}`).toBeGreaterThan(0.5 * c.samples);
+    expect((c.atlas as { constant?: number }).constant, `${c.name} constant pages\n${detail}`).toBeGreaterThan(0);
+  }
+});
+
+for (const mutate of ["wgsl-brick-constant-decode", "wgsl-brick-constant-test"]) {
+  test(`K3.2f-d fail-before: mutation '${mutate}' fails the constant probe`, async ({ page }) => {
+    const r = await run(page, `?constant=1&mutate=${mutate}&mode=f32&n=1024`);
+    const detail = JSON.stringify({ error: r.error, cases: r.cases.map((c) => ({ name: c.name, hits: c.hits, mismatches: c.mismatches, atlas: c.atlas })) }, null, 2);
+    expect(r.error, detail).toBeUndefined();
+    expect(r.cases.some((c) => !passes(c)), detail).toBe(true);
+  });
+}
+
 // Each mutation must fail the probe (the mode it touches; the others run both formats).
 const MUTATIONS: [string, string][] = [
   ["wgsl-brick-apron", "f32"],

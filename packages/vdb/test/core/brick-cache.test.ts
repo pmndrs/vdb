@@ -25,7 +25,7 @@ import {
   type VDBSparseSourceInternalOptions,
   type VDBSparseSourceWgslInternalOptions,
 } from "../../src/core/internal.js";
-import { vdbBrickOrigin, vdbBrickPageLayout, vdbBuildFromDense } from "../../src/tools/internal.js";
+import { vdbBrickConstantWordOf, vdbBrickOrigin, vdbBrickPageLayout, vdbBuildFromDense } from "../../src/tools/internal.js";
 import { computeFake, type FakePass } from "./fake-compute.js";
 import { FakeBuffer, FakeDevice } from "./fake-gpu.js";
 import { wgslNameProblems } from "./wgsl-names.js";
@@ -615,6 +615,90 @@ describe("brick cache with partial grids (K4.22a-c3)", () => {
     await cycle(source);
     expect(fills()[0]!.pipeline.code).toBe(vdbBrickFillWgsl("f32", ["float"]));
     expect([...new Int32Array(jobsBuffer().data.buffer, 0, 8).subarray(4, 8)]).toEqual([a, 0, 0, 0]);
+  });
+});
+
+describe("constant pages (K3.2f-d)", () => {
+  const slot = { group: 2, firstBinding: 0 };
+  const fills = () => passes.filter((p) => p.pipeline.entry === "vdbBrickFillCs");
+  const constantsBuffer = () => buffers.filter((b) => b.label.endsWith("bricks constants") && !b.destroyed).at(-1)!;
+  const bitsOf = (v: number) => new Uint32Array(new Float32Array([v]).buffer)[0]!;
+  const opts = (extra: object = {}) => ({ lod: "none", types: ["float"], brickCache: "f32", ...extra }) as VDBSparseSourceInternalOptions;
+
+  it("off: the source WGSL and the fill are the K3.2f ones; the option needs f32 and no partial", () => {
+    const a = pool.add(image([16, 8, 8], [0, 0, 0]));
+    const off = vdbSparseSource(pool, opts());
+    off.volume({ density: a }, { stats: STATS });
+    const on = vdbSparseSource(pool, opts({ brickConstant: true }));
+    on.volume({ density: a }, { stats: STATS });
+    const plain = off.wgsl({ slot, profile: "march" });
+    const flagged = on.wgsl({ slot, profile: "march" });
+    expect(plain).not.toContain("0x80000000u");
+    expect(flagged).toContain("return bitcast<f32>(e << 1u);");
+    expect(flagged.replace(/\n {12}\/\/ K3\.2f-d[^\n]*\n {12}if \(e & 0x80000000u\) != 0u \{\n {16}return bitcast<f32>\(e << 1u\);\n {12}\}/, "")).toBe(plain);
+    expect(vdbBrickFillWgsl("f32", ["float"], false, false)).toBe(vdbBrickFillWgsl("f32", ["float"]));
+    expect(() => vdbSparseSource(pool, opts({ brickCache: "f16", brickConstant: true }))).toThrow(/f32/);
+    expect(() => vdbSparseSource(pool, opts({ brickConstant: 1 }))).toThrow(/boolean/);
+  });
+
+  it("a page the fill found constant gives its slot back and reads its page word; marked again it takes no brick", async () => {
+    const a = pool.add(image([16, 8, 8], [0, 0, 0]));
+    const source = vdbSparseSource(pool, opts({ brickConstant: true }));
+    source.volume({ density: a }, { stats: STATS });
+    frame(source);
+    const H = bricks(source).headerWords;
+    mark([0, 1]);
+    for (let i = 0; i < 6 && fills().length === 0; i++) {
+      frame(source);
+      await source.settled();
+    }
+    expect(fills().length).toBe(1);
+    expect(fills()[0]!.pipeline.code).toBe(vdbBrickFillWgsl("f32", ["float"], false, true));
+    expect([pagesBuffer().words()[H], pagesBuffer().words()[H + 1]]).toEqual([1, 2]);
+    // The GPU's result: job 0 (page 0) is constant 0.5, job 1 is not.
+    const word = vdbBrickConstantWordOf(bitsOf(0.5));
+    constantsBuffer().words().set([word, 0]);
+    for (let i = 0; i < 4; i++) {
+      frame(source);
+      await source.settled();
+    }
+    let info = vdbSparseBrickCacheInfo(source)!;
+    expect(info.constant).toBe(1);
+    expect(info.constantFreed).toBe(1);
+    expect(info.resident).toBe(1);
+    expect([pagesBuffer().words()[H], pagesBuffer().words()[H + 1]]).toEqual([word, 2]);
+    // Marked again: page 0 takes no brick (no fill), page 1 keeps its own.
+    mark([0, 1]);
+    await cycle(source);
+    info = vdbSparseBrickCacheInfo(source)!;
+    expect(info.misses).toBe(0);
+    expect(fills().length).toBe(1);
+    // An image change drops the constant page with the bricks.
+    pool.replace(a, image([16, 8, 8], [0, 0, 0], 9));
+    frame(source);
+    expect([pagesBuffer().words()[H], pagesBuffer().words()[H + 1]]).toEqual([0, 0]);
+    expect(vdbSparseBrickCacheInfo(source)!.constant).toBe(0);
+  });
+
+  it("results that land after the image changed are dropped (stale)", async () => {
+    const a = pool.add(image([16, 8, 8], [0, 0, 0]));
+    const source = vdbSparseSource(pool, opts({ brickConstant: true }));
+    source.volume({ density: a }, { stats: STATS });
+    frame(source);
+    const H = bricks(source).headerWords;
+    mark([0]);
+    for (let i = 0; i < 6 && fills().length === 0; i++) {
+      frame(source);
+      await source.settled();
+    }
+    constantsBuffer().words().set([vdbBrickConstantWordOf(bitsOf(0.5))]);
+    pool.replace(a, image([16, 8, 8], [0, 0, 0], 9));
+    for (let i = 0; i < 4; i++) {
+      frame(source);
+      await source.settled();
+    }
+    expect(vdbSparseBrickCacheInfo(source)!.constant).toBe(0);
+    expect(pagesBuffer().words()[H]).toBe(0);
   });
 });
 
