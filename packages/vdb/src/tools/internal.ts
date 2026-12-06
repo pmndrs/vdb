@@ -186,6 +186,7 @@ export {
   vdbSparseAlbedoCpu,
   vdbSparseEmissionCpu,
   vdbSparseSkipSpanCpu,
+  vdbSparsePyramidBand,
 } from "./frame/sparse.js";
 export type { VDBFloatMipAtlas, VDBBoxPyramidOptions, VDBBoxPyramid, VDBSparseChannelCpu, VDBSparseVolumeCpu, VDBSparseSampleCpu } from "./frame/sparse.js";
 export { vdbBoxPyramidLayout, vdbPyramidLevelSize, vdbPackPyramidBlocks } from "./frame/pyramid-layout.js";

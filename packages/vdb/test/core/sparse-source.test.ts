@@ -24,6 +24,8 @@ import {
   vdbBoxPyramid,
   vdbPyramidToHalf,
   vdbSparseDensityCpu,
+  vdbSparseDensityStochasticCpu,
+  vdbSparsePyramidBand,
   vdbSampleTrilinearCpu,
 } from "../../src/tools/internal.js";
 import { computeFake } from "./fake-compute.js";
@@ -485,5 +487,59 @@ describe("CPU twins (K6.7)", () => {
     const centre = [(1 + 0.5) / d[0], (2 + 0.5) / d[1], (0 + 0.5) / d[2]];
     expect(vdbSparseDensityCpu(vol, centre, pyramid.level).value).toBeCloseTo(pyramid.data[1 + (2 + 0 * d[1]) * d[0]]!, 6);
     expect(vdbSparseDensityCpu(vol, centre, pyramid.level).filtered).toBe(true);
+  });
+});
+
+describe("K3.2f-e2: the narrow 'coarse-pyramid' level-0 band (internal pyramidBand)", () => {
+  const values = new Float32Array(24 * 20 * 16).map((_, i) => Math.abs(Math.sin(i * 0.37)));
+  const image = vdbBuildFromDense(values, [24, 20, 16]);
+  const b = box([0, 0, 0], [23, 19, 15]);
+  const pyramid = vdbPyramidToHalf(vdbBoxPyramid(image, { indexBox: b, pyramidMax: 8 }));
+  const base = { lod: "coarse-pyramid" as const, density: { image, box: b }, pyramid };
+  const narrow = { ...base, pyramidBand: "narrow" as const };
+  const uvw = [0.3, 0.71, 0.45];
+
+  it("ends the band at min(L0, 1): level 0 below lod 1, the pyramid base from 1 to L0, the same pyramid above", () => {
+    expect(pyramid.level).toBe(2);
+    expect(vdbSparsePyramidBand(2)).toBe(2);
+    expect(vdbSparsePyramidBand(2, "narrow")).toBe(1);
+    expect(vdbSparsePyramidBand(1, "narrow")).toBe(1);
+    const L0 = pyramid.level;
+    const fine = vdbSparseDensityCpu(base, uvw, 0).value;
+    const pyr = vdbSparseDensityCpu(base, uvw, L0).value; // the base level
+    expect(vdbSparseDensityCpu(narrow, uvw, 0).value).toBe(fine);
+    expect(vdbSparseDensityCpu(narrow, uvw, 0.25).value).toBeCloseTo(0.75 * fine + 0.25 * pyr, 6);
+    for (const l of [1, 1.5, 1.99]) {
+      expect(vdbSparseDensityCpu(narrow, uvw, l).value, `lod ${l}`).toBe(pyr);
+      expect(vdbSparseDensityCpu(base, uvw, l).value, `lod ${l}`).not.toBe(pyr);
+    }
+    for (const l of [L0, 2.5, 3]) expect(vdbSparseDensityCpu(narrow, uvw, l).value, `lod ${l}`).toBe(vdbSparseDensityCpu(base, uvw, l).value);
+    // The stochastic pick follows the band: above it, the deterministic value (no level-0 read).
+    expect(vdbSparseDensityStochasticCpu(narrow, uvw, 1.5, [0.1, 0.9, 0.5]).value).toBe(pyr);
+    expect(vdbSparseDensityStochasticCpu(base, uvw, 1.5, [0.1, 0.9, 0.5]).value).not.toBe(pyr);
+  });
+
+  it("leaves the default WGSL byte for byte, and narrows both level-0 sites with 'narrow'", () => {
+    pool.add(makeImage({ gridType: 1, bboxMin: [0, 0, 0], bboxMax: [15, 15, 15] }));
+    const slot = { group: 2, firstBinding: 0 };
+    const opts = { slot, profile: "march", stochastic: true } as VDBVolumeSourceWgslInternalOptions;
+    const plain = vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"] }).wgsl(opts);
+    expect(vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"], pyramidBand: "base" } as never).wgsl(opts)).toBe(plain);
+    expect(plain).not.toContain("let B");
+    const nw = vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"], pyramidBand: "narrow" } as never).wgsl(opts);
+    expect(nw.match(/let B = min\(L0, 1\.0\);/g)?.length).toBe(2);
+    // Both the level-0 read and the blend end at B (reading level 0 up to L0 would give the same values but the old
+    // brick working set: only the text can see it here).
+    expect(nw.match(/if l < B \{/g)?.length).toBe(2);
+    expect(nw).toContain("l / B)");
+    expect(nw).toContain("if l >= B {");
+    expect(nw).not.toContain("l / L0");
+    // Undo the band: the default text again.
+    expect(nw.replaceAll("\n    let B = min(L0, 1.0);", "").replaceAll(/\bB\b/g, "L0")).toBe(plain);
+    // Other lods ignore it.
+    for (const lod of ["none", "node-average"] as const) {
+      expect(vdbSparseSource(pool, { lod, types: ["float"], pyramidBand: "narrow" } as never).wgsl(opts), lod).toBe(vdbSparseSource(pool, { lod, types: ["float"] }).wgsl(opts));
+    }
+    expectCode(() => vdbSparseSource(pool, { lod: "coarse-pyramid", pyramidBand: "wide" } as never), "VDB_BAD_OPTION", /pyramidBand/);
   });
 });

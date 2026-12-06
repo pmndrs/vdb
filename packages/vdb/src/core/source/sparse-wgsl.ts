@@ -146,6 +146,12 @@ export interface SparseWgslConfig {
    * text before it byte for byte. Needs the module helper `'leafAddress'`.
    */
   readonly partial?: boolean;
+  /**
+   * K3.2f-e2: the 'coarse-pyramid' level-0 band. Absent (`'base'`): level 0 below the pyramid base L0, blended toward
+   * the base by l / L0 (the text before it byte for byte). `'narrow'`: level 0 only below lod B = min(L0, 1), blended
+   * by l / B; the pyramid base from B to L0 (twin `tools` `vdbSparseDensityCpu` with `pyramidBand`).
+   */
+  readonly pyramidBand?: "narrow";
 }
 
 /** The brick cache's bindings (K3.2f): pages, marks, atlas and, for f16, its sampler. */
@@ -478,17 +484,20 @@ fn vdbSrcPyrSample(v: u32, uvw: vec3f, lod: f32) -> f32 {
     return ${norm(`vdbSrcNodeLod(${bb || c.partial ? "v, " : ""}g, p, l)`)};`;
   } else {
     // lod in (0, L0) blends level 0 toward the pyramid base; lod >= L0 samples the pyramid. One level-0 call site.
+    // K3.2f-e2 'narrow': the band ends at B = min(L0, 1); in [B, L0) vdbSrcPyrSample(l - L0 <= 0) is the base.
+    const B = c.pyramidBand === "narrow" ? "B" : "L0";
+    const band = c.pyramidBand === "narrow" ? `\n    let B = min(L0, 1.0);` : "";
     density = `    let l = clamp(lod, 0.0, ${R}.lod.x);
-    let L0 = ${R}.lod.y;
+    let L0 = ${R}.lod.y;${band}
     var fine = 0.0;
-    if l < L0 {
+    if l < ${B} {
         fine = ${level0("p")};
     }
     var r = 0.0;
     if l <= 0.0 {
         r = fine;
-    } else if l < L0 {
-        r = mix(fine, vdbSrcPyrSample(v, uvw, 0.0), l / L0);
+    } else if l < ${B} {
+        r = mix(fine, vdbSrcPyrSample(v, uvw, 0.0), l / ${B});
     } else {
         r = vdbSrcPyrSample(v, uvw, l - L0);
     }
@@ -528,8 +537,8 @@ ${density}
         ? ""
         : c.lod === "coarse-pyramid"
           ? `    let l = clamp(lod, 0.0, ${R}.lod.x);
-    let L0 = ${R}.lod.y;
-    if l >= L0 {
+    let L0 = ${R}.lod.y;${c.pyramidBand === "narrow" ? `\n    let B = min(L0, 1.0);` : ""}
+    if l >= ${c.pyramidBand === "narrow" ? "B" : "L0"} {
         return vdbSrcDensity(v, uvw, lod);
     }
 `
@@ -545,7 +554,7 @@ ${density}
     if l <= 0.0 {
         return ${norm("fine")};
     }
-    return ${norm("mix(fine, vdbSrcPyrSample(v, uvw, 0.0), l / L0)")};`
+    return ${norm(`mix(fine, vdbSrcPyrSample(v, uvw, 0.0), l / ${c.pyramidBand === "narrow" ? "B" : "L0"})`)};`
         : `    return ${norm(voxel)};`;
     out.push(`fn vdbSrcVoxel0(g: u32, ijk: vec3i) -> f32 {
 ${read}
