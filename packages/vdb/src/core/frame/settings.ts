@@ -233,7 +233,7 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * three uniforms per sub-step (`vdbFrameRand3`: the froxel, the volume and step, the frame id), so a sparse source
    * reads one voxel instead of eight; temporal accumulation averages the picks. exp(−Σσ dt) is not linear in σ, so
    * the mean transmittance is biased upward (Jensen; V182; measured +0.01 to +0.08 %, K6.S2). `'auto'` (default since
-   * #4, D48): `'stochastic'` while `temporal` is on (its accumulation averages the picks: 1.7 to 3.4x faster, K6.S2 /
+   * #4, D49): `'stochastic'` while `temporal` is on (its accumulation averages the picks: 1.7 to 3.4x faster, K6.S2 /
    * TIMING-2026-12), `'trilinear'` while it is off (one frame would show the picks' noise). An explicit value wins.
    * Resolved per update by {@link vdbFrameDensityStochastic}.
    */
@@ -325,7 +325,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
 }
 
 /**
- * #4 (D48): whether the slice march reads the density stochastically: `densityFilter` `'stochastic'`, or `'auto'` (the
+ * #4 (D49): whether the slice march reads the density stochastically: `densityFilter` `'stochastic'`, or `'auto'` (the
  * default) with `temporal` on. `'trilinear'` never; a missing value counts as `'auto'`.
  */
 export function vdbFrameDensityStochastic(settings: Pick<VDBFrameSettings, "temporal"> & { densityFilter?: VDBFrameInternalSettings["densityFilter"] }): boolean {

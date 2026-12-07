@@ -684,7 +684,7 @@ describe("K7.15 the sky up / down marches only when something reads them (his VD
   });
 });
 
-describe("#4 (D48): the density filter defaults to stochastic while temporal is on", () => {
+describe("#4 (D49): the density filter defaults to stochastic while temporal is on", () => {
   it("resolves 'auto' from temporal; an explicit value wins", () => {
     expect(vdbFrameDensityStochastic({ temporal: true })).toBe(true);
     expect(vdbFrameDensityStochastic({ temporal: false })).toBe(false);

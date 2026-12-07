@@ -225,7 +225,7 @@ describe("issue #2 step 2: the stochastic density filter in the gathers", () => 
     expect(stochastic.match(/\bfn vdbFrameRand3\b/g)).toHaveLength(1);
   });
 
-  it("the seed is the frame id in flags.w; the default is 'auto' (#4, D48)", () => {
+  it("the seed is the frame id in flags.w; the default is 'auto' (#4, D49)", () => {
     expect((vdbFrameDefaultSettings() as VDBFrameInternalSettings).densityFilter).toBe("auto");
     expect(frameChunksWgsl(["rand"])).toContain("vdbFrame.flags.w");
   });
