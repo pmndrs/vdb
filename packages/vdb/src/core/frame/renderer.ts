@@ -83,7 +83,7 @@ import { VDB_FRAME_AMBIENT_MAX_PAIRS, vdbFrameAmbientDipoleMatrix, vdbFrameAmbie
 import { vdbFrameMlpFromNeural, type VDBFrameMlp } from "../../tools/frame/mlp.js";
 import { vdbFrameNeuralWeights } from "../../tools/frame/neural-weights.js";
 import { vdbFrameMsExitCode } from "../../tools/frame/ms-exit.js";
-import { vdbFrameDefaultInternalSettings, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
+import { vdbFrameDefaultInternalSettings, vdbFrameDensityStochastic, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
 import { vdbFrameMultipleScatteringValue, vdbFramePhaseSpectrum, vdbFramePhaseVector, type VDBFramePhaseFields } from "./phase.js";
 import {
   VDB_FRAME_GROUP,
@@ -414,9 +414,9 @@ class FrameRenderer implements VDBFrameRenderer {
     };
   }
 
-  /** Issue #2 step 2: the internal `densityFilter` A/B setting (a gather pipeline key). */
+  /** Issue #2 step 2: the internal `densityFilter` setting (a gather pipeline key); #4: `'auto'` follows `temporal`. */
   #stochastic(): boolean {
-    return (this.settings as VDBFrameInternalSettings).densityFilter === "stochastic";
+    return vdbFrameDensityStochastic(this.settings as VDBFrameInternalSettings);
   }
 
   async prepare(options: { lighting?: ("volume" | "frame")[] } = {}): Promise<void> {

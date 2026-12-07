@@ -1542,3 +1542,4 @@ From v1; details in docs/archive/handoffs/.
   fill, and constant pages are found only by a fill, so WDAS times the same with and without constants. The harness
   query is `?brick=f32&brickConstant=1` (k3-timing and the other `brick-query.ts` pages). A quiet 2-round ABBA of 4
   configs × 3 arms (`abba-timing.mjs`, k3-timing) takes about a minute on Metal: budget the setup, not the run.
+- #4 (D49): the froxel slice march reads the density STOCHASTICALLY whenever `temporal` is on (internal `densityFilter` defaults to `'auto'`), so toggling `temporal` also switches the filter and builds new gather pipelines. A probe or twin that expects trilinear with `temporal` on must pin `densityFilter: 'trilinear'` (k6-core does unless `&density=stochastic`); k3-timing passes `?density=` explicitly (default trilinear) and the other harnesses render with `temporal` off unless `?temporal=1`.

@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { computeFake } from "../fake-compute.js";
 import { FakeBuffer } from "../fake-gpu.js";
 import { vdbDenseSource } from "../../../src/core/source/dense.js";
-import { VDB_FRAME_LIGHTS, VDB_FRAME_UNIFORMS, vdbCreateFrameRenderer, vdbFrameRendererGrid, vdbFrameRendererScattering, vdbFrameRendererTextures, type VDBFrameInternalSettings, type VDBFrameLight, type VDBFrameRenderer, type VDBFrameSettings } from "../../../src/core/frame/index.js";
+import { VDB_FRAME_LIGHTS, VDB_FRAME_UNIFORMS, vdbCreateFrameRenderer, vdbFrameDensityStochastic, vdbFrameRendererGrid, vdbFrameRendererScattering, vdbFrameRendererTextures, type VDBFrameInternalSettings, type VDBFrameLight, type VDBFrameRenderer, type VDBFrameSettings } from "../../../src/core/frame/index.js";
 import { VDB_FRAME_RELEASE_UPDATES } from "../../../src/core/frame/resources.js";
 import { vdbFrameSpectralTransmittanceVoxel3d, vdbFrameTransmittanceVoxel3d, type VDBFrameGridLayout } from "../../../src/tools/internal.js";
 
@@ -681,5 +681,42 @@ describe("K7.15 the sky up / down marches only when something reads them (his VD
       expect([...soff[0], soff[1][0], soff[1][1]]).toEqual([1, 1, 1, 1, 1, 1]);
       expect([soff[1][2], soff[1][3], ...soff[2]]).toEqual([son[1][2], son[1][3], ...son[2]]);
     }
+  });
+});
+
+describe("#4 (D49): the density filter defaults to stochastic while temporal is on", () => {
+  it("resolves 'auto' from temporal; an explicit value wins", () => {
+    expect(vdbFrameDensityStochastic({ temporal: true })).toBe(true);
+    expect(vdbFrameDensityStochastic({ temporal: false })).toBe(false);
+    expect(vdbFrameDensityStochastic({ temporal: true, densityFilter: "auto" })).toBe(true);
+    expect(vdbFrameDensityStochastic({ temporal: false, densityFilter: "auto" })).toBe(false);
+    expect(vdbFrameDensityStochastic({ temporal: true, densityFilter: "trilinear" })).toBe(false);
+    expect(vdbFrameDensityStochastic({ temporal: false, densityFilter: "stochastic" })).toBe(true);
+  });
+
+  /** The gather pipelines' labels one update builds with these settings (defaults otherwise). */
+  function gathers(settings: Partial<VDBFrameSettings & VDBFrameInternalSettings>): string[] {
+    const t = setup(settings);
+    const labels: string[] = [];
+    const f = t.fake as unknown as Record<string, (d: GPUComputePipelineDescriptor) => unknown>;
+    const make = f.createComputePipeline!.bind(f);
+    f.createComputePipeline = (d) => {
+      labels.push(d.label ?? "");
+      return make(d);
+    };
+    t.update();
+    t.renderer.dispose();
+    return labels.filter((l) => l.startsWith("vdb frame gather"));
+  }
+
+  it.each([
+    ["defaults (temporal on)", {}, true],
+    ["temporal off", { temporal: false }, false],
+    ["explicit trilinear, temporal on", { temporal: true, densityFilter: "trilinear" as const }, false],
+    ["explicit stochastic, temporal off", { temporal: false, densityFilter: "stochastic" as const }, true],
+  ])("%s", (_, settings, stochastic) => {
+    const g = gathers({ lighting: "volume", ...settings });
+    expect(g.length).toBeGreaterThan(0);
+    expect(g.every((l) => l.includes("stochastic density") === stochastic)).toBe(true);
   });
 });

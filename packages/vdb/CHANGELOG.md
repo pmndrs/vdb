@@ -14,6 +14,14 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   'volume' lighting (they run as diffusion there). The default ('frame' lighting, `'neural'`) and every albedo-1 medium
   are unchanged byte for byte. For his total set `diffusionBeam = false` on
   `renderer.settings` (an internal setting: set it through a cast).
+- Froxel renderer: with `temporal` on (the default) the slice march now reads the density stochastically (one voxel of
+  the trilinear cell per sub-step, picked with its weight; Pharr et al. 2024), and the temporal pass averages the picks
+  (#4, D49). The internal `densityFilter` defaults to `'auto'`: `'stochastic'` while `temporal` is on, `'trilinear'`
+  while it is off. The froxel pass is 1.7 to 3.4x faster on Metal; the bias is +0.01 to +0.08 % of the image mean, and
+  the accumulated frame is within 57 to 62 dB of the trilinear one after 16 frames. Every frame with `temporal` on moves
+  (single frames carry the picks' noise until the history settles); frames with `temporal` off are unchanged byte for
+  byte. For the 0.2.0 frames set `densityFilter = 'trilinear'` on `renderer.settings` (an internal setting: set it
+  through a cast). The shadow grid, light marches and emission probes stay trilinear.
 
 ## [0.2.0] - 2026-11-30
 
