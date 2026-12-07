@@ -1538,3 +1538,7 @@ From v1; details in docs/archive/handoffs/.
   reads Σ alpha of the history after frame 1 (0 = the write was lost). `?checkFilter=trilinear` takes the stochastic noise out.
 - `k3-timing ?densityCheck=` on WDAS pyramid hd gives a single-frame stochastic PSNR of 53.8 or 49.1 dB depending on the
   page load (same tree, same query): compare curves within one load's numbers, never one load's frame 1 with another's.
+- D48: `brickConstant` and `brickAdmission` do not compose on an overflowing volume: admission denies it before any
+  fill, and constant pages are found only by a fill, so WDAS times the same with and without constants. The harness
+  query is `?brick=f32&brickConstant=1` (k3-timing and the other `brick-query.ts` pages). A quiet 2-round ABBA of 4
+  configs × 3 arms (`abba-timing.mjs`, k3-timing) takes about a minute on Metal: budget the setup, not the run.

@@ -72,3 +72,35 @@ pages would still overflow), but the overflowing share drops from ~92 %. Build i
 - Keep constant pages across a layout change (remap them as the residency's pages are remapped).
 - f16 (an exact constant would beat the f16 brick; it is a different bound) and partial sources (their fallback changes
   drop the region anyway) are not supported.
+
+## 5. Timing with admission (2026-12-06, D48)
+
+The follow-up above, run after #50 and #22 were both on main (`dc3c70d`). Apple M5 Pro (18 cores), Metal, Chrome for
+Testing 151.0.7922.34 headless (`VDB_TIMING_CHROME`), load1 2.0–3.3, GPU lock held, no other headless browser; frozen
+`git archive` copy of this branch, own Vite port, warmed once. `scripts/k3/abba-timing.mjs`, **2 ABBA rounds**, K3.2f-e1's
+settings (k3-timing `fast=1&cache=1&brickWarm=12`, script defaults: 30 frames after 10 warm-up). Core update GPU ms
+(median of per-round medians) and the per-round ratio to the tree. Arms: tree (cache off), f16 + admission (`brick=f16`),
+f32 + admission + constant pages (`brick=f32&brickConstant=1`, the new harness query). JSON / log:
+`scratchpad/cachetime/abba.json`, `abba.log`. The whole run took 65 s.
+
+| asset, lighting | tree | f16 + adm | f32 + adm + constant | f16 / tree | f32 + const / tree |
+|---|---:|---:|---:|---:|---:|
+| WDAS, 'volume' | 10.60 | 11.25 | 11.04 | **1.061** (1.056, 1.066) | **1.041** (1.036, 1.046) |
+| WDAS, 'frame' | 8.56 | 9.09 | 8.87 | **1.062** (1.063, 1.061) | **1.036** (1.038, 1.035) |
+| smoke, 'volume' | 14.05 | 12.45 | 12.70 | 0.886 (0.896, 0.877) | 0.904 (0.906, 0.902) |
+| smoke, 'frame' | 3.76 | 2.82 | 2.69 | 0.749 (0.753, 0.744) | 0.716 (0.719, 0.712) |
+
+Counters at the measured frames: WDAS denied in both arms (`resident 0, misses 0` of 213,444 pages); smoke all fitted,
+f16 5,752 bricks resident, f32 + constant **3,209** (the constant pages gave theirs back; 5,880 pages).
+
+- The WDAS rows reproduce K3.2f-e1 (f16 1.055–1.061, f32 1.037–1.051): `brickConstant` changes nothing there. Admission
+  denies WDAS before it fills a page, and a constant page is found only by a fill, so a denied volume never learns its
+  80 % constant pages. Under admission the two features do not compose on the overflow case.
+- On smoke, f32 + constant is close to f16 (0.904 vs 0.886 'volume', 0.716 vs 0.749 'frame') and holds ~56 % of the
+  bricks. No f32-without-constant arm was run, so the fill's extra compare is not isolated.
+- **Decision (D48): no default changes.** No arm is faster on both assets: WDAS is 4–6 % slower in every arm and
+  lighting, and f32 + constant also misses the 10 % on smoke 'volume' (0.904). K3.2f-a's rule fails; D46 / D47 stand.
+- What would change it: a fill-free constant census (a GPU pass per image change, or the node structure), so admission
+  judges WDAS's ~42k non-constant pages instead of 213k. That is still over the f32 `capacityMax` (17,152), so it would
+  also need K3.2f-e2's narrow band or a larger atlas; or K3.2f-e1a's "all volumes closed" flag to remove the denied
+  volume's 4–6 % (the likely route to "never slower on the overflow case"). Rerun this ABBA after either.
