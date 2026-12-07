@@ -415,7 +415,8 @@ const AO_JITTER_VALUE = AO_JITTER > 0 ? ((AO_JITTER % 1024) * 0.618034) % 1.0 : 
  */
 const DENSITY_STOCHASTIC = params.get("density") === "stochastic";
 const DENSITY_SEED = Number(params.get("densitySeed") ?? 5);
-const DENSITY_SETTINGS = DENSITY_STOCHASTIC ? { densityFilter: "stochastic" as const } : {};
+// #4: explicit both ways (the default `'auto'` would turn stochastic for a probe with `temporal` on; the twins read trilinear)
+const DENSITY_SETTINGS = { densityFilter: DENSITY_STOCHASTIC ? ("stochastic" as const) : ("trilinear" as const) };
 /** The probes' first frame id: the AO jitter's (`&aoJitter=`), else the stochastic filter's seed, else 0. */
 const FIRST_FRAME = AO_JITTER > 0 ? AO_JITTER : DENSITY_STOCHASTIC ? DENSITY_SEED : 0;
 /** The pairs' upper directions the probes' twins use (the probe lights' sky is the hemisphere light's +y). */
