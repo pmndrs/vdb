@@ -1549,3 +1549,4 @@ From v1; details in docs/archive/handoffs/.
 - #80 option 3: `pyramidBand: 'mid'` (level 0 below lod min(L0, 2)) on WDAS cache-off: 2.1x to 2.2x faster than base at 960x540 and
   ~1.0x at 1080p, where only `'narrow'` helps (froxels at lod 1 to 2 dominate there): quote the resolution with any band speedup.
   The probe pyramid of `?band=mid` needs L0 > 2 to differ from base (the mutation `bandMid` proves it does).
+- RDY0.3: a CHANGELOG audit's first check is `git diff v0.2.0 --stat -- packages/vdb/test/api-surface` (empty = no export added or removed); a type-member change (`VDBModuleHelper` gained `'leafAddress'`) is not in those snapshots, so also read the `src` diff for public unions and defaults (`vdbFrameDefaultInternalSettings`). The release tag exists locally (`v0.2.0` = `a270546`).

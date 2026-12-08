@@ -80,7 +80,7 @@ with `fixtureUrl("wdas/x.nvdb")` (`examples/src/demos/assets.ts`): Vite `BASE_UR
       (`desert`, `grassland`, `uv-1`, the other GLBs, `boat_points.wvdb`) are proposed as `drop`. **[owner]**
 - [x] Vite `base` for the Pages sub-path (`/vdb/examples/`, `VDB_EXAMPLES_BASE` overrides); every demo loads from the
       built site. `pnpm examples:build && pnpm examples:smoke` serves the build under `/vdb/examples/` and runs
-      `e2e/examples-site.spec.ts` (home and attribution links, all 16 demos reach their ready state without errors and
+      `e2e/examples-site.spec.ts` (home and attribution links, all 18 demos reach their ready state without errors and
       request nothing outside `/vdb/`, no-WebGPU card). **[agent]**
 - [x] Home page thumbnails (EX1d, #60): one hardware capture per card, `examples/thumbs/<demo dir>.webp` (640 × 360
       WebP, at most 60 KB each, committed: they are our own renders). Retake them all with one command on a machine

@@ -25,7 +25,8 @@ is in the docs: [First render](https://pmndrs.github.io/vdb/getting-started/firs
 
 ## Links
 
-- [Docs](https://pmndrs.github.io/vdb/) and [live examples](https://pmndrs.github.io/vdb/examples/)
+- [Docs](https://pmndrs.github.io/vdb/) and [live examples](https://pmndrs.github.io/vdb/examples/) (18 demos)
+- [Starters](./starters/): copyable Vite + three and React Three Fiber projects on the published package
 - [Package README](./packages/vdb/README.md) (the API tour) and [CHANGELOG](./packages/vdb/CHANGELOG.md)
 - [Contributing and dev docs](./docs/dev/): plan, tasks, decisions, repo layout, how to run the tests
 - [RELEASING.md](./RELEASING.md)
