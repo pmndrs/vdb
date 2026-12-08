@@ -23,6 +23,44 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   byte. For the 0.2.0 frames set `densityFilter = 'trilinear'` on `renderer.settings` (an internal setting: set it
   through a cast). The shadow grid, light marches and emission probes stay trilinear.
 
+### Added
+
+- Module helper `'leafAddress'` (`VDBModuleHelper`, any profile, vendored reader; K4.22a-c2): `vdbLeafAddress(acc, ijk) -> u32`
+  is the byte offset in the grid's image of the leaf that holds `ijk`, or 0 for a tile or the background. It is opt-in
+  like every helper, so default module bytes do not move. This is the only public API name added since 0.2.0 (the
+  export lists of `@pmndrs/vdb`, `/tools` and `/three` are unchanged).
+
+### Changed
+
+- The froxel renderer's compute kernels are about 3 % larger (minified WGSL, e.g. the dense 'volume' gather 34,033 →
+  34,795 bytes; the beam term of D45 and the partial-grid rule). No behaviour change beyond the entries above.
+
+### Fixed
+
+- Froxel renderer on Metal (#78, K6.S2a, V480): with `temporal` on, the first write into a history texture made in the
+  same update could be silently lost (about 2 page loads in 3 on Chrome for Testing 151 / Apple M5 Pro), so the next
+  frame blended a zero history (whole-image bias +40 % or more, 15 to 18 dB, decaying over about 16 frames). A new
+  history pair is now zeroed in a command buffer of its own, submitted at creation. No frame changes elsewhere; the
+  textures are zero by WebGPU's rules anyway.
+
+### Internal (not public API)
+
+- Partial (still streaming) NanoVDB grids shown through the coarse-first preview as the fallback for missing leaves
+  (#23, K4.22a-c1 to c9): `NvdbStreamReader` `partialGrids`, `VDBGridPool.replaceRange`, the sparse source's partial rule
+  (level 0, pyramid, node-average, HDDA skip, brick-cache fill, mask / albedo / emission channels, stochastic pick),
+  incremental ZIP (`ZlibInflateStream`) and BLOSC (`BloscFrameStream`) decoding, `vdbStreamCoarseFirst` partial mode and
+  demo 16 `?partial=1`. All reached through `internal` entry points; nothing public changed, and without the options
+  the readers and sources behave as in 0.2.0.
+- Brick cache (still off by default, D46 to D48): per-volume admission (`brickAdmission`, on whenever the cache is) and
+  constant pages (`brickConstant`, off).
+- The 'coarse-pyramid' `pyramidBand` option (#51) is internal and off. <!-- #80 is being decided: its entry is written by that task -->
+
+### Documentation
+
+- Two copyable starters (`starters/vite-three`, `starters/r3f`) on the published package, linked from the examples home.
+- Demo 18 (path-traced cloud) takes an HDR environment with multiple-importance sampling and the hosted Poly Haven
+  skies; the examples site ships three asset packs (`examples-assets-v1` to `v3`) pinned in the manifest.
+
 ## [0.2.0] - 2026-11-30
 
 The froxel renderer moves into the engine-free core (WGSL compute kernels; `@pmndrs/vdb/three` becomes a thin
