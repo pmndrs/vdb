@@ -1,6 +1,6 @@
 name: Native parity
 
-# K7.14 + K7.C4: our TypeScript tools against native OpenVDB / NanoVDB v14.0.0 (manual until the owner turns the weekly schedule on).
+# K7.14 + K7.C4: our TypeScript tools against native OpenVDB / NanoVDB v14.0.0 (weekly since 2026-12-08, and by hand).
 # `pnpm parity:native` (scripts/run-native-parity.mjs) on the fetched openvdb.org samples: samples,
 # generators, half, coarse-first, blosc (the K7.C1 frame oracle and whole-file checks), stats and the
 # native test suites (native-order.test.ts reads the fixtures/parity files the samples section writes).
@@ -18,7 +18,9 @@ name: Native parity
 # Locally: sh scripts/native/build-native-v14.sh && pnpm build && pnpm parity:native
 
 on:
-  # The weekly schedule (Tuesdays 04:41 UTC: `schedule: - cron: "41 4 * * 2"`) waits for the owner (K7.14a).
+  # Weekly, Tuesdays 04:41 UTC (K7.14a, turned on 2026-12-08 after the first manual run passed).
+  schedule:
+    - cron: "41 4 * * 2"
   workflow_dispatch:
     inputs:
       native:
