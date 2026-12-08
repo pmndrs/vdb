@@ -32,6 +32,7 @@
  * (`wgsl-ls-ortho`: the pass ignores the orthographic flag).
  *
  * Query: `?w=&h=`, `?twin=1`, `?aniso=1` (a rotated, non-uniformly scaled instance transform on top of his placement), `?timing=N` (N shaded frames, median submit-to-done ms; provisional, D25),
+ * G13c-b: `&glassTiming=N&pieces=K&backdrop=render|object` times N frames of K glass pieces (`glassTimingCheck`).
  * `?maxSamples=`, `?normalStep=` (0: the trilinear cell's exact gradient, G13c-a), `?file=` (another level set or point `.vdb` under /fixtures/).
  * G13c-a: `&sparkle=4&sparkleArms=base,aa,h0,x2` (candidate arms, `sparkleArmsCheck`), `&sparkleEnv=studio|shore` (demo 13's
  * lighting), `&sparkleDiag=1` (each speck against the brute-force trace), `&sparkleImages=1`, `&sparkleShow=<arm>|ref`.
@@ -124,6 +125,7 @@ interface Result {
   points?: { count: number; totalCount: number; spacing: number; covered: number; centresCovered: number; centresTotal: number; stray: number };
   colors?: { checked: number; bad: number; firstBad?: unknown };
   timing?: { frames: number; medianMs: number; minMs: number; note: string };
+  glassTiming?: { backdrop: string; pieces: number; frames: number; medianMs: number; minMs: number; q1Ms: number; q3Ms: number; checksum: number; note: string };
   backend?: "three" | "core";
   mutate?: string;
   /** K6.6 `&vsThree=1`: the core pass vs three's material on the same device. */
@@ -528,6 +530,9 @@ async function levelSetScene(renderer: WebGPURenderer, device: GPUDevice): Promi
     const { stats, picture } = await glassBehindCheck(renderer, pool, grids, image, objectToWorld, camera);
     result.glassBehind = stats;
     display = picture;
+  }
+  if (params.get("glassTiming")) {
+    result.glassTiming = await glassTimingCheck(renderer, pool, grids, image, objectToWorld, camera, Number(params.get("glassTiming")), Number(params.get("pieces") ?? 1));
   }
   if (params.get("sparkle") && params.get("sparkleArms")) {
     const arms = await sparkleArmsCheck(renderer, grids, id, geometry, Number(params.get("sparkle")), params.get("sparkleArms")!.split(","), image, info.worldToIndex, shaded.sdfToIndex.value);
@@ -1292,6 +1297,66 @@ async function glassBehindCheck(
     },
     picture,
   };
+}
+
+/**
+ * G13c-b `&glassTiming=N&pieces=K&backdrop=render|object`: N timed frames of K copies of the grid as glass (demo 13's
+ * glass preset: ior 1.5, thickness 0.35 scaled to the piece, blue-green attenuation) in a row overlapping along the
+ * view, under a hemisphere light (three skips transmission without a light). Frame = render into a half-float target,
+ * then `onSubmittedWorkDone` (D25: provisional). `backdrop` is the material's option (default 'render').
+ */
+async function glassTimingCheck(
+  renderer: WebGPURenderer,
+  pool: VDBGridPool,
+  grids: VDBGridNode,
+  image: Uint32Array,
+  objectToWorld: THREE.Matrix4,
+  camera: THREE.Camera,
+  frames: number,
+  pieces: number,
+): Promise<NonNullable<Result["glassTiming"]>> {
+  const backdrop = (params.get("backdrop") ?? "render") as "render" | "object";
+  const ids: number[] = [];
+  for (let k = 0; k < pieces; k++) ids.push(pool.add(image));
+  const base = pool.info(ids[0]!);
+  const lo = new THREE.Vector3(...(base.worldBBox.min as V3));
+  const hi = new THREE.Vector3(...(base.worldBBox.max as V3));
+  const radius = hi.clone().sub(lo).length() / 2;
+  const centre = lo.clone().add(hi).multiplyScalar(0.5);
+  const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  const dir = centre.clone().sub(eye).normalize();
+  const right = dir.clone().cross(new THREE.Vector3(0, 1, 0)).normalize();
+  ids.forEach((pid, k) => {
+    const o = k - (pieces - 1) / 2;
+    const shift = right.clone().multiplyScalar(0.5 * radius * o).addScaledVector(dir, 0.6 * radius * k);
+    pool.setTransform(pid, new THREE.Matrix4().makeTranslation(shift.x, shift.y, shift.z).multiply(objectToWorld).elements);
+  });
+  pool.flush();
+  grids.update();
+  const scene = new THREE.Scene();
+  scene.background = HIS_BACKGROUND.clone();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x443322, 1));
+  ids.forEach((pid) => {
+    const m = new VDBLevelSetPhysicalMaterial(renderer, grids, pid, { color: 0xffffff, roughness: 0.02, metalness: 0, transmission: 1, ior: 1.5, thickness: 0.35 * radius, attenuationColor: new THREE.Color(0xcfe8f0), attenuationDistance: 0.9 * radius, toneMapped: false, backdrop });
+    scene.add(new Mesh(vdbProxyGeometry(pool.info(pid), { pad: 1 }), m));
+  });
+  const target = new THREE.RenderTarget(W, H, { type: THREE.HalfFloatType, depthBuffer: true, samples: 0 });
+  const dev = (renderer as unknown as { backend: { device: GPUDevice } }).backend.device;
+  const times: number[] = [];
+  const warm = 8;
+  for (let i = 0; i < warm + frames; i++) {
+    const t0 = performance.now();
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    await dev.queue.onSubmittedWorkDone();
+    if (i >= warm) times.push(performance.now() - t0);
+  }
+  const rgba = await readHalf(renderer, target);
+  let sum = 0;
+  for (let i = 0; i < W * H * 4; i++) sum += rgba[i]!;
+  times.sort((x, y) => x - y);
+  return { backdrop, pieces, frames, medianMs: times[times.length >> 1]!, minMs: times[0]!, q1Ms: times[times.length >> 2]!, q3Ms: times[(times.length * 3) >> 2]!, checksum: sum, note: `${W}x${H}, render + onSubmittedWorkDone, 8 warm-up frames; provisional (D25)` };
 }
 
 /**
