@@ -102,3 +102,21 @@ test("K3.2f-e2 fail-before: mutation 'band' fails the narrow probe", async ({ pa
   expect(r.uncaptured, detail).toEqual([]);
   expect(passes(r.sources.find((s) => s.name === "coarse-pyramid-narrow")!), detail).toBe(false);
 });
+
+// #80 option 3: the 'mid' band (level 0 below lod 2) = its twin; the mutation 'bandMid' (the band ends at L0) must fail it.
+test("#80 mid coarse-pyramid band = CPU twin", async ({ page }) => {
+  const r = await run(page, "?band=mid");
+  const detail = JSON.stringify(r, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  expect(r.sources.map((s) => s.name), detail).toEqual(["none+clamp01", "coarse-pyramid-mid", "node-average"]);
+  for (const s of r.sources) expect(passes(s), `${s.name}\n${detail}`).toBe(true);
+});
+
+test("#80 fail-before: mutation 'bandMid' fails the mid probe", async ({ page }) => {
+  const r = await run(page, "?band=mid&mutate=bandMid&n=512");
+  const detail = JSON.stringify(r, null, 2);
+  expect(r.error, detail).toBeUndefined();
+  expect(r.uncaptured, detail).toEqual([]);
+  expect(passes(r.sources.find((s) => s.name === "coarse-pyramid-mid")!), detail).toBe(false);
+});

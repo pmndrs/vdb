@@ -141,7 +141,7 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
    * level 0, blended toward the base by l / L0. `'narrow'`: level 0 only below lod 1 (blended by l), the pyramid base
    * from 1 to L0: a smaller brick working set, a coarser image there. Other lods ignore it.
    */
-  pyramidBand?: "base" | "narrow";
+  pyramidBand?: "base" | "narrow" | "mid";
 }
 
 /**
@@ -522,7 +522,7 @@ class SparseSource implements VDBSparseSource {
     const brick = o.brickCache ?? "off";
     if (brick !== "off" && brick !== "f32" && brick !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(o.brickCache)}.`);
     const pyramidBand = o.pyramidBand ?? "base";
-    if (pyramidBand !== "base" && pyramidBand !== "narrow") throw bad(`pyramidBand must be 'base' or 'narrow', got ${JSON.stringify(o.pyramidBand)}.`);
+    if (pyramidBand !== "base" && pyramidBand !== "narrow" && pyramidBand !== "mid") throw bad(`pyramidBand must be 'base', 'narrow' or 'mid', got ${JSON.stringify(o.pyramidBand)}.`);
     if (o.brickConstant !== undefined && typeof o.brickConstant !== "boolean") throw bad("brickConstant must be a boolean.");
     const brickConstant = o.brickConstant === true && brick !== "off";
     if (brickConstant && brick !== "f32") throw bad("brickConstant needs brickCache 'f32'.");
@@ -537,7 +537,7 @@ class SparseSource implements VDBSparseSource {
       ...(brick !== "off" ? { brick } : {}),
       ...(brickConstant ? { brickConstant: true } : {}),
       ...(this.partial ? { partial: true } : {}),
-      ...(pyramidBand === "narrow" && lod === "coarse-pyramid" ? { pyramidBand } : {}),
+      ...(pyramidBand !== "base" && lod === "coarse-pyramid" ? { pyramidBand } : {}),
     };
     const brickKernels = o.brickKernels ?? "all";
     if (brickKernels !== "all" && brickKernels !== "gather-marks" && brickKernels !== "gather-only") throw bad(`brickKernels must be 'all', 'gather-marks' or 'gather-only', got ${JSON.stringify(o.brickKernels)}.`);

@@ -295,7 +295,7 @@ export class VDBFrameRenderer {
       brickCache?: "off" | "f32" | "f16";
       brickOptions?: Record<string, unknown>;
       partial?: boolean;
-      pyramidBand?: "base" | "narrow";
+      pyramidBand?: "base" | "narrow" | "mid";
       fallback?: { grid: number; arrived: number } | null;
       fallbackRevision?: number;
     };

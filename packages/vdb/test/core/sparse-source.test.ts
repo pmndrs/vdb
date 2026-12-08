@@ -542,4 +542,38 @@ describe("K3.2f-e2: the narrow 'coarse-pyramid' level-0 band (internal pyramidBa
     }
     expectCode(() => vdbSparseSource(pool, { lod: "coarse-pyramid", pyramidBand: "wide" } as never), "VDB_BAD_OPTION", /pyramidBand/);
   });
+
+  it("'mid' twin (#80): level 0 below lod 2 on a deeper pyramid, the base from 2 to L0", () => {
+    const deep = vdbPyramidToHalf(vdbBoxPyramid(image, { indexBox: b, pyramidMax: 4 }));
+    expect(deep.level).toBeGreaterThanOrEqual(3);
+    const dbase = { ...base, pyramid: deep };
+    const mid = { ...dbase, pyramidBand: "mid" as const };
+    const L0 = deep.level;
+    const fine = vdbSparseDensityCpu(dbase, uvw, 0).value;
+    const pyr = vdbSparseDensityCpu(dbase, uvw, L0).value;
+    expect(vdbSparseDensityCpu(mid, uvw, 0).value).toBe(fine);
+    expect(vdbSparseDensityCpu(mid, uvw, 0.5).value).toBeCloseTo(0.75 * fine + 0.25 * pyr, 6);
+    for (const l of [2, 2.5]) {
+      expect(vdbSparseDensityCpu(mid, uvw, l).value, `lod ${l}`).toBe(pyr);
+      expect(vdbSparseDensityCpu(dbase, uvw, l).value, `lod ${l}`).not.toBe(pyr);
+    }
+    expect(vdbSparseDensityCpu(mid, uvw, 1).value).toBeCloseTo(0.5 * fine + 0.5 * pyr, 6);
+    expect(vdbSparseDensityCpu(mid, uvw, 1).value).not.toBe(vdbSparseDensityCpu({ ...dbase, pyramidBand: "narrow" as const }, uvw, 1).value);
+  });
+
+  it("'mid' (#80): level 0 below lod B = min(L0, 2), the same text with 2.0", () => {
+    expect(vdbSparsePyramidBand(3, "mid")).toBe(2);
+    expect(vdbSparsePyramidBand(1, "mid")).toBe(1);
+    expect(vdbSparsePyramidBand(3, "base")).toBe(3);
+    pool.add(makeImage({ gridType: 1, bboxMin: [0, 0, 0], bboxMax: [15, 15, 15] }));
+    const slot = { group: 2, firstBinding: 0 };
+    const opts = { slot, profile: "march", stochastic: true } as VDBVolumeSourceWgslInternalOptions;
+    const nw = vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"], pyramidBand: "narrow" } as never).wgsl(opts);
+    const mid = vdbSparseSource(pool, { lod: "coarse-pyramid", types: ["float"], pyramidBand: "mid" } as never).wgsl(opts);
+    expect(mid.match(/let B = min\(L0, 2\.0\);/g)?.length).toBe(2);
+    expect(mid.replaceAll("min(L0, 2.0)", "min(L0, 1.0)")).toBe(nw);
+    for (const lod of ["none", "node-average"] as const) {
+      expect(vdbSparseSource(pool, { lod, types: ["float"], pyramidBand: "mid" } as never).wgsl(opts), lod).toBe(vdbSparseSource(pool, { lod, types: ["float"] }).wgsl(opts));
+    }
+  });
 });
