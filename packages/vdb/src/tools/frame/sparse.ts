@@ -295,12 +295,12 @@ export interface VDBSparseVolumeCpu {
    * K3.2f-e2: the source's internal `pyramidBand`. `'base'` (default): level 0 below the base level L0, blended by
    * l / L0. `'narrow'`: level 0 only below B = min(L0, 1), blended by l / B; the base from B to L0.
    */
-  readonly pyramidBand?: "base" | "narrow";
+  readonly pyramidBand?: "base" | "narrow" | "mid";
 }
 
 /** K3.2f-e2: the end of the 'coarse-pyramid' level-0 band (the lod below which level 0 is read) for base level `L0`. */
-export function vdbSparsePyramidBand(L0: number, band: "base" | "narrow" = "base"): number {
-  return band === "narrow" ? Math.min(L0, 1) : L0;
+export function vdbSparsePyramidBand(L0: number, band: "base" | "narrow" | "mid" = "base"): number {
+  return band === "narrow" ? Math.min(L0, 1) : band === "mid" ? Math.min(L0, 2) : L0;
 }
 
 /** A twin sample: the value and the largest magnitude among the values it was blended from (for tolerances). */

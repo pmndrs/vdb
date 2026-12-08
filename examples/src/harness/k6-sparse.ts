@@ -129,8 +129,9 @@ const MUTATIONS: Record<string, [string, string]> = {
   blend: ["l / L0)", "l / (L0 + 1.0))"],
   dilate: ["dilate = 1u;", "dilate = 0u;"],
   band: ["let B = min(L0, 1.0);", "let B = L0;"],
+  bandMid: ["let B = min(L0, 2.0);", "let B = L0;"],
 };
-const BAND = params.get("band") === "narrow" ? ("narrow" as const) : undefined;
+const BAND = params.get("band") === "narrow" || params.get("band") === "mid" ? (params.get("band") as "narrow" | "mid") : undefined;
 
 const PROBE_WGSL = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> probeIn: array<vec4f>;
@@ -442,7 +443,7 @@ async function main(): Promise<void> {
 
   const configs = [
     { name: "none+clamp01", options: { lod: "none" as const, normalize: "clamp01" as const, fastTrilinear: true, cacheAccessor: true }, seed: 11 },
-    { name: BAND ? "coarse-pyramid-narrow" : "coarse-pyramid", options: { lod: "coarse-pyramid" as const, pyramidMax: 16, fastTrilinear: false, cacheAccessor: true, ...(BAND ? { pyramidBand: BAND } : {}) }, seed: 22 },
+    { name: BAND ? `coarse-pyramid-${BAND}` : "coarse-pyramid", options: { lod: "coarse-pyramid" as const, pyramidMax: 16, fastTrilinear: false, cacheAccessor: true, ...(BAND ? { pyramidBand: BAND } : {}) }, seed: 22 },
     { name: "node-average", options: { lod: "node-average" as const, fastTrilinear: true, cacheAccessor: false }, seed: 33 },
   ];
   for (const c of configs) {

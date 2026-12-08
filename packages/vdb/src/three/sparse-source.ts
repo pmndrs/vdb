@@ -161,7 +161,7 @@ export interface VDBThreeSparseSourceInternalOptions extends VDBSparseSourceOpti
    */
   partial?: boolean;
   /** K3.2f-e2: the core source's `pyramidBand` ('coarse-pyramid' level-0 band; `'base'` default). */
-  pyramidBand?: "base" | "narrow";
+  pyramidBand?: "base" | "narrow" | "mid";
 }
 
 /** K4.22a-c6: the fallback of a partial grid: the preview's pool id and the byte address of the first leaf not in. */
@@ -308,7 +308,7 @@ class SparseSource implements VDBThreeSparseSource {
   /** K4.22a-c6 (internal): the core source compiles the partial-grid fallback. */
   readonly partial: boolean;
   /** K3.2f-e2 (internal): the core source's 'coarse-pyramid' level-0 band (validated by the core source). */
-  readonly pyramidBand: "base" | "narrow";
+  readonly pyramidBand: "base" | "narrow" | "mid";
   /** K4.22a-c6 (internal): the fallback the frame renderer copies into the core slot; `fallbackRevision` moves with it. */
   fallback: VDBThreeSparseFallback | null = null;
   fallbackRevision = 0;

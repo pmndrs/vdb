@@ -156,7 +156,7 @@ export interface SparseWgslConfig {
    * the base by l / L0 (the text before it byte for byte). `'narrow'`: level 0 only below lod B = min(L0, 1), blended
    * by l / B; the pyramid base from B to L0 (twin `tools` `vdbSparseDensityCpu` with `pyramidBand`).
    */
-  readonly pyramidBand?: "narrow";
+  readonly pyramidBand?: "narrow" | "mid";
 }
 
 /** The brick cache's bindings (K3.2f): pages, marks, atlas and, for f16, its sampler. */
@@ -499,8 +499,9 @@ fn vdbSrcPyrSample(v: u32, uvw: vec3f, lod: f32) -> f32 {
   } else {
     // lod in (0, L0) blends level 0 toward the pyramid base; lod >= L0 samples the pyramid. One level-0 call site.
     // K3.2f-e2 'narrow': the band ends at B = min(L0, 1); in [B, L0) vdbSrcPyrSample(l - L0 <= 0) is the base.
-    const B = c.pyramidBand === "narrow" ? "B" : "L0";
-    const band = c.pyramidBand === "narrow" ? `\n    let B = min(L0, 1.0);` : "";
+    // 'mid' (#80 option 3): the same with B = min(L0, 2).
+    const B = c.pyramidBand ? "B" : "L0";
+    const band = c.pyramidBand ? `\n    let B = min(L0, ${c.pyramidBand === "mid" ? "2.0" : "1.0"});` : "";
     density = `    let l = clamp(lod, 0.0, ${R}.lod.x);
     let L0 = ${R}.lod.y;${band}
     var fine = 0.0;
@@ -551,8 +552,8 @@ ${density}
         ? ""
         : c.lod === "coarse-pyramid"
           ? `    let l = clamp(lod, 0.0, ${R}.lod.x);
-    let L0 = ${R}.lod.y;${c.pyramidBand === "narrow" ? `\n    let B = min(L0, 1.0);` : ""}
-    if l >= ${c.pyramidBand === "narrow" ? "B" : "L0"} {
+    let L0 = ${R}.lod.y;${c.pyramidBand ? `\n    let B = min(L0, ${c.pyramidBand === "mid" ? "2.0" : "1.0"});` : ""}
+    if l >= ${c.pyramidBand ? "B" : "L0"} {
         return vdbSrcDensity(v, uvw, lod);
     }
 `
@@ -568,7 +569,7 @@ ${density}
     if l <= 0.0 {
         return ${norm("fine")};
     }
-    return ${norm(`mix(fine, vdbSrcPyrSample(v, uvw, 0.0), l / ${c.pyramidBand === "narrow" ? "B" : "L0"})`)};`
+    return ${norm(`mix(fine, vdbSrcPyrSample(v, uvw, 0.0), l / ${c.pyramidBand ? "B" : "L0"})`)};`
         : `    return ${norm(voxel)};`;
     out.push(`fn vdbSrcVoxel0(g: u32, ijk: vec3i) -> f32 {
 ${read}
