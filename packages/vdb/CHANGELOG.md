@@ -14,6 +14,14 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   'volume' lighting (they run as diffusion there). The default ('frame' lighting, `'neural'`) and every albedo-1 medium
   are unchanged byte for byte. For his total set `diffusionBeam = false` on
   `renderer.settings` (an internal setting: set it through a cast).
+- Froxel renderer: `'multi-scale'` multiple scattering now also takes the beam term (internal `diffusionBeam`, default on;
+  K7.4b-a2, D51), so its lookup scatters light in absorbing media (albedo below about 0.65): on the absorbing bunny the bias
+  against the multiple-scattering reference goes from −57 / −45 / −50 % to −34 / −26 / −29 % (sun / + ambient / + hemisphere,
+  'frame' lighting). Frames move only where `multipleScattering: 'multi-scale'` runs on such a medium; albedo-1 media, the
+  default ('frame', `'neural'`) and every other mode are unchanged byte for byte. For the 0.2.0 lookup set
+  `diffusionBeam = false` (internal: set it through a cast). The WGSL `vdbFrameMultiScaleWgsl()` text gains the function
+  `vdbFrameMultiScaleBeam`, and the high bits of the `VdbFrameMultiScale.levelOffset` word are now flags (bit 8 = beam);
+  hosts that paste the lookup and fill the struct with `vdbFrameMultiScaleParams` need no change (beam off by default there).
 - Froxel renderer: with `temporal` on (the default) the slice march now reads the density stochastically (one voxel of
   the trilinear cell per sub-step, picked with its weight; Pharr et al. 2024), and the temporal pass averages the picks
   (#4, D49). The internal `densityFilter` defaults to `'auto'`: `'stochastic'` while `temporal` is on, `'trilinear'`

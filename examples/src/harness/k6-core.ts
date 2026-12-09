@@ -885,6 +885,8 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   // K7.4a-3 (?spectral=1&ms=multi-scale): the spectral kernel's slot totals without the lookup (the 1D diffusion totals: the
   // spectral 'multi-scale' before K7.4a-3, the fail-before); every channel's lookup reads the green channel's bulk
   "wgsl-ms-spectral-off": ["results[e].y = min(results[e].x + vdbFrameMultiScaleLight3(vdbFrameShadowGrid, vdbFrameAbsorptionGrid, vdbFrameMsMips, vdbFrameMsAbsorptionMips, vdbFrameLinear, vdbFrameMsParams, world, directions[e].xyz, directions[e].w), vec3f(1.0));", ""],
+  // K7.4b-a2 (?beam=1&ms=multi-scale, grey and spectral): the lookup without the beam term (the K7.3 / K7.4a-3 lookup)
+  "wgsl-ms-beam": ["(ms.levelOffset & 256u) != 0u", "(ms.levelOffset & 256u) == 256u && false"],
   "wgsl-ms-channel": ["let e = (s0.e + s1.e + s2.e + s3.e + s4.e) * 0.2;", "let e = (s0.e + s1.e + s2.e + s3.e + s4.e).yyy * 0.2;"],
   // issue #2 step 2 (`&density=stochastic`): the swapped voxel pick; one key per volume; the seed off by one
   "wgsl-stochastic-pick": ["select(vec3i(0), vec3i(1), xi < p - b);", "select(vec3i(0), vec3i(1), xi >= p - b);"],
@@ -1485,6 +1487,8 @@ async function probeFrame(device: GPUDevice): Promise<void> {
       multipleScattering: msValue,
       levelOffset: MUTATE === "ms-sigma" ? 1 - levelOffset : levelOffset,
       mipLevels: chainLevels - 1,
+      // K7.4b-a2: the lookup's beam term (`?beam=1`; `?mutate=ms-beam`: the twin without it)
+      beam: DIFFUSION_BEAM && MUTATE !== "ms-beam",
     };
     slotTotal = (direct, world, direction, _depth, maxDistance) => Math.min(direct + vdbFrameMultiScaleLight((k, p) => vdbFrameMultiScaleSample(textures, box, k, p), msGrid, world, direction, maxDistance), 1);
   }
@@ -1976,6 +1980,8 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
       multipleScattering: msValue,
       levelOffset: MUTATE === "ms-sigma" ? 1 - levelOffset : levelOffset,
       mipLevels: chainLevels - 1,
+      // K7.4b-a2: the lookup's beam term (`?beam=1`; `?mutate=ms-beam`: the twin without it)
+      beam: DIFFUSION_BEAM && MUTATE !== "ms-beam",
     };
     // ?mutate=ms-channel: every channel gets the green channel's levels (a grey lookup on a spectral medium)
     const green = (v: VDBFrameVec3): VDBFrameVec3 => (MUTATE === "ms-channel" ? [v[1], v[1], v[1]] : v);

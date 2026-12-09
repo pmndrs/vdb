@@ -7,6 +7,8 @@
 import { describe, expect, it } from "vitest";
 import {
   vdbFrameDiffusionBeam,
+  vdbFrameMultiScaleLight,
+  vdbFrameSpectralMultiScaleLight,
   vdbFrameShadowDepth,
   vdbFrameShadowMarch,
   vdbFrameShadowStep,
@@ -155,5 +157,33 @@ describe("diffusionBeam default (D45)", () => {
   it("is on in the core renderer's defaults", async () => {
     const { vdbFrameDefaultSettings } = await import("../../src/core/frame/settings.js");
     expect((vdbFrameDefaultSettings() as unknown as { diffusionBeam: boolean }).diffusionBeam).toBe(true);
+  });
+});
+
+describe("K7.4b-a2 beam term in the 'multi-scale' lookup", () => {
+  // a uniform medium: every level reads (extinction, absorption) = (e, a), so the summed depths are those of one march of
+  // the lookup's total length (the levels cover h (2^k - 1) to h (2^(k+1) - 1): 2^levels - 1 voxels of h)
+  const lookup = (e: number, a: number, beam: boolean | undefined, g: number) => {
+    const grid = { unit: 1, levels: 5, multipleScattering: g, beam };
+    return vdbFrameMultiScaleLight(() => [e, a], grid, [0, 0, 0], [0, 1, 0], 1e20);
+  };
+  const m = DUAL;
+  it("is the plain lookup when off, and max(plain, beam) of the same depths when on", () => {
+    const depths = vdbFrameShadowStep(0.12, 0.5 * 0.12, m).map((d) => d * 31) as V3;
+    const plain = lookup(0.12, 0.06, undefined, m);
+    expect(lookup(0.12, 0.06, false, m)).toBe(plain);
+    expect(lookup(0.12, 0.06, true, m)).toBeCloseTo(Math.max(plain, vdbFrameDiffusionBeam(depths)), 12);
+  });
+  it("adds scattered light where his total is the direct light (albedo 0.5) and none at albedo 1 or without scattering", () => {
+    expect(lookup(0.12, 0.06, false, m)).toBe(0);
+    expect(lookup(0.12, 0.06, true, m)).toBeGreaterThan(1e-3);
+    expect(lookup(0.12, 0, true, m)).toBe(lookup(0.12, 0, false, m));
+    expect(lookup(0.12, 0.06, true, 0)).toBe(0);
+  });
+  it("is the same per channel in the spectral lookup", () => {
+    const grid = { unit: 1, levels: 5, multipleScattering: m, beam: true };
+    const rgb = vdbFrameSpectralMultiScaleLight((): { extinction: V3; absorption: V3 } => ({ extinction: [0.12, 0.12, 0.2], absorption: [0.06, 0.12, 0.1] }), grid, [0, 0, 0], [0, 1, 0], 1e20);
+    expect(rgb[0]).toBe(lookup(0.12, 0.06, true, m));
+    expect(rgb[2]).toBe(lookup(0.2, 0.1, true, m));
   });
 });

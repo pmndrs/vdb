@@ -207,9 +207,9 @@
       "gz": 5200
     },
     "vdb frame transmittance (multi-scale)": {
-      "raw": 27170,
-      "min": 16686,
-      "gz": 5106
+      "raw": 28187,
+      "min": 17245,
+      "gz": 5164
     },
     "vdb frame grid mip (from the shadow grid)": {
       "raw": 2838,
@@ -287,9 +287,9 @@
       "gz": 6917
     },
     "vdb frame transmittance (multi-scale) (spectral)": {
-      "raw": 37062,
-      "min": 24412,
-      "gz": 6694
+      "raw": 38201,
+      "min": 25085,
+      "gz": 6779
     },
     "vdb frame resolve (spectral, rgba16float)": {
       "raw": 5117,

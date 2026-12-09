@@ -600,11 +600,16 @@ export interface VDBFrameMultiScaleParams {
    * paper's σ = 2^k, `multiScaleSigma: 'paper'`, with one more level in the chain).
    */
   levelOffset?: number;
+  /**
+   * K7.4b-a2 (internal `diffusionBeam`): add the beam term of the 1D diffusion total to the lookup's scattered light, as
+   * the march does (V320). Bit 8 of the `levelOffset` word; default off (byte-identical).
+   */
+  beam?: boolean;
 }
 
 /**
  * The 64 bytes of a WGSL `VdbFrameMultiScale` (into `target` at `byteOffset`, or a new buffer): boxMin, levels,
- * boxSize, unit, baseOrigin, multipleScattering, baseSize, levelOffset (K6.3a; was padding, 0 = unchanged).
+ * boxSize, unit, baseOrigin, multipleScattering, baseSize, levelOffset (K6.3a; was padding, 0 = unchanged; K7.4b-a2: the low byte is the offset, bit 8 the beam term).
  */
 export function vdbFrameMultiScaleParams(p: VDBFrameMultiScaleParams, target: ArrayBuffer = new ArrayBuffer(VDB_FRAME_MULTI_SCALE_PARAMS_BYTES), byteOffset = 0): ArrayBuffer {
   const f = new Float32Array(target, byteOffset, 16);
@@ -619,7 +624,7 @@ export function vdbFrameMultiScaleParams(p: VDBFrameMultiScaleParams, target: Ar
   u[3] = p.levels;
   f[7] = p.unit;
   f[11] = p.multipleScattering;
-  u[15] = p.levelOffset ?? 0;
+  u[15] = ((p.levelOffset ?? 0) & 0xff) | (p.beam ? 0x100 : 0);
   return target;
 }
 
@@ -634,6 +639,29 @@ struct VdbFrameMultiScale {
     baseSize: vec3f,
     levelOffset: u32,
 };
+
+// K7.4b-a2 (V320, internal diffusionBeam): the beam term of the 1D diffusion total (the frame chunks' vdbFrameDiffusionBeam,
+// standalone here); the lookup adds it when bit 8 of ms.levelOffset is set
+fn vdbFrameMultiScaleBeam(depths: vec3f) -> f32 {
+    let x = depths.x;
+    if !(x > 1e-4) {
+        return 0.0;
+    }
+    let q0 = depths.y / x;
+    let u = clamp((q0 - 0.75) / 0.25, 0.0, 1.0);
+    let w = u * u * (3.0 - 2.0 * u);
+    if !(w > 0.0) {
+        return 0.0;
+    }
+    let q = select(q0, 1.01, abs(1.0 - q0) < 0.01);
+    let r = depths.z / x;
+    let a = 0.5 * (sqrt(r * r + (4.0 / 3.0) * q0 * q0) - r);
+    let t = max(a + r, 1e-6);
+    let s = max(1.0 - a, 0.0);
+    let p = (3.0 * t * s) / (q * q - 1.0);
+    let k = (1.0 + 2.0 / (3.0 * t)) / (1.0 + (2.0 * q) / (3.0 * t));
+    return w * max(p * (exp(-x) - k * exp(-q * x)), 0.0);
+}
 `;
 
 /**
@@ -690,7 +718,7 @@ fn vdbFrameMultiScaleLight3(baseE: texture_3d<f32>, baseA: texture_3d<f32>, mips
         let segment = min(scale, maxDistance - start);
         if segment > 0.0 {
             let center = world + direction * (start + segment * 0.5);
-            let read = min(k + ms.levelOffset, top);
+            let read = min(k + (ms.levelOffset & 255u), top);
             let s0 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center);
             let s1 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center + u * scale);
             let s2 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center - u * scale);
@@ -708,7 +736,11 @@ fn vdbFrameMultiScaleLight3(baseE: texture_3d<f32>, baseA: texture_3d<f32>, mips
     if g > 0.0 {
         total = min(dx, dy + log(dz * 0.75 + vec3f(1.0)));
     }
-    return max(exp(-total) - exp(-dx), vec3f(0.0));
+    var scattered = max(exp(-total) - exp(-dx), vec3f(0.0));
+    if g > 0.0 && (ms.levelOffset & 256u) != 0u {
+        scattered = max(scattered, vec3f(vdbFrameMultiScaleBeam(vec3f(dx.x, dy.x, dz.x)), vdbFrameMultiScaleBeam(vec3f(dx.y, dy.y, dz.y)), vdbFrameMultiScaleBeam(vec3f(dx.z, dy.z, dz.z))));
+    }
+    return scattered;
 }
 `;
 
@@ -806,7 +838,7 @@ fn vdbFrameMultiScaleLight(base: texture_3d<f32>, mips: texture_3d<f32>, smp: sa
         let segment = min(scale, maxDistance - start);
         if segment > 0.0 {
             let center = world + direction * (start + segment * 0.5);
-            let read = min(k + ms.levelOffset, top);
+            let read = min(k + (ms.levelOffset & 255u), top);
             let bulk = (vdbFrameMultiScaleSample(base, mips, smp, ms, read, center)
                 + vdbFrameMultiScaleSample(base, mips, smp, ms, read, center + u * scale)
                 + vdbFrameMultiScaleSample(base, mips, smp, ms, read, center - u * scale)
@@ -821,7 +853,11 @@ fn vdbFrameMultiScaleLight(base: texture_3d<f32>, mips: texture_3d<f32>, smp: sa
     if g > 0.0 {
         total = min(depths.x, depths.y + log(depths.z * 0.75 + 1.0));
     }
-    return max(exp(-total) - exp(-depths.x), 0.0);
+    var scattered = max(exp(-total) - exp(-depths.x), 0.0);
+    if g > 0.0 && (ms.levelOffset & 256u) != 0u {
+        scattered = max(scattered, vdbFrameMultiScaleBeam(depths));
+    }
+    return scattered;
 }
 `;
 }
