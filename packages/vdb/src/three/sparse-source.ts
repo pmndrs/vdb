@@ -136,6 +136,15 @@ export interface VDBSparseSourceOptions {
    * source is made. Not with `indexBox`, `auxIndexBoxes` or `bbox`.
    */
   followImage?: boolean;
+  /**
+   * The `lod: 'coarse-pyramid'` level-0 band (#80, D51); other lods ignore it. `'base'` (default): a lookup finer than
+   * the pyramid base level L0 reads level 0, blended toward the base by l / L0. `'mid'`: level 0 only below lod 2.
+   * `'narrow'`: level 0 only below lod 1. Narrower bands read the dense pyramid where `'base'` walks the tree: faster
+   * and a smaller brick working set on large clouds, at a small loss of detail (WDAS cloud, cache off, single-scattering
+   * bias +1.0 / +0.4 points for `'mid'`, +3.5 / +1.6 for `'narrow'`; `'mid'` ~2.1x faster at 960x540, ~1.0x at 1080p;
+   * `'narrow'` 5 to 7x and 2x). No effect on grids whose pyramid base L0 is 1 (about 256 voxels across or less).
+   */
+  pyramidBand?: "base" | "mid" | "narrow";
 }
 
 /**
@@ -160,8 +169,6 @@ export interface VDBThreeSparseSourceInternalOptions extends VDBSparseSourceOpti
    * the one without it. Set the fallback with `setFallback` (the stream's `onPartial` event carries it).
    */
   partial?: boolean;
-  /** K3.2f-e2: the core source's `pyramidBand` ('coarse-pyramid' level-0 band; `'base'` default). */
-  pyramidBand?: "base" | "narrow" | "mid";
 }
 
 /** K4.22a-c6: the fallback of a partial grid: the preview's pool id and the byte address of the first leaf not in. */
@@ -347,7 +354,7 @@ class SparseSource implements VDBThreeSparseSource {
     if (brickCache !== "off" && brickCache !== "f32" && brickCache !== "f16") throw bad(`brickCache must be 'off', 'f32' or 'f16', got ${JSON.stringify(brickCache)}.`);
     this.brickCache = brickCache;
     this.partial = (o as VDBThreeSparseSourceInternalOptions).partial === true;
-    this.pyramidBand = (o as VDBThreeSparseSourceInternalOptions).pyramidBand ?? "base";
+    this.pyramidBand = o.pyramidBand ?? "base";
     const io = o as VDBThreeSparseSourceInternalOptions;
     this.brickOptions = Object.freeze({
       ...(io.brickKernels !== undefined ? { brickKernels: io.brickKernels } : {}),
