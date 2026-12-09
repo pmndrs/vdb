@@ -331,7 +331,12 @@ const MS_EXIT_TWIN = MUTATE === "ms-exit" ? 0 : MS_EXIT_CODE;
 // K7.4b-a `?beam=1`: the internal diffusionBeam (the 1D diffusion total's beam term); `?mutate=beam`: the twins without it
 // (set explicitly: off without `?beam=1` although the renderer's default is on since D45, so the K7.4b rows stay as they were)
 const DIFFUSION_BEAM = params.get("beam") === "1";
-const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
+// K7.4b-a3 `?beamScale=` / `?beamRamp=`: the internal strength and ramp start (default 1 and 0.75; the ramp is quantized to 1/128 as the shaders read it);
+// `?mutate=beam-ramp`: the twins keep the default ramp, `wgsl-beam-ramp` / `wgsl-ms-beam-ramp`: the kernels do
+const BEAM_SCALE = Number(params.get("beamScale") ?? 1);
+const BEAM_RAMP = Math.min(127, Math.max(1, Math.round(Number(params.get("beamRamp") ?? 0.75) * 128))) / 128;
+const twinBeam = (mutate: string): boolean | { scale: number; ramp: number } => (DIFFUSION_BEAM && MUTATE !== mutate ? { scale: BEAM_SCALE, ramp: MUTATE === "beam-ramp" || MUTATE === "ms-beam-ramp" ? 0.75 : BEAM_RAMP } : false);
+const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, diffusionBeamScale: BEAM_SCALE, diffusionBeamRamp: BEAM_RAMP, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
 // K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain (`mlpFeatures`, internal). `?squash=<s>` scales the frame probes'
 // volumes by s along world y, so the last cascade gets non-cubic voxels (0.3: 1 x 1/4 x 1 of the largest side); without it
 // the probe's voxels are cubes and 'cubic' is the K6.3 chain. The twin computes the reduction from the cascade's voxel
@@ -886,6 +891,9 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   // spectral 'multi-scale' before K7.4a-3, the fail-before); every channel's lookup reads the green channel's bulk
   "wgsl-ms-spectral-off": ["results[e].y = min(results[e].x + vdbFrameMultiScaleLight3(vdbFrameShadowGrid, vdbFrameAbsorptionGrid, vdbFrameMsMips, vdbFrameMsAbsorptionMips, vdbFrameLinear, vdbFrameMsParams, world, directions[e].xyz, directions[e].w), vec3f(1.0));", ""],
   // K7.4b-a2 (?beam=1&ms=multi-scale, grey and spectral): the lookup without the beam term (the K7.3 / K7.4a-3 lookup)
+  // K7.4b-a3: the march's ramp word (camera.w) ignored (the default 0.75), and the lookup's ramp bits (levelOffset 9..15) ignored
+  "wgsl-beam-ramp": ["vec2f(vdbFrame.spectral.w, vdbFrame.camera.w * 0.0078125)", "vec2f(vdbFrame.spectral.w, 0.75)"],
+  "wgsl-ms-beam-ramp": ["vdbFrameMultiScaleBeamRamp(ms.levelOffset)", "0.75"],
   "wgsl-ms-beam": ["(ms.levelOffset & 256u) != 0u", "(ms.levelOffset & 256u) == 256u && false"],
   "wgsl-ms-channel": ["let e = (s0.e + s1.e + s2.e + s3.e + s4.e) * 0.2;", "let e = (s0.e + s1.e + s2.e + s3.e + s4.e).yyy * 0.2;"],
   // issue #2 step 2 (`&density=stochastic`): the swapped voxel pick; one key per volume; the seed off by one
@@ -1488,7 +1496,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
       levelOffset: MUTATE === "ms-sigma" ? 1 - levelOffset : levelOffset,
       mipLevels: chainLevels - 1,
       // K7.4b-a2: the lookup's beam term (`?beam=1`; `?mutate=ms-beam`: the twin without it)
-      beam: DIFFUSION_BEAM && MUTATE !== "ms-beam",
+      beam: twinBeam("ms-beam"),
     };
     slotTotal = (direct, world, direction, _depth, maxDistance) => Math.min(direct + vdbFrameMultiScaleLight((k, p) => vdbFrameMultiScaleSample(textures, box, k, p), msGrid, world, direction, maxDistance), 1);
   }
@@ -1522,7 +1530,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
           const t = vdbFrameTransmittanceVoxel3d(gridAt, layout, cc, [x, y, z], slotLights, [0, 1, 0], MUTATE === "diffusion" ? 0 : msValue, -1, transmittanceOccluder, {
             octaves: MUTATE === "octaves" ? [0, 0, 0, 0] : MS_OCTAVES,
             twoSided: MS_MODE === "two-sided" && MUTATE !== "two-sided",
-            diffusionBeam: DIFFUSION_BEAM && MUTATE !== "beam",
+            diffusionBeam: twinBeam("beam"),
             slotTotal,
             ambientDirections: MUTATE === "ao-pairs" ? AO_DIRECTIONS.slice(0, -1) : AO_DIRECTIONS,
             // K6.Q1d: the fifth target (?mutate=ao-phase: the twin drops b)
@@ -1981,7 +1989,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
       levelOffset: MUTATE === "ms-sigma" ? 1 - levelOffset : levelOffset,
       mipLevels: chainLevels - 1,
       // K7.4b-a2: the lookup's beam term (`?beam=1`; `?mutate=ms-beam`: the twin without it)
-      beam: DIFFUSION_BEAM && MUTATE !== "ms-beam",
+      beam: twinBeam("ms-beam"),
     };
     // ?mutate=ms-channel: every channel gets the green channel's levels (a grey lookup on a spectral medium)
     const green = (v: VDBFrameVec3): VDBFrameVec3 => (MUTATE === "ms-channel" ? [v[1], v[1], v[1]] : v);
@@ -2024,7 +2032,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
             const t = vdbFrameSpectralTransmittanceVoxel3d(gridAt, layout, cc, [x, y, z], slotLights, [0, 1, 0], MUTATE === "diffusion" ? 0 : msValue, -1, twinGroup, {
               octaves: MUTATE === "octaves" ? [0, 0, 0, 0] : MS_OCTAVES,
               twoSided: MS_MODE === "two-sided" && MUTATE !== "two-sided",
-              diffusionBeam: DIFFUSION_BEAM && MUTATE !== "beam",
+              diffusionBeam: twinBeam("beam"),
               visibility: transmittanceOccluder,
               sceneSlots,
               // K6.Q1a: group 0's sky entry holds the visibilities (?mutate=ao-pairs: one pair fewer)
