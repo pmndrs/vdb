@@ -90,6 +90,13 @@ When a froxel spans many voxels, a sparse source filters. `lod` picks how:
 
 - `'coarse-pyramid'` (default): a dense r16f pyramid, built on the GPU from the pool grid and rebuilt when the grid's
   `imageRevision` changes, so `pool.replace` frames work. `pyramidMax` is the base level's longest side (default 128).
+  `pyramidBand` (`'base'` default, `'mid'`, `'narrow'`) sets how far down the pyramid level 0 is read: a lookup finer than
+  the base level L0 reads level 0 blended toward the base, `'mid'` only below lod 2 and `'narrow'` only below lod 1.
+  Narrower bands walk the tree less and keep a smaller brick working set, and lose some detail. On WDAS with the brick
+  cache off, `'mid'` is 2.1 to 2.2x faster at 960 x 540 and about 1.0x at 1080p (single-scattering bias +1.0 / +0.4
+  points over `'base'`); `'narrow'` is 5 to 7x at 960 x 540 and 2x at 1080p (+3.5 / +1.6 points, FLIP up 15 to 30 %).
+  Grids whose base L0 is 1 (about 256 voxels across or less: smoke, the bunny) are unchanged, and only
+  `'coarse-pyramid'` reads it.
 - `'node-average'`: no extra memory, trilinear over the nodes' stored averages. It blurs and brightens; it needs
   stats.
 - `'none'`: level 0 only, which aliases.

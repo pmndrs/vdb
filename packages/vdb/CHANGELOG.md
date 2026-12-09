@@ -27,8 +27,13 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 - Module helper `'leafAddress'` (`VDBModuleHelper`, any profile, vendored reader; K4.22a-c2): `vdbLeafAddress(acc, ijk) -> u32`
   is the byte offset in the grid's image of the leaf that holds `ijk`, or 0 for a tile or the background. It is opt-in
-  like every helper, so default module bytes do not move. This is the only public API name added since 0.2.0 (the
-  export lists of `@pmndrs/vdb`, `/tools` and `/three` are unchanged).
+  like every helper, so default module bytes do not move. No export name was added since 0.2.0 (the export lists of
+  `@pmndrs/vdb`, `/tools` and `/three` are unchanged); the public additions are this helper and the option below.
+- `pyramidBand` (`'base'` default, `'mid'`, `'narrow'`) on the core and `./three` `vdbSparseSource` options (#51, #80, D51):
+  how far down the 'coarse-pyramid' LOD level 0 is read. The default is unchanged (module bytes and frames as before).
+  On WDAS with the brick cache off, `'mid'` is 2.1 to 2.2x faster at 960 x 540 (about 1.0x at 1080p) for +1.0 / +0.4
+  points of single-scattering bias, and `'narrow'` 5 to 7x (2x at 1080p) for +3.5 / +1.6 points. No effect on grids
+  whose pyramid base is level 1 (about 256 voxels across or less) or on other lods.
 
 ### Changed
 
@@ -53,7 +58,6 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
   the readers and sources behave as in 0.2.0.
 - Brick cache (still off by default, D46 to D48): per-volume admission (`brickAdmission`, on whenever the cache is) and
   constant pages (`brickConstant`, off).
-- The 'coarse-pyramid' `pyramidBand` option (#51) is internal and off. <!-- #80 is being decided: its entry is written by that task -->
 
 ### Documentation
 

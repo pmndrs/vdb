@@ -91,6 +91,15 @@ export interface VDBSparseSourceOptions {
   channels?: Partial<VDBVolumeChannels>;
   /** Volume slots (the WGSL table size, default 64; 224 bytes each, ≤ the device's uniform binding size). */
   maxVolumes?: number;
+  /**
+   * The `lod: 'coarse-pyramid'` level-0 band (#80, D51); other lods ignore it. `'base'` (default): a lookup finer than
+   * the pyramid base level L0 reads level 0, blended toward the base by l / L0. `'mid'`: level 0 only below lod 2.
+   * `'narrow'`: level 0 only below lod 1. Narrower bands read the dense pyramid where `'base'` walks the tree: faster
+   * and a smaller brick working set on large clouds, at a small loss of detail (WDAS cloud, cache off, single-scattering
+   * bias +1.0 / +0.4 points for `'mid'`, +3.5 / +1.6 for `'narrow'`; `'mid'` ~2.1x faster at 960x540, ~1.0x at 1080p;
+   * `'narrow'` 5 to 7x and 2x). No effect on grids whose pyramid base L0 is 1 (about 256 voxels across or less).
+   */
+  pyramidBand?: "base" | "mid" | "narrow";
   /** Label prefix of the GPU objects. */
   label?: string;
 }
@@ -136,12 +145,6 @@ export interface VDBSparseSourceInternalOptions extends VDBSparseSourceOptions {
    * Default false: the WGSL, the module and the table are the ones before it byte for byte.
    */
   partial?: boolean;
-  /**
-   * K3.2f-e2: the `lod: 'coarse-pyramid'` level-0 band. `'base'` (default): a lookup below the pyramid base L0 reads
-   * level 0, blended toward the base by l / L0. `'narrow'`: level 0 only below lod 1 (blended by l), the pyramid base
-   * from 1 to L0: a smaller brick working set, a coarser image there. Other lods ignore it.
-   */
-  pyramidBand?: "base" | "narrow" | "mid";
 }
 
 /**
