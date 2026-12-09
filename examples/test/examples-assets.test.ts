@@ -36,11 +36,11 @@ describe("examples asset manifest", () => {
     expect(accepted.shipped.some((g: { id: string }) => g.id === "stanford-bunny")).toBe(false);
   });
 
-  it("the repository's licensing table ships the accepted skies and the bunny, not the car (#38)", () => {
+  it("the repository's licensing table ships the accepted skies, the bunny and the car (#38; the car is Khronos CarConcept since 2026-12-09)", () => {
     const { shipped, skipped } = shippedGroups(manifest, readLicensing());
     const ids = shipped.map((g: { id: string }) => g.id);
-    for (const id of ["stanford-bunny", "gallery-sky-midday", "gallery-sky-cloudy", "gallery-sky-dusk", "gallery-sky-night", "gallery-shore", "gallery-townsquare", "polyhaven-sky-clear", "polyhaven-sky-sunset"]) expect(ids, id).toContain(id);
-    expect(skipped.map((s: { group: { id: string } }) => s.group.id)).toEqual(["gallery-car"]);
+    for (const id of ["stanford-bunny", "gallery-sky-midday", "gallery-sky-cloudy", "gallery-sky-dusk", "gallery-sky-night", "gallery-shore", "gallery-townsquare", "polyhaven-sky-clear", "polyhaven-sky-sunset", "gallery-car"]) expect(ids, id).toContain(id);
+    expect(skipped.map((s: { group: { id: string } }) => s.group.id)).toEqual([]);
   });
 
   it("an accepted group states its terms, and the bunny carries Stanford's credit line", () => {
@@ -56,7 +56,9 @@ describe("examples asset manifest", () => {
     expect(html).toContain("courtesy of the Stanford University Computer Graphics Laboratory");
     expect(html).toContain("may not be used commercially");
     expect(html).toContain("Original source and licence unknown");
-    expect(html).not.toContain("Car model");
+    // The car (CC BY 4.0) ships with its credit line and the list of changes.
+    expect(html).toContain("CarConcept by Eric Chadwick, Darmstadt Graphics Group GmbH");
+    expect(html).toContain("Khronos and 3D Commerce logos removed");
   });
 
   it("never lists the waterfall or the 73 MB bunny_cloud.vdb, and the bunny only in its own group", () => {

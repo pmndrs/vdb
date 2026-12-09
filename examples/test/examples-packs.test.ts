@@ -33,8 +33,10 @@ describe("incremental asset packs", () => {
     const manifest = readManifest();
     const { shipped } = shippedGroups(manifest, readLicensing());
     expect(validatePacks(manifest, shipped)).toEqual([]);
-    expect(packsOf(manifest)[0]).toMatchObject({ tag: "examples-assets-v3", asset: "examples-assets.tar", sha256: "2bd0eb3688e6cbc1aed0c178f2f68d9338d917e1886766c973283a0b93249267" });
-    expect(nextPackTag(manifest)).toBe("examples-assets-v4");
+    const packs = packsOf(manifest);
+    expect(packs).toContainEqual(expect.objectContaining({ tag: "examples-assets-v3", asset: "examples-assets.tar", sha256: "2bd0eb3688e6cbc1aed0c178f2f68d9338d917e1886766c973283a0b93249267" }));
+    expect(packs).toContainEqual(expect.objectContaining({ tag: "examples-assets-v4", asset: "examples-assets.tar", sha256: "cd2771324e622d354cb57331e1dc7b22884c4e7d7ec1533457ded70af5916626", groups: { "gallery-car": expect.any(String) } }));
+    expect(nextPackTag(manifest)).toBe("examples-assets-v5");
   });
 
   it("validatePacks reports a group in no pack, in two, an unknown id, a repeated tag and a bad sha", () => {
