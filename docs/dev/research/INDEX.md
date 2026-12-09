@@ -29,3 +29,6 @@ Research notes for `@pmndrs/vdb`. Track items R1–R10 are defined in [PHASES.md
 |---|---|---|
 | R1 | Port plan for mjurczyk's renderer: module map, technique costs, port order (D18) | `notes/R1-renderer-port.md`, not written yet |
 | ~~R2~~ | WDAS frame rate on hardware | Done 2026-07-12: 103.96 fps at 1080p (`stepSize=4`, `shadowSteps=4`); quality preset 16.8 fps. `docs/archive/handoffs/PHASE-3.md` |
+| R11 | Index grids with sidecars (`OnIndex`): are they worth reading, and what do they cost per lookup? | Sifakis et al. 2026, *Dynamic GPU Sparse Grids and Voxel-sequential Processing in NanoVDB* (https://doi.org/10.1145/3842564); issue [#81](https://github.com/pmndrs/vdb/issues/81). No note yet |
+| R12 | GPU topology operators and voxel-sequential access: the reference design for a GPU-built or changing grid | Same paper; issue [#82](https://github.com/pmndrs/vdb/issues/82). No note yet |
+| R13 | Filter-adapted blue noise (FAST / STBN) for the stochastic density filter | Wolfe et al. 2025 (http://jcgt.org/published/0014/01/08/); issue [#83](https://github.com/pmndrs/vdb/issues/83). No note yet |
