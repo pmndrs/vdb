@@ -35,7 +35,7 @@ rows below), not copies of the skies above.
 | `townsquare-HDR.jpg` (+ `-1K`) | 2.2 MB | HDRI site (Poly Haven?) | mjurczyk/openvdb examples site (75e7345, `src/docs/examples/public/assets/`); no credit or metadata in the file (UltraHDR JPEG, 4096 × 2048); original author unknown | unknown; owner accepted 2026-11-30 (#38) | accepted |
 | `uv-1-HDR.jpg` (+ `-1K`), `uv-1-4K.jpg`, `uv-1-8K.jpg` | 0.3–3.3 MB | UV checker / test texture | | | pending |
 | `damaged_helmet.glb` | 3.9 MB | Khronos glTF sample "DamagedHelmet" (check its licence and credit line) | | | pending |
-| `car.glb` | 5.4 MB | unknown | | | pending |
+| `car.glb` | 7.9 MB | Khronos glTF sample "CarConcept" (replaces the earlier unknown car, 2026-12-09) | Eric Chadwick, Darmstadt Graphics Group GmbH, 2024; <https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept> at 44b6f9b (same bytes as the copy in the owner's reflections examples); converted by `scripts/assets/make-gallery-car.py` (Khronos and 3D Commerce logos removed: they are Khronos trademarks, outside the CC licence; textures downsized, tangents dropped, normals quantized) | CC BY 4.0 (Khronos `metadata.json`; the glb's `asset.copyright`) | ok |
 | `lighthouse.glb` | 2.4 MB | unknown | | | pending |
 | `shuttle.glb` | 3.7 MB | unknown | | | pending |
 | `airbus.glb` | 1.3 MB | unknown | | | pending |
@@ -66,4 +66,4 @@ to `drop` (the local files can stay or go: they are git-ignored); nothing in the
 - `damaged_helmet.glb`, `lighthouse.glb`, `shuttle.glb`, `airbus.glb`, `depth-testing.glb`
 - `boat_points.wvdb`
 
-`car.glb` is different: demo 12 loads it when present. It stays `pending`, so the hosted demo 12 keeps its barrels.
+`car.glb` is different: demo 12 loads it when present. Since 2026-12-09 it is Khronos's CarConcept (CC BY 4.0, logos removed, row above) and ships; the earlier car of unknown origin is gone.

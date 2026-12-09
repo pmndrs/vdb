@@ -7,6 +7,14 @@
     "$comment": "Incremental packs (RELEASING.md section 4). Each pack is a GitHub release asset uploaded once and never replaced; every shipped group lives in exactly one pack (`groups`: id -> digest of the group's files). Adding or changing a group means `node scripts/examples-assets.mjs --pack` (builds only the uncovered groups), a new release tag, and one more entry here. A changed group moves to the new pack and leaves the old pack's list.",
     "packs": [
       {
+        "tag": "examples-assets-v4",
+        "asset": "examples-assets.tar",
+        "sha256": "cd2771324e622d354cb57331e1dc7b22884c4e7d7ec1533457ded70af5916626",
+        "groups": {
+          "gallery-car": "dae19401d635bccb7eb34c200e610952a86f7ba44bc641d0a0801de1c9a72bd6"
+        }
+      },
+      {
         "tag": "examples-assets-v3",
         "asset": "examples-assets.tar",
         "sha256": "2bd0eb3688e6cbc1aed0c178f2f68d9338d917e1886766c973283a0b93249267",
@@ -245,10 +253,14 @@
     },
     {
       "id": "gallery-car",
-      "title": "Car model (GLB)",
-      "author": "unknown (review pending)",
-      "source": "",
-      "licence": "pending",
+      "title": "Car model (GLB): CarConcept, logos removed",
+      "author": "Eric Chadwick, Darmstadt Graphics Group GmbH (Khronos glTF Sample Assets)",
+      "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept",
+      "sourceNote": "glTF-Binary/CarConcept.glb at KhronosGroup/glTF-Sample-Assets 44b6f9b (sha256 c272098089d78c5cd9fd9f24ff50ee8acf8d932c55f2d55fc10adb6c8998966b), converted by scripts/assets/make-gallery-car.py (output sha256 63460cb739551713d6ae94692a8fa8375369b84a44640f86f53f4415e0b707b3)",
+      "licence": "CC BY 4.0",
+      "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "credit": "CarConcept by Eric Chadwick, Darmstadt Graphics Group GmbH, 2024 (Khronos glTF Sample Assets), CC BY 4.0",
+      "modified": "Khronos and 3D Commerce logos removed (plate, badges and tyre sidewall textures blanked), AO atlas and tyre normal map downsized, tangents dropped, normals quantized to 8 bits",
       "usedBy": [12],
       "licensingRows": ["car.glb"],
       "files": ["gallery/car.glb"]
@@ -258,10 +270,6 @@
     {
       "path": "vdb-samples/waterfall_points.vdb",
       "reason": "149 MB: owner decision, it never ships (demo 14 offers it only when present, i.e. locally)"
-    },
-    {
-      "path": "gallery/car.glb",
-      "reason": "licence pending (docs/dev/assets-licensing.md): its group is skipped, the hosted demo 12 keeps its barrels"
     },
     {
       "path": "vdb-samples/bunny_cloud.vdb",
