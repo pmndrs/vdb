@@ -1550,3 +1550,8 @@ From v1; details in docs/archive/handoffs/.
   ~1.0x at 1080p, where only `'narrow'` helps (froxels at lod 1 to 2 dominate there): quote the resolution with any band speedup.
   The probe pyramid of `?band=mid` needs L0 > 2 to differ from base (the mutation `bandMid` proves it does).
 - RDY0.3: a CHANGELOG audit's first check is `git diff v0.2.0 --stat -- packages/vdb/test/api-surface` (empty = no export added or removed); a type-member change (`VDBModuleHelper` gained `'leafAddress'`) is not in those snapshots, so also read the `src` diff for public unions and defaults (`vdbFrameDefaultInternalSettings`). The release tag exists locally (`v0.2.0` = `a270546`).
+- K7.4b-a2: 'multi-scale' takes the beam term through bit 8 of `VdbFrameMultiScale.levelOffset` (the low byte is the offset: `& 255u`); a host that
+  writes the struct by hand must keep the high bits 0 for the old lookup. Its A/B "before" is the SAME tree with `?beam=0` (k6-scene reads it; in
+  'multi-scale' mode the march total is replaced by the lookup, so `diffusionBeam` off = the K7.3 lookup). Both `ms-beam` (twin) and `wgsl-ms-beam`
+  (the kernel's flag test) fail only on a medium with q > 0.75 (albedo 0.5 probe): at albedo 1 they are equivalent mutants. The lookup text grew a
+  function, so the K6.1 size snapshot moved for the two multi-scale transmittance kernels only (grey and spectral).

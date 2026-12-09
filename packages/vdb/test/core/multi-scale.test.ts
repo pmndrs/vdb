@@ -180,7 +180,7 @@ describe("the WGSL", () => {
     for (const name of ["struct VdbFrameMultiScale", "fn vdbFrameMultiScaleSample(", "fn vdbFrameMultiScaleLight("]) expect(lookup).toContain(name);
     // Every module-scope symbol of the lookup is vdb-prefixed (one shader can hold it next to the VDB module).
     const symbols = [...lookup.matchAll(/^(?:fn|struct|const|var|override)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)].map((x) => x[1]!);
-    expect(symbols.length).toBe(3);
+    expect(symbols.length).toBe(4); // K7.4b-a2: + vdbFrameMultiScaleBeam
     for (const s of symbols) expect(s).toMatch(/^(vdb|Vdb)/);
     expect(multiScaleMipsWgsl()).toContain("fn csMsLevel(");
     // Channel options: base .xz, one-channel mips read no absorption.
@@ -196,5 +196,16 @@ describe("the WGSL", () => {
     const f = new Float32Array(b);
     const u = new Uint32Array(b);
     expect([...f.slice(0, 3), u[3], ...f.slice(4, 8), ...f.slice(8, 12), ...f.slice(12, 15)]).toEqual([1, 2, 3, 6, 4, 5, 6, 0.5, 0, 0, 64, Math.fround(0.2), 64, 64, 64]);
+  });
+
+  it("K7.4b-a2: the beam flag is bit 8 of the levelOffset word, the offset keeps the low byte, off is the old bytes", () => {
+    const base = { boxMin: [0, 0, 0], boxSize: [1, 1, 1], unit: 1, levels: 6, multipleScattering: 0.2, baseSize: [8, 8, 8] } as const;
+    const word = (extra: { levelOffset?: number; beam?: boolean }) => new Uint32Array(vdbFrameMultiScaleParams({ ...base, ...extra }))[15]!;
+    expect(word({})).toBe(0);
+    expect(word({ levelOffset: 1 })).toBe(1);
+    expect(word({ beam: true })).toBe(0x100);
+    expect(word({ levelOffset: 1, beam: true })).toBe(0x101);
+    expect(vdbFrameMultiScaleWgsl()).toContain("(ms.levelOffset & 256u) != 0u");
+    expect(vdbFrameMultiScaleWgsl({ spectral: true })).toContain("vdbFrameMultiScaleBeam(vec3f(dx.x, dy.x, dz.x))");
   });
 });

@@ -210,6 +210,8 @@ export class VDBFrameScattering {
       const chainLevels = Math.min(8, levels + levelOffset);
       // K7.4a-3 spectral: two rgb chains (extinction stack, absorption stack) instead of the grey (extinction, absorption)
       const spectral = !!settings.spectral;
+      // K7.4b-a2: the beam term of the 1D diffusion total in each slot's scattered light, as the march (V320, internal diffusionBeam)
+      const beam = !!internal.diffusionBeam;
       const key = `${grid.resolution}:${levels}:${edge}:${levelOffset}:${spectral}`;
       if (!this.#ms || this.#msKey !== key) {
         if (this.#ms) this.#retire.retire(this.#ms);
@@ -236,9 +238,10 @@ export class VDBFrameScattering {
           baseOrigin: [grid.origin[0]!, grid.origin[1]!, grid.origin[2]!],
           baseSize: [r, r, r],
           levelOffset,
+          beam,
         }),
       );
-      return { kind, signature: ["multi-scale", key, this.#msVersion] };
+      return { kind, signature: ["multi-scale", key, this.#msVersion, beam] };
     }
     return { kind, signature: ["none"] };
   }

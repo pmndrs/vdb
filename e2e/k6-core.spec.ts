@@ -268,6 +268,13 @@ const K63_PROBES: { name: string; query: string; keys: K63Key[]; mutations: Reco
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     mutations: { "ms-sigma": "transmittanceStats", "ms-edge": "mipStats" },
   },
+  // K7.4b-a2: the beam term in the lookup's scattered light (albedo 0.5: q > 0.75 where the weight is on)
+  {
+    name: "frame, 'multi-scale' + beam, albedo 0.5 (K7.4b-a2)",
+    query: "?probe=frame&ms=multi-scale&albedo=0.5&beam=1",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "ms-beam": "transmittanceStats", "wgsl-ms-beam": "transmittanceStats" },
+  },
   { name: "frame, 'multi-scale' (σ = 2^k, 8 levels: the last level clamps to the chain)", query: "?probe=frame&ms=multi-scale&sigma=paper&levels=8", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-sigma": "transmittanceStats" } },
   // K6.5b × K6.3: host occluder maps with each mode's own scattered term (octaves: occluded in the gather)
   { name: "frame, 'octaves' with occluder maps", query: "?probe=frame&ms=octaves&occluders=1", keys: ["gridStats", "transmittanceStats", "stats"], mutations: { occluder: "stats" } },
@@ -305,6 +312,8 @@ const K74B_PROBES: { name: string; query: string; scattered: boolean }[] = [
   { name: "'two-sided', albedo 0.5", query: "?probe=frame&albedo=0.5&ms=two-sided", scattered: true },
   // K7.4b-a (issue #25): the internal diffusionBeam gives diffusion the beam term (GPU and twin both take it)
   { name: "diffusion + beam, albedo 0.5 (K7.4b-a)", query: "?probe=frame&albedo=0.5&beam=1", scattered: true },
+  // K7.4b-a2: the same for 'multi-scale' (its lookup takes the beam term)
+  { name: "'multi-scale' + beam, albedo 0.5 (K7.4b-a2)", query: "?probe=frame&albedo=0.5&ms=multi-scale&beam=1", scattered: true },
 ];
 
 // K7.4b-a: the spectral 'frame' probe has no scattered-voxel count: GPU = twin on its transmittance stack with the beam term,
@@ -432,6 +441,12 @@ const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Reco
     query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.95",
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     mutations: { "ms-edge": "mipStats", "ms-levels": "transmittanceStats", "ms-channel": "transmittanceStats", diffusion: "transmittanceStats", "wgsl-ms-channel": "transmittanceStats", "wgsl-ms-spectral-off": "transmittanceStats" },
+  },
+  {
+    name: "frame spectral, 'multi-scale' + beam, albedo 0.5 (K7.4b-a2)",
+    query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.5&beam=1",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "ms-beam": "transmittanceStats", "wgsl-ms-beam": "transmittanceStats" },
   },
   { name: "frame spectral, 'multi-scale' σ = 2^k, edge clamp, sparse, two groups, occluder maps (K7.4a-3)", query: "?probe=frame&spectral=1&ms=multi-scale&sigma=paper&edge=clamp&source=sparse&groups=2&occluders=1", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-sigma": "transmittanceStats", "ms-edge": "mipStats", "occluder-scattered": "transmittanceStats" } },
   // K6.Nb2: the spectral evaluator's phase inputs (the green channel's lobes, as grey)

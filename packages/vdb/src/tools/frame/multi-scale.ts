@@ -44,7 +44,7 @@
 
 import { vdbFloatToHalf } from "../nanovdb/half.js";
 import { VDBToolsError } from "../errors.js";
-import type { Vec2, Vec3 } from "./index.js";
+import { vdbFrameDiffusionBeam, type Vec2, type Vec3 } from "./index.js";
 
 /** Most levels (base included) the layout takes: level 7 is 128 voxels. */
 export const VDB_FRAME_MULTI_SCALE_MAX_LEVELS = 8;
@@ -280,7 +280,15 @@ export interface VDBFrameMultiScaleGrid {
   levelOffset?: number;
   /** K6.3a: the chain's mip count (levels − 1 of its layout): the highest level a lookup reads (default: no clamp). */
   mipLevels?: number;
+  /**
+   * K7.4b-a2 (internal `diffusionBeam`): each level sum's scattered light is at least the beam term of the 1D diffusion
+   * total ({@link vdbFrameDiffusionBeam}), as the march's (V320). WGSL: bit 8 of `levelOffset` ({@link VDB_FRAME_MULTI_SCALE_BEAM_BIT}).
+   */
+  beam?: boolean;
 }
+
+/** K7.4b-a2: the bit of the WGSL `VdbFrameMultiScale.levelOffset` word that turns the beam term on (the low byte is the offset). */
+export const VDB_FRAME_MULTI_SCALE_BEAM_BIT = 0x100;
 
 /** The textures the lookup reads: the base region and the mip levels. */
 export interface VDBFrameMultiScaleTextures {
@@ -329,7 +337,7 @@ export function vdbFrameMultiScaleSample(textures: VDBFrameMultiScaleTextures, g
  */
 export function vdbFrameMultiScaleLight(
   sampleLevel: (level: number, world: Vec3) => Vec2,
-  grid: Pick<VDBFrameMultiScaleGrid, "unit" | "levels" | "multipleScattering" | "levelOffset" | "mipLevels">,
+  grid: Pick<VDBFrameMultiScaleGrid, "unit" | "levels" | "multipleScattering" | "levelOffset" | "mipLevels" | "beam">,
   world: Vec3,
   direction: Vec3,
   maxDistance: number,
@@ -368,7 +376,9 @@ export function vdbFrameMultiScaleLight(
   }
   // frameShadowDepth: 1D diffusion of the summed bulk.
   const total = g > 0 ? Math.min(depths[0], depths[1] + Math.log(depths[2] * 0.75 + 1)) : depths[0];
-  return Math.max(Math.exp(-total) - Math.exp(-depths[0]), 0);
+  const scattered = Math.max(Math.exp(-total) - Math.exp(-depths[0]), 0);
+  // K7.4b-a2: the march's total = max(his total, direct + beam), so the scattered light is at least the beam
+  return grid.beam && g > 0 ? Math.max(scattered, vdbFrameDiffusionBeam(depths)) : scattered;
 }
 
 /**
@@ -402,7 +412,7 @@ export function vdbFrameMultiScaleSampleRgb(textures: VDBFrameMultiScaleTextures
  */
 export function vdbFrameSpectralMultiScaleLight(
   sampleLevel: (level: number, world: Vec3) => { extinction: Vec3; absorption: Vec3 },
-  grid: Pick<VDBFrameMultiScaleGrid, "unit" | "levels" | "multipleScattering" | "levelOffset" | "mipLevels">,
+  grid: Pick<VDBFrameMultiScaleGrid, "unit" | "levels" | "multipleScattering" | "levelOffset" | "mipLevels" | "beam">,
   world: Vec3,
   direction: Vec3,
   maxDistance: number,
