@@ -15,7 +15,7 @@
  * stacked textures, slot-group packing and combine rules.
  */
 
-import { vdbFrameDistanceFade, vdbFrameNoise, vdbFrameOctavesOff, vdbFrameTwoSidedDiffusion, vdbSrgbEotf, vdbSrgbOetf, type Vec2, type Vec3, type Vec4 } from "./index.js";
+import { vdbFrameDistanceFade, vdbFrameNoise, vdbFrameOctavesOff, vdbFrameTwoSidedDiffusion, vdbSrgbEotf, vdbSrgbOetf, type Vec2, type Vec3, type Vec4, type VDBFrameBeam } from "./index.js";
 import { vdbFrameIntegratePrefix, vdbFrameMaxOpticalDepth } from "./froxel.js";
 import { vdbFrameFindCascade, vdbFrameGridUvw, vdbFrameInsideGrid, vdbFrameDensityFroxelSteps, vdbFrameSliceExtinction, vdbFrameIsotropicDiffusion, type VDBFrameDensityInputs, type VDBFrameGridLayout, type VDBFrameShadowLight } from "./grid.js";
 import { vdbFrameGridFragCoord, vdbFrameGridVoxelWorld } from "./stack.js";
@@ -132,7 +132,7 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
      */
     skyMarch?: boolean;
     /** K7.4b-a (internal `diffusionBeam`): every march's diffusion total takes the beam term (the kernel's march). */
-    diffusionBeam?: boolean;
+    diffusionBeam?: VDBFrameBeam;
   } = {},
 ): VDBFrameSpectralTransmittanceTargets3d {
   const ones: VDBFrameSpectralTransmittanceTargets3d = [
@@ -157,7 +157,7 @@ export function vdbFrameSpectralTransmittanceVoxel3d(
   }
   if (!(near > 0)) return ones;
   const noise = vdbFrameNoise(jitter, vdbFrameGridFragCoord(grid.resolution, grid.columns, cascade, cell));
-  const march = (dir: Vec3, maxDistance: number, out?: { opticalDepth: Vec3 }) => vdbFrameSpectralGridMarch(sampleAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves, out, !!o.diffusionBeam);
+  const march = (dir: Vec3, maxDistance: number, out?: { opticalDepth: Vec3 }) => vdbFrameSpectralGridMarch(sampleAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves, out, o.diffusionBeam || false);
   const slot = (i: number): VDBFrameSpectralMarch => {
     if (i >= Math.min(lights.length, 6)) return unmarched();
     const l = lights[i]!;

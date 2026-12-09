@@ -96,6 +96,9 @@ export const K6_SCENES: Record<string, K6Scene> = Object.fromEntries(
     scene("smoke", "openvdb.org smoke (sparse), sun", { asset: "smoke", extinction: 40, albedo: [1, 1, 1], lights: [SUN] }),
     scene("smoke-ambient", "openvdb.org smoke, sun + ambient 0.4", { asset: "smoke", extinction: 40, albedo: [1, 1, 1], lights: [SUN, AMBIENT] }),
     scene("bunny-absorbing", "his bunny, absorbing (albedo 0.5, extinction 100), sun", { asset: "bunny", extinction: 100, albedo: [0.5, 0.5, 0.5], lights: [SUN] }),
+    // K7.4b-a3: the beam strength's mid-albedo scenes (the smoothstep ramp of the weight sits at albedo ~0.5-0.7)
+    scene("bunny-albedo07", "his bunny, albedo 0.7 (extinction 100), sun", { asset: "bunny", extinction: 100, albedo: [0.7, 0.7, 0.7], lights: [SUN] }),
+    scene("bunny-albedo08", "his bunny, albedo 0.8 (extinction 100), sun", { asset: "bunny", extinction: 100, albedo: [0.8, 0.8, 0.8], lights: [SUN] }),
     scene("bunny-absorbing-ambient", "absorbing bunny, sun + ambient 0.4", { asset: "bunny", extinction: 100, albedo: [0.5, 0.5, 0.5], lights: [SUN, AMBIENT] }),
     scene("bunny-thin", "his bunny, thin (extinction 5, albedo 1), sun", { asset: "bunny", extinction: 5, albedo: [1, 1, 1], lights: [SUN] }),
     scene("bunny-thin-ambient", "thin bunny, sun + ambient 0.4", { asset: "bunny", extinction: 5, albedo: [1, 1, 1], lights: [SUN, AMBIENT] }),

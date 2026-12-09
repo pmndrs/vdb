@@ -44,7 +44,7 @@
 
 import { vdbFloatToHalf } from "../nanovdb/half.js";
 import { VDBToolsError } from "../errors.js";
-import { vdbFrameDiffusionBeam, type Vec2, type Vec3 } from "./index.js";
+import { vdbFrameBeamParams, vdbFrameDiffusionBeam, type VDBFrameBeam, type Vec2, type Vec3 } from "./index.js";
 
 /** Most levels (base included) the layout takes: level 7 is 128 voxels. */
 export const VDB_FRAME_MULTI_SCALE_MAX_LEVELS = 8;
@@ -284,7 +284,7 @@ export interface VDBFrameMultiScaleGrid {
    * K7.4b-a2 (internal `diffusionBeam`): each level sum's scattered light is at least the beam term of the 1D diffusion
    * total ({@link vdbFrameDiffusionBeam}), as the march's (V320). WGSL: bit 8 of `levelOffset` ({@link VDB_FRAME_MULTI_SCALE_BEAM_BIT}).
    */
-  beam?: boolean;
+  beam?: VDBFrameBeam;
 }
 
 /** K7.4b-a2: the bit of the WGSL `VdbFrameMultiScale.levelOffset` word that turns the beam term on (the low byte is the offset). */
@@ -378,7 +378,8 @@ export function vdbFrameMultiScaleLight(
   const total = g > 0 ? Math.min(depths[0], depths[1] + Math.log(depths[2] * 0.75 + 1)) : depths[0];
   const scattered = Math.max(Math.exp(-total) - Math.exp(-depths[0]), 0);
   // K7.4b-a2: the march's total = max(his total, direct + beam), so the scattered light is at least the beam
-  return grid.beam && g > 0 ? Math.max(scattered, vdbFrameDiffusionBeam(depths)) : scattered;
+  const [bs, ramp] = vdbFrameBeamParams(grid.beam); // K7.4b-a3: a number is the strength
+  return bs > 0 && g > 0 ? Math.max(scattered, bs * vdbFrameDiffusionBeam(depths, ramp)) : scattered;
 }
 
 /**
