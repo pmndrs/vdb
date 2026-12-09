@@ -8,6 +8,14 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Breaking (defaults and outputs that change)
 
+- Froxel renderer: the diffusion beam's weight now starts at q = 0.25 instead of 0.75 (internal `diffusionBeamRamp`, default
+  0.25; K7.4b-a3, D54), so the beam acts from albedo about 0.4 up instead of about 0.65. On the bunny (extinction 100, sun) the
+  bias against the multiple-scattering reference goes from −58 % to +4 % at albedo 0.7 and from −60 % to −30 % at 0.8
+  ('volume' ms on); spectral 'dark-smoke' from −62 % to −47 %. Frames move only where diffusion, `'multi-scale'` or (in
+  'volume' lighting) `'neural'` runs on a medium with albedo between about 0.4 and 0.95; albedo-1 media and albedo 0.5 are
+  byte-identical, and 94 of the 95 frames of our regression set did not move. For the earlier term set
+  `diffusionBeamRamp = 0.75` on `renderer.settings` (an internal setting: set it through a cast). The WGSL default word
+  of `vdbFrameMultiScaleParams` is 0 = ramp 0.25, and the twins' default ramp is 0.25.
 - Froxel renderer: the 1D diffusion total now adds the beam term of 'two-sided' (internal `diffusionBeam`, default on;
   K7.4b-a1, D45), so absorbing media (albedo below about 0.65) get scattered light under diffusion. Frames move where
   diffusion runs on such a medium: `multipleScattering: true` in either lighting, and `'neural'` / `'multi-scale'` in
