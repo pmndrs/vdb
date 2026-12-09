@@ -7,8 +7,8 @@ import { expect, test, type Page } from "@playwright/test";
  *
  * Per demo: the page loads, reaches its ready state (the same condition as its own spec) with no `error`, logs no
  * console errors, and requests nothing outside /vdb/. A 404 is allowed only for the assets that are intentionally
- * not hosted (the gallery car, the waterfall): demos fall back. Since #38 (2026-11-30) the HDR skies and the Stanford
- * bunny are hosted, so a 404 on one of them fails.
+ * not hosted (the waterfall): demos fall back. Since #38 (2026-11-30) the HDR skies and the Stanford bunny are hosted,
+ * and since 2026-12-09 the gallery car (CarConcept), so a 404 on one of them fails.
  */
 const SITE = process.env["WEBVDB_EXAMPLES_SITE_URL"];
 
@@ -44,7 +44,7 @@ const DEMOS: DemoCase[] = [
 const SOURCE_ROOT = "https://github.com/pmndrs/vdb/tree/main/examples/src/demos/";
 
 /** Assets deliberately not hosted (see examples/assets.manifest.json `excluded` and the pending gallery rows). */
-const ALLOWED_404 = /\/fixtures\/(gallery\/car\.glb|vdb-samples\/waterfall)/;
+const ALLOWED_404 = /\/fixtures\/vdb-samples\/waterfall/;
 
 test.skip(!SITE, "set WEBVDB_EXAMPLES_SITE_URL (pnpm examples:smoke builds the server for you)");
 test.use({ viewport: { width: 480, height: 320 } });
