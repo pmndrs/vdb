@@ -767,6 +767,8 @@ async function main(): Promise<void> {
   if (params.has("msExit")) Object.assign(s, { msExit: params.get("msExit") === "dipole" ? "dipole" : params.get("msExit") === "hg" ? "hg" : params.get("msExit") === "hg-chroma" ? "hg-chroma" : "isotropic" });
   // K7.4b-a `?beam=1`: the 1D diffusion total's beam term (internal diffusionBeam; default on since D45, `?beam=0` is his total)
   if (params.has("beam")) Object.assign(s, { diffusionBeam: params.get("beam") === "1" });
+  if (params.has("beamScale")) Object.assign(s, { diffusionBeamScale: Number(params.get("beamScale")) });
+  if (params.has("beamRamp")) Object.assign(s, { diffusionBeamRamp: Number(params.get("beamRamp")) });
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

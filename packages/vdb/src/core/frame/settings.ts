@@ -258,6 +258,30 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * ('frame' diffusion bias −57 → +1 %, 'volume' ms on −47 → +24 %; albedo-1 frames byte-identical). `false` is his total.
    */
   diffusionBeam: boolean;
+  /**
+   * K7.4b-a3 (internal): the beam term's strength, a factor on `vdbFrameDiffusionBeam` in every use (march, 'volume'
+   * shadow march, 'multi-scale' lookup). Default 1 (the K7.4b-a1 term, byte-identical). 0 or `diffusionBeam: false` is off.
+   */
+  diffusionBeamScale: number;
+  /**
+   * K7.4b-a3 (internal): where the beam's weight ramp starts, in q = sigma_tr / sigma_t: the weight is
+   * smoothstep(ramp, 1, q). Default 0.75 (the K7.4b-a1 term). A lower start lets the beam act at mid albedo (0.7-0.8),
+   * where his total adds nothing at depth either; albedo 1 (q = 0) stays 0 for any ramp above 0. Quantized to 1/128.
+   */
+  diffusionBeamRamp: number;
+}
+
+/** The ramp start the shaders read (camera.w, units of 1/128): 96 = 0.75. */
+export function vdbFrameBeamRampCode(s: { diffusionBeamRamp?: number }): number {
+  const r = s.diffusionBeamRamp ?? 0.75;
+  return Math.min(127, Math.max(1, Math.round(r * 128)));
+}
+
+/** The beam term's factor the shaders read: 0 off, else `diffusionBeamScale` (K7.4b-a3). */
+export function vdbFrameBeamScale(s: Pick<VDBFrameInternalSettings, "diffusionBeam"> & { diffusionBeamScale?: number }): number {
+  if (!s.diffusionBeam) return 0;
+  const c = s.diffusionBeamScale ?? 1;
+  return c > 0 ? c : 0;
 }
 
 /** His v0.26 defaults (`FrameRenderer.js` L191–246, as `VDBFrameRenderer.settings`), plus `occlusion: true` and the K6.Q1 ambient occlusion (on since D35). */
@@ -317,6 +341,8 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     densityFilter: "auto",
     msExit: "isotropic",
     diffusionBeam: true,
+    diffusionBeamScale: 1,
+    diffusionBeamRamp: 0.75,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,

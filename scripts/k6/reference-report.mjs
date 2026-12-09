@@ -381,6 +381,8 @@ const GROUP_DEFS = {
       ["smoke-ambient", "smoke, sun + ambient", "smoke"],
       ["bunny-absorbing", "absorbing bunny (albedo 0.5), sun", "bunny"],
       ["bunny-absorbing-ambient", "absorbing bunny, sun + ambient", "bunny"],
+      ["bunny-albedo07", "bunny albedo 0.7 (K7.4b-a3), sun", "bunny"],
+      ["bunny-albedo08", "bunny albedo 0.8 (K7.4b-a3), sun", "bunny"],
       ["bunny-thin", "thin bunny (extinction 5), sun", "bunny"],
       ["bunny-thin-ambient", "thin bunny, sun + ambient", "bunny"],
       ["bunny-point", "bunny, point light (falloff per lighting mode)", "bunny", true],

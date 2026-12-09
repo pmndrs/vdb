@@ -249,6 +249,16 @@ export function vdbFrameShadowMarchDepth(depths: Vec3, multipleScattering: numbe
   return octaves[0] > 0 ? depths[0] * Math.pow(octaves[1], octaves[0]) : vdbFrameShadowDepth(depths, multipleScattering);
 }
 
+/** K7.4b-a3: the beam setting of the twins: off / on, a strength, or a strength and the start `ramp` of the q weight (default 0.75). */
+export type VDBFrameBeam = boolean | number | { scale?: number; ramp?: number };
+/** K7.4b-a3: [strength, ramp start] of a {@link VDBFrameBeam} (strength 0 = off). */
+export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, number] {
+  if (beam === true) return [1, 0.75];
+  if (!beam) return [0, 0.75];
+  if (typeof beam === "number") return [beam, 0.75];
+  return [beam.scale ?? 1, beam.ramp ?? 0.75];
+}
+
 /**
  * K7.4b-a (V320, internal `diffusionBeam`): the beam term of the 1D diffusion total, the scattered fluence of the
  * particular solution p · beam of φ'' − σ_tr² φ = −3 σ_t' σ_s e^(−σ_t z) with a Robin boundary (z₀ = ⅔ transport
@@ -258,11 +268,11 @@ export function vdbFrameShadowMarchDepth(depths: Vec3, multipleScattering: numbe
  * smoothstep(0.75, 1, q), so it acts only where his total adds little or nothing (V228: q ≥ 1 adds nothing) and is 0
  * at albedo 1 (q = 0). q within 0.01 of 1 is moved to 1.01 (as 'two-sided' moves k).
  */
-export function vdbFrameDiffusionBeam(depths: Vec3): number {
+export function vdbFrameDiffusionBeam(depths: Vec3, ramp = 0.75): number {
   const x = depths[0];
   if (!(x > 1e-4)) return 0;
   const q0 = depths[1] / x;
-  const u = Math.min(Math.max((q0 - 0.75) / 0.25, 0), 1);
+  const u = Math.min(Math.max((q0 - ramp) / (1 - ramp), 0), 1);
   const w = u * u * (3 - 2 * u);
   if (!(w > 0)) return 0;
   const q = Math.abs(1 - q0) < 0.01 ? 1.01 : q0;
@@ -279,11 +289,13 @@ export function vdbFrameDiffusionBeam(depths: Vec3): number {
  * frameShadowTransmittance: (direct, total); with octaves the total slot holds 1 / (1 + optical depth). K7.4b-a `beam`
  * (internal `diffusionBeam`; diffusion only): total = max(his total, direct + {@link vdbFrameDiffusionBeam}).
  */
-export function vdbFrameShadowTransmittance(depths: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam = false): Vec2 {
+export function vdbFrameShadowTransmittance(depths: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam: VDBFrameBeam = false): Vec2 {
   const direct = Math.exp(-depths[0]);
   if (octaves[0] > 0) return [direct, 1 / (depths[0] + 1)];
   const total = Math.exp(-vdbFrameShadowDepth(depths, multipleScattering));
-  return [direct, beam && multipleScattering > 0 ? Math.max(total, direct + vdbFrameDiffusionBeam(depths)) : total];
+  // K7.4b-a3: `beam` a number is the strength (true = 1); an object also moves the ramp's start
+  const [scale, ramp] = vdbFrameBeamParams(beam);
+  return [direct, scale > 0 && multipleScattering > 0 ? Math.max(total, direct + scale * vdbFrameDiffusionBeam(depths, ramp)) : total];
 }
 
 /** frameShadowOpticalDepth: the optical depth back from the octave shadow value 1 / (1 + τ). */

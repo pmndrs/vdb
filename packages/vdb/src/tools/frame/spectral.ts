@@ -27,8 +27,7 @@ import {
   vdbFrameMaxScatteringOctaves,
   type Vec2,
   type Vec3,
-  type Vec4,
-} from "./index.js";
+  type Vec4, type VDBFrameBeam } from "./index.js";
 import {
   vdbFrameDensityFroxelSteps,
   vdbFrameFindCascade,
@@ -118,7 +117,7 @@ export function vdbFrameSpectralShadowMarchDepth(depths: VDBFrameSpectralDepths,
 }
 
 /** frameSpectralShadowTransmittance: (direct, total) of each channel; octaves: total is 1 / (1 + τ). */
-export function vdbFrameSpectralShadowTransmittance(depths: VDBFrameSpectralDepths, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam = false): VDBFrameSpectralShadow {
+export function vdbFrameSpectralShadowTransmittance(depths: VDBFrameSpectralDepths, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam: VDBFrameBeam = false): VDBFrameSpectralShadow {
   // K7.4b-a `beam` (internal `diffusionBeam`): the grey vdbFrameShadowTransmittance of each channel
   return {
     x: map3((c) => Math.exp(-depths.x[c]!)),
@@ -228,7 +227,7 @@ export function vdbFrameSpectralGridMarch(
   multipleScattering: number,
   octaves: Vec4 = vdbFrameOctavesOff,
   out?: { opticalDepth: Vec3 },
-  beam = false,
+  beam: VDBFrameBeam = false,
 ): VDBFrameSpectralMarch {
   const depths: VDBFrameSpectralDepths = { x: [0, 0, 0], y: [0, 0, 0], z: [0, 0, 0] };
   let traveled = 0;
@@ -693,7 +692,7 @@ export function vdbFrameInjectIsotropicIrradiance(p: VDBFrameInjectLightInputs):
  * depth for the volume's spectrum; stops when every channel's march depth is past 8. Returns (direct, total,
  * reduced, effective) of each channel. The grey twin is `vdbFrameShadowMarch`.
  */
-export function vdbFrameSpectralShadowMarch(scaledExtinctions: readonly number[], spectrum: Vec3, albedo: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam = false): VDBFrameSpectralMarch {
+export function vdbFrameSpectralShadowMarch(scaledExtinctions: readonly number[], spectrum: Vec3, albedo: Vec3, multipleScattering: number, octaves: Vec4 = vdbFrameOctavesOff, beam: VDBFrameBeam = false): VDBFrameSpectralMarch {
   const unit = vdbFrameSpectralShadowUnit(spectrum, albedo, multipleScattering);
   let opticalDepth = 0;
   for (const e of scaledExtinctions) {

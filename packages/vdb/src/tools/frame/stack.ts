@@ -26,8 +26,7 @@ import {
   vdbFrameTwoSidedDiffusion,
   type Vec2,
   type Vec3,
-  type Vec4,
-} from "./index.js";
+  type Vec4, type VDBFrameBeam } from "./index.js";
 import { vdbFrameOccludedTotal } from "./occluders.js";
 import { vdbFrameAmbientDipole, vdbFrameAmbientPairTotals, vdbFrameAmbientVisibility } from "./ambient.js";
 
@@ -151,7 +150,7 @@ export interface VDBFrameTransmittanceModes3d {
   /** 'two-sided': each slot also marches away from the light (frameTwoSidedDiffusion). */
   twoSided?: boolean;
   /** K7.4b-a (internal `diffusionBeam`): the light slots' diffusion total takes the beam term (`vdbFrameDiffusionBeam`). */
-  diffusionBeam?: boolean;
+  diffusionBeam?: VDBFrameBeam;
   /**
    * 'mlp' / 'multi-scale': a slot's total from its direct transmittance, the voxel's world position, the unit direction
    * to the light, the direct optical depth and the march length (e.g. direct + `vdbFrameMlpForward(...)`).
@@ -232,7 +231,7 @@ export function vdbFrameTransmittanceVoxel3d(
     const dir = isDirection ? n([l[0], l[1], l[2]]) : n(toLight);
     const maxDistance = isDirection ? 1e20 : Math.hypot(...toLight);
     const optical = { opticalDepth: 0 };
-    const r = vdbFrameGridMarch(extinctionAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves, optical, !!modes.diffusionBeam);
+    const r = vdbFrameGridMarch(extinctionAt, grid, world, dir, maxDistance, noise, multipleScattering, octaves, optical, modes.diffusionBeam || false);
     // K6.3 'two-sided': the slab between the light side and the far side
     if (modes.twoSided) r[1] = vdbFrameTwoSidedDiffusion(r[0], r[2], r[3], vdbFrameGridMarch(extinctionAt, grid, world, [-dir[0], -dir[1], -dir[2]], 1e20, noise, multipleScattering, octaves)[2]);
     // K6.3 'mlp' / 'multi-scale': the total from the direct transmittance

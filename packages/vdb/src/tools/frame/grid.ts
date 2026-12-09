@@ -42,8 +42,7 @@ import {
   vdbFrameViewPosition,
   type Vec2,
   type Vec3,
-  type Vec4,
-} from "./index.js";
+  type Vec4, type VDBFrameBeam } from "./index.js";
 import { vdbFrameMsExitFactorGrey, vdbFrameMsExitGrey } from "./ms-exit.js";
 
 /** A writable 3-vector (three's `Vector3` fits). */
@@ -498,7 +497,7 @@ export function vdbFrameGridMarch(
   multipleScattering: number,
   octaves: Vec4 = vdbFrameOctavesOff,
   out?: { opticalDepth: number },
-  beam = false,
+  beam: VDBFrameBeam = false,
 ): Vec4 {
   const depths: Vec3 = [0, 0, 0];
   let traveled = 0;

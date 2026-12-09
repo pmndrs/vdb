@@ -390,13 +390,13 @@ fn vdbFrameShadowTransmittance(depths: vec3f, multipleScattering: f32, octaves: 
 // particular solution p * beam with a Robin boundary, from the path depths (extinction x, effective e, reduced r); per
 // unit of extinction q = e / x, a the absorption, t = a + r / x, s = 1 - a; p = 3 t s / (q^2 - 1),
 // p (exp(-x) - K exp(-q x)), K = (1 + 2 / 3t) / (1 + 2q / 3t); weighted by smoothstep(0.75, 1, q) (0 at albedo 1)
-fn vdbFrameDiffusionBeam(depths: vec3f) -> f32 {
+fn vdbFrameDiffusionBeam(depths: vec3f, ramp: f32) -> f32 {
   let x = depths.x;
   if (!(x > 1e-4)) {
     return 0.0;
   }
   let q0 = depths.y / x;
-  let u = clamp((q0 - 0.75) / 0.25, 0.0, 1.0);
+  let u = clamp((q0 - ramp) / (1.0 - ramp), 0.0, 1.0);
   let w = u * u * (3.0 - 2.0 * u);
   if (!(w > 0.0)) {
     return 0.0;
@@ -412,12 +412,12 @@ fn vdbFrameDiffusionBeam(depths: vec3f) -> f32 {
 }
 // K7.4b-a: frameShadowTransmittance with the beam term (beam: the internal diffusionBeam, diffusion only):
 // total = max(his total, direct + vdbFrameDiffusionBeam)
-fn vdbFrameShadowTransmittanceBeam(depths: vec3f, multipleScattering: f32, octaves: vec4f, beam: bool) -> vec2f {
+fn vdbFrameShadowTransmittanceBeam(depths: vec3f, multipleScattering: f32, octaves: vec4f, beam: vec2f) -> vec2f {
   let t = vdbFrameShadowTransmittance(depths, multipleScattering, octaves);
-  if (!beam || octaves.x > 0.0 || !(multipleScattering > 0.0)) {
+  if (!(beam.x > 0.0) || octaves.x > 0.0 || !(multipleScattering > 0.0)) {
     return t;
   }
-  return vec2f(t.x, max(t.y, t.x + vdbFrameDiffusionBeam(depths)));
+  return vec2f(t.x, max(t.y, t.x + beam.x * vdbFrameDiffusionBeam(depths, beam.y)));
 }
 // frameIsotropicDiffusion: two-sided slab total of isotropic light (white furnace), z0 = 2/3
 fn vdbFrameIsotropicDiffusion(frontReduced: f32, backReduced: f32, frontEffective: f32) -> f32 {
@@ -591,15 +591,15 @@ fn vdbFrameSpectralShadowTransmittance(d: VdbFrameSpectralDepths, multipleScatte
   return VdbFrameSpectralShadow(exp(-d.x), exp(-vdbFrameSpectralShadowDepth(d, multipleScattering)));
 }
 // K7.4b-a: frameSpectralShadowTransmittance with the beam term of each channel (vdbFrameShadowTransmittanceBeam)
-fn vdbFrameSpectralShadowTransmittanceBeam(d: VdbFrameSpectralDepths, multipleScattering: f32, octaves: vec4f, beam: bool) -> VdbFrameSpectralShadow {
+fn vdbFrameSpectralShadowTransmittanceBeam(d: VdbFrameSpectralDepths, multipleScattering: f32, octaves: vec4f, beam: vec2f) -> VdbFrameSpectralShadow {
   let t = vdbFrameSpectralShadowTransmittance(d, multipleScattering, octaves);
-  if (!beam || octaves.x > 0.0 || !(multipleScattering > 0.0)) {
+  if (!(beam.x > 0.0) || octaves.x > 0.0 || !(multipleScattering > 0.0)) {
     return t;
   }
-  let b = vec3f(
-    vdbFrameDiffusionBeam(vec3f(d.x.x, d.y.x, d.z.x)),
-    vdbFrameDiffusionBeam(vec3f(d.x.y, d.y.y, d.z.y)),
-    vdbFrameDiffusionBeam(vec3f(d.x.z, d.y.z, d.z.z)),
+  let b = beam.x * vec3f(
+    vdbFrameDiffusionBeam(vec3f(d.x.x, d.y.x, d.z.x), beam.y),
+    vdbFrameDiffusionBeam(vec3f(d.x.y, d.y.y, d.z.y), beam.y),
+    vdbFrameDiffusionBeam(vec3f(d.x.z, d.y.z, d.z.z), beam.y),
   );
   return VdbFrameSpectralShadow(t.x, max(t.y, t.x + b));
 }

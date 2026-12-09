@@ -46,7 +46,7 @@ import { GRID_MIP_BINDINGS, TRANSMITTANCE_MLP_BINDINGS, TRANSMITTANCE_MULTI_SCAL
 import { vdbFrameGridMipSpec } from "./kernels.js";
 import { computePipeline } from "./pipelines.js";
 import { BUFFER_USAGE, TEXTURE_USAGE, VDBRetireQueue } from "./resources.js";
-import type { VDBFrameInternalSettings, VDBFrameSettings } from "./settings.js";
+import { vdbFrameBeamRampCode, vdbFrameBeamScale, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
 
 /** K6.Nb2: the phase an `extra` network's anisotropy inputs describe (`vdbFramePhaseVector`, `vdbFramePhaseSpectrum`). */
 export interface VDBFrameMlpPhase {
@@ -211,7 +211,7 @@ export class VDBFrameScattering {
       // K7.4a-3 spectral: two rgb chains (extinction stack, absorption stack) instead of the grey (extinction, absorption)
       const spectral = !!settings.spectral;
       // K7.4b-a2: the beam term of the 1D diffusion total in each slot's scattered light, as the march (V320, internal diffusionBeam)
-      const beam = !!internal.diffusionBeam;
+      const beam = { scale: vdbFrameBeamScale(internal), ramp: vdbFrameBeamRampCode(internal) / 128 };
       const key = `${grid.resolution}:${levels}:${edge}:${levelOffset}:${spectral}`;
       if (!this.#ms || this.#msKey !== key) {
         if (this.#ms) this.#retire.retire(this.#ms);
@@ -241,7 +241,7 @@ export class VDBFrameScattering {
           beam,
         }),
       );
-      return { kind, signature: ["multi-scale", key, this.#msVersion, beam] };
+      return { kind, signature: ["multi-scale", key, this.#msVersion, beam.scale, beam.ramp] };
     }
     return { kind, signature: ["none"] };
   }

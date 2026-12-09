@@ -187,3 +187,23 @@ describe("K7.4b-a2 beam term in the 'multi-scale' lookup", () => {
     expect(rgb[2]).toBe(lookup(0.2, 0.1, true, m));
   });
 });
+
+describe("K7.4b-a3 beam strength and ramp (internal diffusionBeamScale / diffusionBeamRamp)", () => {
+  it("defaults are the K7.4b-a1 term; the strength is a plain factor; a lower ramp wakes the beam at mid albedo", () => {
+    const d = depthsAt(2, 0.5, DUAL);
+    const b = vdbFrameDiffusionBeam(d);
+    expect(b).toBeGreaterThan(0);
+    expect(vdbFrameDiffusionBeam(d, 0.75)).toBe(b);
+    const direct = Math.exp(-d[0]);
+    const total = (beam: Parameters<typeof vdbFrameShadowTransmittance>[3]) => vdbFrameShadowTransmittance(d, DUAL, undefined, beam)[1];
+    expect(total(true)).toBe(total({ scale: 1, ramp: 0.75 }));
+    expect(total(0.5) - direct).toBeCloseTo(0.5 * (total(true) - direct), 12);
+    expect(total(0)).toBe(total(false));
+    // albedo 0.7: q is below 0.75, so the default weight is 0; ramp 0.5 gives the beam
+    const mid = depthsAt(2, 0.7, DUAL);
+    expect(vdbFrameDiffusionBeam(mid)).toBe(0);
+    expect(vdbFrameDiffusionBeam(mid, 0.5)).toBeGreaterThan(0);
+    // albedo 1 (q = 0): off for every ramp above 0
+    expect(vdbFrameDiffusionBeam(depthsAt(2, 1, DUAL), 0.25)).toBe(0);
+  });
+});

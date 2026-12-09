@@ -180,7 +180,7 @@ describe("the WGSL", () => {
     for (const name of ["struct VdbFrameMultiScale", "fn vdbFrameMultiScaleSample(", "fn vdbFrameMultiScaleLight("]) expect(lookup).toContain(name);
     // Every module-scope symbol of the lookup is vdb-prefixed (one shader can hold it next to the VDB module).
     const symbols = [...lookup.matchAll(/^(?:fn|struct|const|var|override)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)].map((x) => x[1]!);
-    expect(symbols.length).toBe(4); // K7.4b-a2: + vdbFrameMultiScaleBeam
+    expect(symbols.length).toBe(6); // K7.4b-a2: + vdbFrameMultiScaleBeam; K7.4b-a3: + its scale and ramp readers
     for (const s of symbols) expect(s).toMatch(/^(vdb|Vdb)/);
     expect(multiScaleMipsWgsl()).toContain("fn csMsLevel(");
     // Channel options: base .xz, one-channel mips read no absorption.
@@ -205,7 +205,12 @@ describe("the WGSL", () => {
     expect(word({ levelOffset: 1 })).toBe(1);
     expect(word({ beam: true })).toBe(0x100);
     expect(word({ levelOffset: 1, beam: true })).toBe(0x101);
+    // K7.4b-a3: strength in bits 16..31 (x 1024; 0 = 1), ramp start in bits 9..15 (x 128; 0 = 0.75)
+    expect(word({ beam: { scale: 1, ramp: 0.75 } })).toBe(0x100);
+    expect(word({ beam: 0.5 })).toBe(0x100 | (512 << 16));
+    expect(word({ levelOffset: 1, beam: { scale: 0.5, ramp: 0.5 } })).toBe(0x101 | (64 << 9) | (512 << 16));
+    expect(word({ beam: 0 })).toBe(0);
     expect(vdbFrameMultiScaleWgsl()).toContain("(ms.levelOffset & 256u) != 0u");
-    expect(vdbFrameMultiScaleWgsl({ spectral: true })).toContain("vdbFrameMultiScaleBeam(vec3f(dx.x, dy.x, dz.x))");
+    expect(vdbFrameMultiScaleWgsl({ spectral: true })).toContain("vdbFrameMultiScaleBeam(vec3f(dx.x, dy.x, dz.x), vdbFrameMultiScaleBeamRamp(ms.levelOffset))");
   });
 });
