@@ -46,7 +46,7 @@ describe("K7.4b-a diffusion beam term", () => {
       const u = Math.min(Math.max((q - 0.75) / 0.25, 0), 1);
       const w = u * u * (3 - 2 * u);
       expect(w).toBeGreaterThan(0);
-      const phi = (x: number) => vdbFrameDiffusionBeam(depthsAt(x, albedo, m)) / w;
+      const phi = (x: number) => vdbFrameDiffusionBeam(depthsAt(x, albedo, m), 0.75) / w;
       const h = 1e-3;
       for (const x of [0.25, 0.5, 1, 2, 4]) {
         const d2 = (phi(x + h) - 2 * phi(x) + phi(x - h)) / (h * h);
@@ -70,12 +70,14 @@ describe("K7.4b-a diffusion beam term", () => {
           const his: [number, number] = [Math.exp(-d[0]), Math.exp(-vdbFrameShadowDepth(d, m))];
           expect(vdbFrameShadowTransmittance(d, m)).toEqual(his);
           expect(vdbFrameShadowTransmittance(d, m, undefined, false)).toEqual(his);
-          const on = vdbFrameShadowTransmittance(d, m, undefined, true);
+          const on = vdbFrameShadowTransmittance(d, m, undefined, { scale: 1, ramp: 0.75 });
           expect(on[0]).toBe(his[0]);
           if (albedo >= 0.9) expect(on[1]).toBe(his[1]);
           else expect(on[1]).toBeGreaterThan(his[0] * (1 + 1e-3));
           // ms off (0) never takes the term
           expect(vdbFrameShadowTransmittance(d, 0, undefined, true)).toEqual(vdbFrameShadowTransmittance(d, 0));
+          // D54: the default ramp is 0.25 (true = { scale: 1, ramp: 0.25 }); albedo 1 (q = 0) stays his total
+          if (albedo === 1) expect(vdbFrameShadowTransmittance(d, m, undefined, true)).toEqual(his);
         }
       }
     }
@@ -189,19 +191,21 @@ describe("K7.4b-a2 beam term in the 'multi-scale' lookup", () => {
 });
 
 describe("K7.4b-a3 beam strength and ramp (internal diffusionBeamScale / diffusionBeamRamp)", () => {
-  it("defaults are the K7.4b-a1 term; the strength is a plain factor; a lower ramp wakes the beam at mid albedo", () => {
+  it("the default ramp is 0.25 (D54; 0.75 is the K7.4b-a1 term); the strength is a plain factor; a lower ramp wakes the beam at mid albedo", () => {
     const d = depthsAt(2, 0.5, DUAL);
     const b = vdbFrameDiffusionBeam(d);
     expect(b).toBeGreaterThan(0);
-    expect(vdbFrameDiffusionBeam(d, 0.75)).toBe(b);
+    expect(vdbFrameDiffusionBeam(d, 0.25)).toBe(b);
+    expect(vdbFrameDiffusionBeam(d, 0.75)).toBe(b); // albedo 0.5: q > 1 for both ramps, the weight is 1
     const direct = Math.exp(-d[0]);
     const total = (beam: Parameters<typeof vdbFrameShadowTransmittance>[3]) => vdbFrameShadowTransmittance(d, DUAL, undefined, beam)[1];
-    expect(total(true)).toBe(total({ scale: 1, ramp: 0.75 }));
+    expect(total(true)).toBe(total({ scale: 1, ramp: 0.25 }));
     expect(total(0.5) - direct).toBeCloseTo(0.5 * (total(true) - direct), 12);
     expect(total(0)).toBe(total(false));
-    // albedo 0.7: q is below 0.75, so the default weight is 0; ramp 0.5 gives the beam
+    // albedo 0.7: q is below 0.75, so the K7.4b-a1 ramp gives weight 0; the default 0.25 and ramp 0.5 give the beam
     const mid = depthsAt(2, 0.7, DUAL);
-    expect(vdbFrameDiffusionBeam(mid)).toBe(0);
+    expect(vdbFrameDiffusionBeam(mid, 0.75)).toBe(0);
+    expect(vdbFrameDiffusionBeam(mid)).toBeGreaterThan(vdbFrameDiffusionBeam(mid, 0.5));
     expect(vdbFrameDiffusionBeam(mid, 0.5)).toBeGreaterThan(0);
     // albedo 1 (q = 0): off for every ramp above 0
     expect(vdbFrameDiffusionBeam(depthsAt(2, 1, DUAL), 0.25)).toBe(0);

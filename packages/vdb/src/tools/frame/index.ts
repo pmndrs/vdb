@@ -249,14 +249,17 @@ export function vdbFrameShadowMarchDepth(depths: Vec3, multipleScattering: numbe
   return octaves[0] > 0 ? depths[0] * Math.pow(octaves[1], octaves[0]) : vdbFrameShadowDepth(depths, multipleScattering);
 }
 
-/** K7.4b-a3: the beam setting of the twins: off / on, a strength, or a strength and the start `ramp` of the q weight (default 0.75). */
+/** K7.4b-a3 / D54: the default start of the beam weight ramp (0.75 up to D53; 0.25 since D54). */
+const VDB_FRAME_BEAM_RAMP = 0.25;
+
+/** K7.4b-a3: the beam setting of the twins: off / on, a strength, or a strength and the start `ramp` of the q weight (default 0.25 since D54). */
 export type VDBFrameBeam = boolean | number | { scale?: number; ramp?: number };
 /** K7.4b-a3: [strength, ramp start] of a {@link VDBFrameBeam} (strength 0 = off). */
 export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, number] {
-  if (beam === true) return [1, 0.75];
-  if (!beam) return [0, 0.75];
-  if (typeof beam === "number") return [beam, 0.75];
-  return [beam.scale ?? 1, beam.ramp ?? 0.75];
+  if (beam === true) return [1, VDB_FRAME_BEAM_RAMP];
+  if (!beam) return [0, VDB_FRAME_BEAM_RAMP];
+  if (typeof beam === "number") return [beam, VDB_FRAME_BEAM_RAMP];
+  return [beam.scale ?? 1, beam.ramp ?? VDB_FRAME_BEAM_RAMP];
 }
 
 /**
@@ -265,10 +268,10 @@ export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, num
  * lengths) at the light side, from a march's path depths (extinction x, effective e, reduced r): per unit of extinction
  * q = e / x (σ_tr / σ_t), absorption a from q² = 3 a (a + r / x), transport t = a + r / x, scattering s = 1 − a;
  * p = 3 t s / (q² − 1), φ = p (e^(−x) − K e^(−q x)) with K = (1 + 2 / 3t) / (1 + 2q / 3t). Weighted by
- * smoothstep(0.75, 1, q), so it acts only where his total adds little or nothing (V228: q ≥ 1 adds nothing) and is 0
+ * smoothstep(ramp, 1, q) (ramp 0.25 by default since D54; 0.75 before), so it acts only where his total adds little or nothing (V228: q ≥ 1 adds nothing) and is 0
  * at albedo 1 (q = 0). q within 0.01 of 1 is moved to 1.01 (as 'two-sided' moves k).
  */
-export function vdbFrameDiffusionBeam(depths: Vec3, ramp = 0.75): number {
+export function vdbFrameDiffusionBeam(depths: Vec3, ramp = VDB_FRAME_BEAM_RAMP): number {
   const x = depths[0];
   if (!(x > 1e-4)) return 0;
   const q0 = depths[1] / x;

@@ -331,10 +331,10 @@ const MS_EXIT_TWIN = MUTATE === "ms-exit" ? 0 : MS_EXIT_CODE;
 // K7.4b-a `?beam=1`: the internal diffusionBeam (the 1D diffusion total's beam term); `?mutate=beam`: the twins without it
 // (set explicitly: off without `?beam=1` although the renderer's default is on since D45, so the K7.4b rows stay as they were)
 const DIFFUSION_BEAM = params.get("beam") === "1";
-// K7.4b-a3 `?beamScale=` / `?beamRamp=`: the internal strength and ramp start (default 1 and 0.75; the ramp is quantized to 1/128 as the shaders read it);
+// K7.4b-a3 `?beamScale=` / `?beamRamp=`: the internal strength and ramp start (default 1 and 0.25 since D54; the ramp is quantized to 1/128 as the shaders read it);
 // `?mutate=beam-ramp`: the twins keep the default ramp, `wgsl-beam-ramp` / `wgsl-ms-beam-ramp`: the kernels do
 const BEAM_SCALE = Number(params.get("beamScale") ?? 1);
-const BEAM_RAMP = Math.min(127, Math.max(1, Math.round(Number(params.get("beamRamp") ?? 0.75) * 128))) / 128;
+const BEAM_RAMP = Math.min(127, Math.max(1, Math.round(Number(params.get("beamRamp") ?? 0.25) * 128))) / 128;
 const twinBeam = (mutate: string): boolean | { scale: number; ramp: number } => (DIFFUSION_BEAM && MUTATE !== mutate ? { scale: BEAM_SCALE, ramp: MUTATE === "beam-ramp" || MUTATE === "ms-beam-ramp" ? 0.75 : BEAM_RAMP } : false);
 const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, diffusionBeamScale: BEAM_SCALE, diffusionBeamRamp: BEAM_RAMP, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
 // K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain (`mlpFeatures`, internal). `?squash=<s>` scales the frame probes'

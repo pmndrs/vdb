@@ -205,8 +205,9 @@ describe("the WGSL", () => {
     expect(word({ levelOffset: 1 })).toBe(1);
     expect(word({ beam: true })).toBe(0x100);
     expect(word({ levelOffset: 1, beam: true })).toBe(0x101);
-    // K7.4b-a3: strength in bits 16..31 (x 1024; 0 = 1), ramp start in bits 9..15 (x 128; 0 = 0.75)
-    expect(word({ beam: { scale: 1, ramp: 0.75 } })).toBe(0x100);
+    // K7.4b-a3: strength in bits 16..31 (x 1024; 0 = 1), ramp start in bits 9..15 (x 128; 0 = 0.25 since D54)
+    expect(word({ beam: { scale: 1, ramp: 0.25 } })).toBe(0x100);
+    expect(word({ beam: { scale: 1, ramp: 0.75 } })).toBe(0x100 | (96 << 9));
     expect(word({ beam: 0.5 })).toBe(0x100 | (512 << 16));
     expect(word({ levelOffset: 1, beam: { scale: 0.5, ramp: 0.5 } })).toBe(0x101 | (64 << 9) | (512 << 16));
     expect(word({ beam: 0 })).toBe(0);
