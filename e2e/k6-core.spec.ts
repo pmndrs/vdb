@@ -318,11 +318,23 @@ const K74B_PROBES: { name: string; query: string; scattered: boolean }[] = [
 
 // K7.4b-a: the spectral 'frame' probe has no scattered-voxel count: GPU = twin on its transmittance stack with the beam term,
 // and the twins without it (`?mutate=beam`) fail the same comparison (fail-before)
-for (const [mutate, fails] of [["none", false], ["beam", true]] as const) {
-  test(`K7.4b-a probe: spectral 'frame' transmittance, diffusion + beam, albedo 0.5, mutate=${mutate}: ${fails ? "fails" : "GPU = twin"}`, async ({ page }) => {
+// K7.4b-a3: the same at albedo 0.7 with ramp 0.25 and strength 0.5, grey and spectral; the twins keep ramp 0.75 (`beam-ramp`) or the
+// kernels do (`wgsl-beam-ramp`)
+const BEAM_MARCH_ROWS: [string, string, string, boolean][] = [
+  ["K7.4b-a", "?probe=frame&albedo=0.5&beam=1&spectral=1", "none", false],
+  ["K7.4b-a", "?probe=frame&albedo=0.5&beam=1&spectral=1", "beam", true],
+  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5", "none", false],
+  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5", "beam-ramp", true],
+  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5", "wgsl-beam-ramp", true],
+  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "none", false],
+  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "beam-ramp", true],
+  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "wgsl-beam-ramp", true],
+];
+for (const [label, query, mutate, fails] of BEAM_MARCH_ROWS) {
+  test(`${label} probe: 'frame' transmittance, diffusion + beam, ${query}, mutate=${mutate}: ${fails ? "fails" : "GPU = twin"}`, async ({ page }) => {
     test.setTimeout(900_000);
     const errors = collectErrors(page);
-    const r = await run(page, `?probe=frame&albedo=0.5&beam=1&spectral=1&mutate=${mutate}`);
+    const r = await run(page, `${query}&mutate=${mutate}`);
     expect(r.error, detail(r)).toBeUndefined();
     const t = r.transmittanceStats!;
     console.log(`[k6-core] K7.4b-a spectral beam mutate=${mutate} on ${r.adapter}: transmittance over ${t.over} / ${t.compared}`);
@@ -447,6 +459,19 @@ const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Reco
     query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.5&beam=1",
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     mutations: { "ms-beam": "transmittanceStats", "wgsl-ms-beam": "transmittanceStats" },
+  },
+  // K7.4b-a3 (issue #25 follow-up): non-default strength and ramp (albedo 0.7: the default ramp 0.75 has weight 0 there, 0.25 does not)
+  {
+    name: "frame, 'multi-scale' + beam, albedo 0.7, ramp 0.25, scale 0.5 (K7.4b-a3)",
+    query: "?probe=frame&ms=multi-scale&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "ms-beam-ramp": "transmittanceStats", "wgsl-ms-beam-ramp": "transmittanceStats" },
+  },
+  {
+    name: "frame spectral, 'multi-scale' + beam, albedo 0.7, ramp 0.25, scale 0.5 (K7.4b-a3)",
+    query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "ms-beam-ramp": "transmittanceStats", "wgsl-ms-beam-ramp": "transmittanceStats" },
   },
   { name: "frame spectral, 'multi-scale' σ = 2^k, edge clamp, sparse, two groups, occluder maps (K7.4a-3)", query: "?probe=frame&spectral=1&ms=multi-scale&sigma=paper&edge=clamp&source=sparse&groups=2&occluders=1", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-sigma": "transmittanceStats", "ms-edge": "mipStats", "occluder-scattered": "transmittanceStats" } },
   // K6.Nb2: the spectral evaluator's phase inputs (the green channel's lobes, as grey)

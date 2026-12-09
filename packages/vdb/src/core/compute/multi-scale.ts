@@ -628,7 +628,7 @@ export function vdbFrameMultiScaleParams(p: VDBFrameMultiScaleParams, target: Ar
   // K7.4b-a3: bits 16..31 the beam strength x 1024 (0 = 1, the K7.4b-a2 word)
   const [beamScale, beamRamp] = vdbFrameBeamParams(p.beam);
   const beamCode = beamScale > 0 && beamScale !== 1 ? Math.min(0xffff, Math.max(1, Math.round(beamScale * 1024))) : 0;
-  const rampCode = beamRamp !== 0.75 ? Math.min(127, Math.max(1, Math.round(beamRamp * 128))) : 0;
+  const rampCode = beamRamp !== 0.25 ? Math.min(127, Math.max(1, Math.round(beamRamp * 128))) : 0;
   u[15] = (((p.levelOffset ?? 0) & 0xff) | (beamScale > 0 ? 0x100 : 0) | (rampCode << 9) | (beamCode << 16)) >>> 0;
   return target;
 }
@@ -646,10 +646,10 @@ struct VdbFrameMultiScale {
 };
 
 // K7.4b-a3: the beam strength in bits 16..31 of ms.levelOffset (x 1024; 0 = 1)
-// K7.4b-a3: bits 9..15 the ramp start x 128 (0 = 0.75)
+// K7.4b-a3: bits 9..15 the ramp start x 128 (0 = 0.25, D54; 0.75 before)
 fn vdbFrameMultiScaleBeamRamp(word: u32) -> f32 {
     let c = (word >> 9u) & 127u;
-    return select(f32(c) * 0.0078125, 0.75, c == 0u);
+    return select(f32(c) * 0.0078125, 0.25, c == 0u);
 }
 fn vdbFrameMultiScaleBeamScale(word: u32) -> f32 {
     let c = f32(word >> 16u) / 1024.0;

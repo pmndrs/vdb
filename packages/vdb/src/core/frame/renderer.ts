@@ -1027,7 +1027,7 @@ class FrameRenderer implements VDBFrameRenderer {
         : { kind: scattering, signature: [] };
     // K6.Q1: the shadowed ambient's pairs and directions
     // K7.15: whether the sky up / down marches run (his frameSkyMarch is in his signature too)
-    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole, vdbFrameBeamScale(s as VDBFrameInternalSettings)]; // K7.4b-a: the march total (K7.4b-a3: and its strength)
+    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole, vdbFrameBeamScale(s as VDBFrameInternalSettings), vdbFrameBeamRampCode(s as VDBFrameInternalSettings)]; // K7.4b-a: the march total (K7.4b-a3: its strength and ramp)
     for (let i = 0; i < shadowSlots; i++) signature.push(...lights.sorted[i]!.slice(0, 4));
     // K6.5b: the slot lights' occluder maps (view, matrices, bias, flags, revision); a map without a revision changes
     // every update

@@ -1549,6 +1549,14 @@ From v1; details in docs/archive/handoffs/.
 - #80 option 3: `pyramidBand: 'mid'` (level 0 below lod min(L0, 2)) on WDAS cache-off: 2.1x to 2.2x faster than base at 960x540 and
   ~1.0x at 1080p, where only `'narrow'` helps (froxels at lod 1 to 2 dominate there): quote the resolution with any band speedup.
   The probe pyramid of `?band=mid` needs L0 > 2 to differ from base (the mutation `bandMid` proves it does).
+- K7.4b-a3 / D54: the beam ramp default is 0.25 (0.75 before). The word 0 of `vdbFrameMultiScaleParams` and the twins' `vdbFrameBeamParams`
+  mean 0.25 now; a test or probe of the K7.4b-a1 rule (albedo 0.9 equals his total, albedo 0.7 has no beam) passes `ramp: 0.75`
+  explicitly. k6-core reads `?beamScale=` / `?beamRamp=` (default 1 and 0.25) and gives them to the renderer AND the twins
+  (mutations `beam-ramp` / `ms-beam-ramp` twin keeps 0.75, `wgsl-beam-ramp` / `wgsl-ms-beam-ramp` kernel ignores the ramp word):
+  the albedo-0.5 rows saturate the weight at every ramp, so a ramp mutation needs albedo 0.7.
+- A `git archive` copy already has a committed `fixtures/` directory (sidecars of `half`, `primitives`): `ln -sfn <main>/fixtures
+  <copy>/fixtures` then makes a link INSIDE it, `existsSync` fails for every `fixtures/k3/...` and k6-frames SKIPS 78 of 95 frames
+  and still passes. Link each fixture directory (and the primitives' `.nvdb` files) into it, and count the skipped line.
 - RDY0.3: a CHANGELOG audit's first check is `git diff v0.2.0 --stat -- packages/vdb/test/api-surface` (empty = no export added or removed); a type-member change (`VDBModuleHelper` gained `'leafAddress'`) is not in those snapshots, so also read the `src` diff for public unions and defaults (`vdbFrameDefaultInternalSettings`). The release tag exists locally (`v0.2.0` = `a270546`).
 - K7.4b-a2: 'multi-scale' takes the beam term through bit 8 of `VdbFrameMultiScale.levelOffset` (the low byte is the offset: `& 255u`); a host that
   writes the struct by hand must keep the high bits 0 for the old lookup. Its A/B "before" is the SAME tree with `?beam=0` (k6-scene reads it; in

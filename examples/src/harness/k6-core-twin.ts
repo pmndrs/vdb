@@ -129,6 +129,11 @@ export type TwinMutation =
   // K6.3a: the twin reads the plain levels (offset 0) where the kernel reads the paper's (offset 1), or the reverse
   | "ms-sigma"
   | "ms-beam"
+  // K7.4b-a3: the twins keep the default beam ramp (0.75)
+  | "beam-ramp"
+  | "ms-beam-ramp"
+  | "wgsl-beam-ramp"
+  | "wgsl-ms-beam-ramp"
   // K7.4a-3 spectral 'multi-scale': the twin feeds every channel's lookup the green channel's levels (a grey lookup)
   | "ms-channel"
   // K6.5b host occluder maps: the twin without them, the transmittance's scattered part unoccluded, one texel

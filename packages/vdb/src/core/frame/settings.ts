@@ -265,15 +265,15 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
   diffusionBeamScale: number;
   /**
    * K7.4b-a3 (internal): where the beam's weight ramp starts, in q = sigma_tr / sigma_t: the weight is
-   * smoothstep(ramp, 1, q). Default 0.75 (the K7.4b-a1 term). A lower start lets the beam act at mid albedo (0.7-0.8),
+   * smoothstep(ramp, 1, q). Default 0.25 since D54 (0.75, the K7.4b-a1 term, before). A lower start lets the beam act at mid albedo (0.7-0.8),
    * where his total adds nothing at depth either; albedo 1 (q = 0) stays 0 for any ramp above 0. Quantized to 1/128.
    */
   diffusionBeamRamp: number;
 }
 
-/** The ramp start the shaders read (camera.w, units of 1/128): 96 = 0.75. */
+/** The ramp start the shaders read (camera.w, units of 1/128): 32 = 0.25 (D54), 96 = 0.75. */
 export function vdbFrameBeamRampCode(s: { diffusionBeamRamp?: number }): number {
-  const r = s.diffusionBeamRamp ?? 0.75;
+  const r = s.diffusionBeamRamp ?? 0.25;
   return Math.min(127, Math.max(1, Math.round(r * 128)));
 }
 
@@ -342,7 +342,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     msExit: "isotropic",
     diffusionBeam: true,
     diffusionBeamScale: 1,
-    diffusionBeamRamp: 0.75,
+    diffusionBeamRamp: 0.25,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,
