@@ -318,17 +318,17 @@ const K74B_PROBES: { name: string; query: string; scattered: boolean }[] = [
 
 // K7.4b-a: the spectral 'frame' probe has no scattered-voxel count: GPU = twin on its transmittance stack with the beam term,
 // and the twins without it (`?mutate=beam`) fail the same comparison (fail-before)
-// K7.4b-a3: the same at albedo 0.7 with ramp 0.25 and strength 0.5, grey and spectral; the twins keep ramp 0.75 (`beam-ramp`) or the
+// K7.4b-a3: the same at albedo 0.7 with ramp 0.25 and strength 0.5 (top, thin and ms pinned to the pre-K7.4b-a7 defaults 1, 1, 1), grey and spectral; the twins keep ramp 0.75 (`beam-ramp`) or the
 // kernels do (`wgsl-beam-ramp`)
 const BEAM_MARCH_ROWS: [string, string, string, boolean][] = [
   ["K7.4b-a", "?probe=frame&albedo=0.5&beam=1&spectral=1", "none", false],
   ["K7.4b-a", "?probe=frame&albedo=0.5&beam=1&spectral=1", "beam", true],
-  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5", "none", false],
-  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5", "beam-ramp", true],
-  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5", "wgsl-beam-ramp", true],
-  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "none", false],
-  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "beam-ramp", true],
-  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "wgsl-beam-ramp", true],
+  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1", "none", false],
+  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1", "beam-ramp", true],
+  ["K7.4b-a3 grey ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1", "wgsl-beam-ramp", true],
+  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1&spectral=1", "none", false],
+  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1&spectral=1", "beam-ramp", true],
+  ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1&spectral=1", "wgsl-beam-ramp", true],
   ["K7.4b-a5 grey flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7", "none", false],
   ["K7.4b-a5 grey flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7", "beam-top", true],
   ["K7.4b-a5 grey flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7", "wgsl-beam-top", true],
@@ -473,13 +473,13 @@ const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Reco
   // K7.4b-a3 (issue #25 follow-up): non-default strength and ramp (albedo 0.7: the default ramp 0.75 has weight 0 there, 0.25 does not)
   {
     name: "frame, 'multi-scale' + beam, albedo 0.7, ramp 0.25, scale 0.5 (K7.4b-a3)",
-    query: "?probe=frame&ms=multi-scale&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5",
+    query: "?probe=frame&ms=multi-scale&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1",
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     mutations: { "ms-beam-ramp": "transmittanceStats", "wgsl-ms-beam-ramp": "transmittanceStats" },
   },
   {
     name: "frame spectral, 'multi-scale' + beam, albedo 0.7, ramp 0.25, scale 0.5 (K7.4b-a3)",
-    query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5",
+    query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&beamTop=1&beamThin=1&beamMs=1",
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     mutations: { "ms-beam-ramp": "transmittanceStats", "wgsl-ms-beam-ramp": "transmittanceStats" },
   },
