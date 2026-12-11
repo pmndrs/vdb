@@ -219,6 +219,7 @@ async function main(): Promise<void> {
   if (params.has("beamRamp")) Object.assign(cs, { diffusionBeamRamp: Number(params.get("beamRamp")) });
   if (params.has("beamTop")) Object.assign(cs, { diffusionBeamTop: Number(params.get("beamTop")) });
   if (params.has("beamThin")) Object.assign(cs, { diffusionBeamThin: Number(params.get("beamThin")) }); // K7.4b-a6
+  if (params.has("beamMs")) Object.assign(cs, { diffusionBeamMs: Number(params.get("beamMs")) });
   if (params.has("beamThick")) Object.assign(cs, { diffusionBeamThick: Number(params.get("beamThick")) });
   result.backend = "core";
   Object.assign(frameRenderer.settings, {

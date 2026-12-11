@@ -1564,3 +1564,11 @@ From v1; details in docs/archive/handoffs/.
   (the kernel's flag test) fail only on a medium with q > 0.75 (albedo 0.5 probe): at albedo 1 they are equivalent mutants. The lookup text grew a
   function, so the K6.1 size snapshot moved for the two multi-scale transmittance kernels only (grey and spectral).
 - K7.4b-a3: the beam weight's ramp, not its strength, decides mid albedo: `smoothstep(0.75, 1, q)` is 0 below albedo ~0.6, so the bunny at albedo 0.7 / 0.8 has no beam (−58 / −60 % vs the MS reference). Internal `diffusionBeamRamp` 0.25 (`k6-scene ?beamRamp=`, `?beamScale=`) fixes 0.7; the strength only recentres albedo 0.5. `reference-report.mjs` can hang at its end after the last row on installed Chrome (no `report.json`): the log's rows are complete; kill it by cwd. `camera.w` is the ramp uniform (x 128) and `flags.w` is the frame seed, not spare.
+- K7.4b-a6: the beam strength depends on the MEDIUM'S SIZE, which no per-sample quantity of the march carries: the light-ray extinction depth x
+  separates extinction 20 from 100 not at all (the beam lives at x below ~3 in both), so x-factors cost the thick bunny what they gave the
+  thin one. `diffusionBeamThin` / `Thick` scale it by the frame's largest volume extinction on the CPU (`#beamExtinction`, also the 'multi-scale'
+  planner's); a probe or twin must take the same E (k6-core `setBeamExtinction`). The 'multi-scale' params word QUANTIZES strength (x512), ramp
+  (x128) and top (x32): a twin that reads 0.7 / 0.01 / 0.4 unquantized fails unmutated (`vdbFrameBeamParamsQuantized`).
+- K7.4b-a6: a base 'frame' row at grid 64 near 0 % can be a cancellation (absorbing bunny +0.6 % there, +19.9 % at grid 128): judge a beam
+  change on 'volume' and grid-128 rows first, then say what the 64 grid does (`shadowRes=128` in `reference-report.mjs --query`; the
+  references are reused, 12 groups x 3 rows take ~2 min on Metal).

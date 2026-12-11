@@ -285,6 +285,11 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
   diffusionBeamThin: number;
   /** K7.4b-a6 (internal): the extinction at which the thin factor ends (default 100, his default extinction). */
   diffusionBeamThick: number;
+  /**
+   * K7.4b-a6 (internal): a further factor on the beam strength in the 'multi-scale' lookup only (default 1, byte-identical). The
+   * lookup is more negative than the march at albedo 0.5 once the march's strength is raised, so it can take its own.
+   */
+  diffusionBeamMs: number;
 }
 
 /** The ramp start the shaders read (camera.w, units of 1/128): 32 = 0.25 (D54), 96 = 0.75. */
@@ -373,6 +378,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     diffusionBeamTop: 1,
     diffusionBeamThin: 1,
     diffusionBeamThick: 100,
+    diffusionBeamMs: 1,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,
