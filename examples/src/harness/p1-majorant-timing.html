@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WebVDB · P1.15b majorant build timing</title>
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+      body { max-width: 84rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+      #demo-root p { margin: 0.35rem 0; }
+      p.ok { color: #16a34a; font-weight: 600; }
+      p.warn { color: #b45309; }
+      p.fail { color: #dc2626; font-weight: 600; white-space: pre-wrap; }
+      canvas { display: inline-block; margin: 0.75rem 0.5rem 0 0; max-width: 100%; }
+    </style>
+  </head>
+  <body>
+    <div id="demo-root" data-testid="demo-root">Booting…</div>
+    <script type="module" src="./p1-majorant-timing.ts"></script>
+  </body>
+</html>
