@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  vdbFrameBeamParamsQuantized,
+  vdbFrameBeamStrengthByExtinction,
   vdbFrameBeamTopCode,
   vdbFrameDiffusionBeam,
   vdbFrameMultiScaleLight,
@@ -231,5 +233,25 @@ describe("K7.4b-a3 beam strength and ramp (internal diffusionBeamScale / diffusi
     expect(vdbFrameShadowTransmittance(d, DUAL, undefined, { scale: 1, top: 0.5 })[1]).toBeGreaterThan(vdbFrameShadowTransmittance(d, DUAL, undefined, true)[1]);
     expect(vdbFrameBeamTopCode(1)).toBe(0);
     expect(vdbFrameBeamTopCode(0.4)).toBe(13);
+  });
+
+  it("K7.4b-a6: the strength follows the medium's extinction (thin 1 = off); the multi-scale twin reads the word's quantized values", () => {
+    // off: thin >= 1 is the base strength at any extinction
+    for (const e of [0, 5, 20, 100, 400]) expect(vdbFrameBeamStrengthByExtinction(0.7, 1, 100, e)).toBe(0.7);
+    // thin media get `thin` x the strength up to 0.2 x thick, thick media the full one, smoothly between (smoothstep)
+    expect(vdbFrameBeamStrengthByExtinction(0.7, 0.75, 100, 5)).toBeCloseTo(0.7 * 0.75, 12);
+    expect(vdbFrameBeamStrengthByExtinction(0.7, 0.75, 100, 20)).toBeCloseTo(0.7 * 0.75, 12);
+    expect(vdbFrameBeamStrengthByExtinction(0.7, 0.75, 100, 100)).toBeCloseTo(0.7, 12);
+    expect(vdbFrameBeamStrengthByExtinction(0.7, 0.75, 100, 1000)).toBeCloseTo(0.7, 12);
+    const mid = vdbFrameBeamStrengthByExtinction(0.7, 0.75, 100, 60);
+    expect(mid).toBeCloseTo(0.7 * (0.75 + 0.25 * 0.5), 12);
+    // strength 0 (beam off) stays 0
+    expect(vdbFrameBeamStrengthByExtinction(0, 0.5, 100, 20)).toBe(0);
+    // the 'multi-scale' params word stores strength x512, ramp x128, top x32: the twin reads those values
+    const [sc, ramp, top] = vdbFrameBeamParamsQuantized({ scale: 0.7, ramp: 0.01, top: 0.4 });
+    expect(sc).toBe(358 / 512);
+    expect(ramp).toBe(1 / 128);
+    expect(top).toBe(13 / 32);
+    expect(vdbFrameBeamParamsQuantized({ scale: 1, ramp: 0.25, top: 1 })).toEqual([1, 0.25, 1]);
   });
 });

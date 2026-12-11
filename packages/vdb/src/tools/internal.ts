@@ -161,6 +161,8 @@ export {
   vdbFrameShadowTotal,
   vdbFrameTwoSidedDiffusion,
   vdbFrameBeamTopCode,
+  vdbFrameBeamParamsQuantized,
+  vdbFrameBeamStrengthByExtinction,
   vdbFrameDiffusionBeam,
   vdbFrameShadowedLightColor,
 } from "./frame/index.js";

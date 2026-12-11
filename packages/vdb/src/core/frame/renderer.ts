@@ -83,7 +83,7 @@ import { VDB_FRAME_AMBIENT_MAX_PAIRS, vdbFrameAmbientDipoleMatrix, vdbFrameAmbie
 import { vdbFrameMlpFromNeural, type VDBFrameMlp } from "../../tools/frame/mlp.js";
 import { vdbFrameNeuralWeights } from "../../tools/frame/neural-weights.js";
 import { vdbFrameMsExitCode } from "../../tools/frame/ms-exit.js";
-import { vdbFrameBeamWord, vdbFrameBeamScale, vdbFrameDefaultInternalSettings, vdbFrameDensityStochastic, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
+import { vdbFrameBeamWord, vdbFrameBeamStrength, vdbFrameDefaultInternalSettings, vdbFrameDensityStochastic, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
 import { vdbFrameMultipleScatteringValue, vdbFramePhaseSpectrum, vdbFramePhaseVector, type VDBFramePhaseFields } from "./phase.js";
 import {
   VDB_FRAME_GROUP,
@@ -655,7 +655,7 @@ class FrameRenderer implements VDBFrameRenderer {
     fw.set(U, 0, "lighting", [0, s.multipleScattering === "two-sided" ? 1 : 0, 0, 0]);
     // K6.4: spectral, slot groups in use ('frame' rewrites the groups in #frameGrid)
     // w: K7.4b-a the internal diffusionBeam (the 1D diffusion total's beam term)
-    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? 1 : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), vdbFrameBeamScale(s as VDBFrameInternalSettings)]);
+    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? 1 : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), vdbFrameBeamStrength(s as VDBFrameInternalSettings, this.#beamExtinction(s))]);
     // K6.2b: the environment kernels this update runs (reduced on the GPU; no readback)
     this.#env.prepare(frame.environment, s);
     // K6.Q1c (D37 (5)): the ambient ring is fixed (K6.Q1a turned it per frame with jitter + temporal)
@@ -976,7 +976,7 @@ class FrameRenderer implements VDBFrameRenderer {
             fw.f32[base + 2] = o[2];
           }
     }
-    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? groups : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), vdbFrameBeamScale(s as VDBFrameInternalSettings)]);
+    fw.set(U, 0, "spectral", [spectral ? 1 : 0, spectral ? groups : 0, vdbFrameMsExitCode((s as VDBFrameInternalSettings).msExit), vdbFrameBeamStrength(s as VDBFrameInternalSettings, this.#beamExtinction(s))]);
     fw.set(U, 0, "gridLayout", [count, resolution, vdbFrameAtlasLayout(resolution, resolution, resolution * cascades).columns, shadowSlots]);
     fw.set(U, 0, "lighting", [ms, twoSided ? 1 : 0, count > 0 ? 1 : 0, diffusion ? 1 : 0]);
     fw.set(U, 0, "framePhase", phase);
@@ -1004,6 +1004,7 @@ class FrameRenderer implements VDBFrameRenderer {
     if (!transmittance) return { count, drawGrid, drawTransmittance: false, drawEnvironmentGrid: false, scattering: "none", groups };
     // K6.3: the scattered-light term of the slots ('mlp', 'multi-scale' as a pipeline key; two-sided, octaves uniforms)
     // K7.4a / K7.4a-3: spectral 'mlp' and 'multi-scale' run per channel
+    this.#beamExtinction(s); // K7.4b-a6: the lookup's strength follows the frame's extinction
     const scattering = count > 0 ? this.#scattering.kind(s, this.mlp) : "none";
     const last = Math.max(0, count - 1);
     const plan =
@@ -1027,7 +1028,7 @@ class FrameRenderer implements VDBFrameRenderer {
         : { kind: scattering, signature: [] };
     // K6.Q1: the shadowed ambient's pairs and directions
     // K7.15: whether the sky up / down marches run (his frameSkyMarch is in his signature too)
-    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole, vdbFrameBeamScale(s as VDBFrameInternalSettings), vdbFrameBeamWord(s as VDBFrameInternalSettings)]; // K7.4b-a: the march total (K7.4b-a3: its strength and ramp)
+    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole, vdbFrameBeamStrength(s as VDBFrameInternalSettings, this.#beamExtinction(s)), vdbFrameBeamWord(s as VDBFrameInternalSettings)]; // K7.4b-a: the march total (K7.4b-a3: its strength and ramp)
     for (let i = 0; i < shadowSlots; i++) signature.push(...lights.sorted[i]!.slice(0, 4));
     // K6.5b: the slot lights' occluder maps (view, matrices, bias, flags, revision); a map without a revision changes
     // every update
@@ -1823,6 +1824,20 @@ class FrameRenderer implements VDBFrameRenderer {
   }
 
   // ---------------------------------------------------------------- lifecycle
+
+  /**
+   * K7.4b-a6: the largest extinction of the frame's volumes (times their largest channel scale when spectral): what
+   * `diffusionBeamThin` scales the beam strength by. Also handed to the scattering planner (the 'multi-scale' lookup's strength).
+   */
+  #beamExtinction(s: VDBFrameSettings): number {
+    let e = 0;
+    for (const v of this.#volumes) {
+      const p = v.params;
+      e = Math.max(e, p.extinction * (s.spectral ? Math.max(p.extinctionScale[0], p.extinctionScale[1], p.extinctionScale[2]) : 1));
+    }
+    this.#scattering.beamExtinction = e;
+    return e;
+  }
 
   #warnOnce(key: string, message: string): void {
     if (this.#warned.has(key)) return;

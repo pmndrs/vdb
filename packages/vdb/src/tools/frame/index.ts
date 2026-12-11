@@ -261,6 +261,30 @@ export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, num
   if (typeof beam === "number") return [beam, VDB_FRAME_BEAM_RAMP, 1];
   return [beam.scale ?? 1, beam.ramp ?? VDB_FRAME_BEAM_RAMP, beam.top ?? 1];
 }
+/**
+ * K7.4b-a6 (internal `diffusionBeamThin` / `diffusionBeamThick`): the beam strength by the medium's optical size. The 1D
+ * slab model has no far side, so a thin medium (extinction across the box E of 20) leaks light the model keeps (+14 ... +32 % on
+ * the thin bunnies) where a thick one (E 100) does not. strength = base · (thin + (1 − thin) · smoothstep(0.2 · thick, thick, E));
+ * `thin` 1 = off (byte-identical). E is the largest extinction of the frame's volumes (times their largest channel scale).
+ */
+export function vdbFrameBeamStrengthByExtinction(base: number, thin: number, thick: number, extinction: number): number {
+  if (!(base > 0) || thin >= 1) return base;
+  const lo = 0.2 * thick;
+  const u = Math.min(Math.max((extinction - lo) / Math.max(thick - lo, 1e-6), 0), 1);
+  return base * (thin + (1 - thin) * u * u * (3 - 2 * u));
+}
+/**
+ * K7.4b-a6: the beam parameters as the 'multi-scale' params word stores them: strength x 512 (11 bits, at most 4; 1 stays
+ * exact), ramp x 128 (7 bits; 0.25 = the default code 0), top x 32 (5 bits). The march's word holds them as floats; the
+ * multi-scale lookup reads the quantized values, so its twin must too (a5's 0.7 / 0.01 / 0.4 read 0.6992 / 0.0078 / 0.40625).
+ */
+export function vdbFrameBeamParamsQuantized(beam: VDBFrameBeam | undefined): [number, number, number] {
+  const [scale, ramp, top] = vdbFrameBeamParams(beam);
+  const sc = scale > 0 && scale !== 1 ? Math.min(2047, Math.max(1, Math.round(scale * 512))) / 512 : scale;
+  const rc = ramp !== VDB_FRAME_BEAM_RAMP ? Math.min(127, Math.max(1, Math.round(ramp * 128))) / 128 : ramp;
+  const tc = vdbFrameBeamTopCode(top);
+  return [sc, rc, tc > 0 ? tc / 32 : 1];
+}
 /** K7.4b-a4: the ramp top's code the shaders read (x 32, 1..31; 0 = top 1). */
 export function vdbFrameBeamTopCode(top: number | undefined): number {
   const c = Math.min(32, Math.max(1, Math.round((top ?? 1) * 32)));

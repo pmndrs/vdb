@@ -329,6 +329,16 @@ const BEAM_MARCH_ROWS: [string, string, string, boolean][] = [
   ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "none", false],
   ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "beam-ramp", true],
   ["K7.4b-a3 spectral ramp 0.25 scale 0.5", "?probe=frame&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5&spectral=1", "wgsl-beam-ramp", true],
+  ["K7.4b-a5 grey flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7", "none", false],
+  ["K7.4b-a5 grey flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7", "beam-top", true],
+  ["K7.4b-a5 grey flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7", "wgsl-beam-top", true],
+  ["K7.4b-a5 spectral flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7&spectral=1", "none", false],
+  ["K7.4b-a5 spectral flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7&spectral=1", "beam-top", true],
+  ["K7.4b-a5 spectral flat weight (top 0.4, scale 0.7), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7&spectral=1", "wgsl-beam-top", true],
+  ["K7.4b-a6 grey beam strength by extinction (thin 0.6, thick 10), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.8&beamThin=0.6&beamThick=10", "none", false],
+  ["K7.4b-a6 grey beam strength by extinction (thin 0.6, thick 10), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.8&beamThin=0.6&beamThick=10", "beam-thin", true],
+  ["K7.4b-a6 spectral beam strength by extinction (thin 0.6, thick 10), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.8&beamThin=0.6&beamThick=10&spectral=1", "none", false],
+  ["K7.4b-a6 spectral beam strength by extinction (thin 0.6, thick 10), albedo 0.9", "?probe=frame&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.8&beamThin=0.6&beamThick=10&spectral=1", "beam-thin", true],
 ];
 for (const [label, query, mutate, fails] of BEAM_MARCH_ROWS) {
   test(`${label} probe: 'frame' transmittance, diffusion + beam, ${query}, mutate=${mutate}: ${fails ? "fails" : "GPU = twin"}`, async ({ page }) => {
@@ -472,6 +482,30 @@ const K64_PROBES: { name: string; query: string; keys: K64Key[]; mutations: Reco
     query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.7&beam=1&beamRamp=0.25&beamScale=0.5",
     keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
     mutations: { "ms-beam-ramp": "transmittanceStats", "wgsl-ms-beam-ramp": "transmittanceStats" },
+  },
+  {
+    name: "frame, 'multi-scale' + beam, albedo 0.9, flat weight top 0.4, scale 0.7 (K7.4b-a5)",
+    query: "?probe=frame&ms=multi-scale&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "beam-top": "transmittanceStats" },
+  },
+  {
+    name: "frame spectral, 'multi-scale' + beam, albedo 0.9, flat weight top 0.4, scale 0.7 (K7.4b-a5)",
+    query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.7",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "beam-top": "transmittanceStats" },
+  },
+  {
+    name: "frame, 'multi-scale' + beam, albedo 0.9, strength by extinction (thin 0.6, thick 10), lookup factor 1.3 (K7.4b-a6)",
+    query: "?probe=frame&ms=multi-scale&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.8&beamThin=0.6&beamThick=10&beamMs=1.3",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "beam-thin": "transmittanceStats", "beam-ms": "transmittanceStats" },
+  },
+  {
+    name: "frame spectral, 'multi-scale' + beam, albedo 0.9, strength by extinction (thin 0.6, thick 10), lookup factor 1.3 (K7.4b-a6)",
+    query: "?probe=frame&spectral=1&ms=multi-scale&albedo=0.9&beam=1&beamRamp=0.01&beamTop=0.4&beamScale=0.8&beamThin=0.6&beamThick=10&beamMs=1.3",
+    keys: ["gridStats", "mipStats", "transmittanceStats", "stats"],
+    mutations: { "beam-thin": "transmittanceStats", "beam-ms": "transmittanceStats" },
   },
   { name: "frame spectral, 'multi-scale' σ = 2^k, edge clamp, sparse, two groups, occluder maps (K7.4a-3)", query: "?probe=frame&spectral=1&ms=multi-scale&sigma=paper&edge=clamp&source=sparse&groups=2&occluders=1", keys: ["gridStats", "mipStats", "transmittanceStats", "stats"], mutations: { "ms-sigma": "transmittanceStats", "ms-edge": "mipStats", "occluder-scattered": "transmittanceStats" } },
   // K6.Nb2: the spectral evaluator's phase inputs (the green channel's lobes, as grey)
