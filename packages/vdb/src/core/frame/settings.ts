@@ -262,31 +262,30 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
   diffusionBeam: boolean;
   /**
    * K7.4b-a3 (internal): the beam term's strength, a factor on `vdbFrameDiffusionBeam` in every use (march, 'volume'
-   * shadow march, 'multi-scale' lookup). Default 1 (the K7.4b-a1 term, byte-identical). 0 or `diffusionBeam: false` is off.
+   * shadow march, 'multi-scale' lookup). Default 0.7 since K7.4b-a7 (D59; 1 was the K7.4b-a1 term). 0 or `diffusionBeam: false` is off.
    */
   diffusionBeamScale: number;
   /**
    * K7.4b-a3 (internal): where the beam's weight ramp starts, in q = sigma_tr / sigma_t: the weight is
-   * smoothstep(ramp, 1, q). Default 0.25 since D54 (0.75, the K7.4b-a1 term, before). A lower start lets the beam act at mid albedo (0.7-0.8),
+   * smoothstep(ramp, 1, q). Default 0.01 since K7.4b-a7 (D59; 0.25 since D54, 0.75 the K7.4b-a1 term). A lower start lets the beam act at mid albedo (0.7-0.8),
    * where his total adds nothing at depth either; albedo 1 (q = 0) stays 0 for any ramp above 0. Quantized to 1/128.
    */
   diffusionBeamRamp: number;
   /**
    * K7.4b-a4 (internal): where the beam's weight ramp ends, in q = sigma_tr / sigma_t: the weight is
-   * smoothstep(ramp, top, q). Default 1 (the K7.4b-a3 ramp, byte-identical). A top below 1 lets the beam reach its full
+   * smoothstep(ramp, top, q). Default 0.4 since K7.4b-a7 (D59; 1 was the K7.4b-a3 ramp). A top below 1 lets the beam reach its full
    * strength at mid and high albedo (q 0.4 at albedo 0.9), with `diffusionBeamScale` as the strength there. Quantized to 1/32.
    */
   diffusionBeamTop: number;
   /**
    * K7.4b-a6 (internal): the beam strength's factor for thin media: strength x (thin + (1 - thin) x smoothstep(0.2 x thick,
-   * thick, E)), E the largest extinction of the frame's volumes (x their largest channel scale when spectral). Default 1 =
-   * off (byte-identical). Thin and HG media (extinction 20) overshoot at the strength the thick bunny (extinction 100) wants.
+   * thick, E)), E the largest extinction of the frame's volumes (x their largest channel scale when spectral). Default 0.75 since K7.4b-a7 (D59; 1 = off). Thin and HG media (extinction 20) overshoot at the strength the thick bunny (extinction 100) wants.
    */
   diffusionBeamThin: number;
   /** K7.4b-a6 (internal): the extinction at which the thin factor ends (default 100, his default extinction). */
   diffusionBeamThick: number;
   /**
-   * K7.4b-a6 (internal): a further factor on the beam strength in the 'multi-scale' lookup only (default 1, byte-identical). The
+   * K7.4b-a6 (internal): a further factor on the beam strength in the 'multi-scale' lookup only (default 1.3 since K7.4b-a7, D59; 1 = off). The
    * lookup is more negative than the march at albedo 0.5 once the march's strength is raised, so it can take its own.
    */
   diffusionBeamMs: number;
@@ -294,25 +293,25 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
 
 /** The ramp start the shaders read (camera.w, units of 1/128): 32 = 0.25 (D54), 96 = 0.75. */
 export function vdbFrameBeamRampCode(s: { diffusionBeamRamp?: number }): number {
-  const r = s.diffusionBeamRamp ?? 0.25;
+  const r = s.diffusionBeamRamp ?? 0.01;
   return Math.min(127, Math.max(1, Math.round(r * 128)));
 }
 
 /** The ramp word the march shaders read (camera.w): the ramp code plus 128 x the top code (K7.4b-a4; 0 = top 1, the plain ramp code). */
 export function vdbFrameBeamWord(s: { diffusionBeamRamp?: number; diffusionBeamTop?: number }): number {
-  const c = Math.min(32, Math.max(1, Math.round((s.diffusionBeamTop ?? 1) * 32)));
+  const c = Math.min(32, Math.max(1, Math.round((s.diffusionBeamTop ?? 0.4) * 32)));
   return vdbFrameBeamRampCode(s) + (c === 32 ? 0 : 128 * c);
 }
 
 /** K7.4b-a6: the strength the shaders read for a frame whose largest extinction is `extinction` (see `diffusionBeamThin`). */
 export function vdbFrameBeamStrength(s: Pick<VDBFrameInternalSettings, "diffusionBeam"> & { diffusionBeamScale?: number; diffusionBeamThin?: number; diffusionBeamThick?: number }, extinction: number): number {
-  return vdbFrameBeamStrengthByExtinction(vdbFrameBeamScale(s), s.diffusionBeamThin ?? 1, s.diffusionBeamThick ?? 100, extinction);
+  return vdbFrameBeamStrengthByExtinction(vdbFrameBeamScale(s), s.diffusionBeamThin ?? 0.75, s.diffusionBeamThick ?? 100, extinction);
 }
 
 /** The beam term's factor the shaders read: 0 off, else `diffusionBeamScale` (K7.4b-a3). */
 export function vdbFrameBeamScale(s: Pick<VDBFrameInternalSettings, "diffusionBeam"> & { diffusionBeamScale?: number }): number {
   if (!s.diffusionBeam) return 0;
-  const c = s.diffusionBeamScale ?? 1;
+  const c = s.diffusionBeamScale ?? 0.7;
   return c > 0 ? c : 0;
 }
 
@@ -373,12 +372,12 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     densityFilter: "auto",
     msExit: "isotropic",
     diffusionBeam: true,
-    diffusionBeamScale: 1,
-    diffusionBeamRamp: 0.25,
-    diffusionBeamTop: 1,
-    diffusionBeamThin: 1,
+    diffusionBeamScale: 0.7,
+    diffusionBeamRamp: 0.01,
+    diffusionBeamTop: 0.4,
+    diffusionBeamThin: 0.75,
     diffusionBeamThick: 100,
-    diffusionBeamMs: 1,
+    diffusionBeamMs: 1.3,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,

@@ -1572,3 +1572,8 @@ From v1; details in docs/archive/handoffs/.
 - K7.4b-a6: a base 'frame' row at grid 64 near 0 % can be a cancellation (absorbing bunny +0.6 % there, +19.9 % at grid 128): judge a beam
   change on 'volume' and grid-128 rows first, then say what the 64 grid does (`shadowRes=128` in `reference-report.mjs --query`; the
   references are reused, 12 groups x 3 rows take ~2 min on Metal).
+- K7.4b-a7 (D59): the diffusion beam's defaults are scale 0.7, top 0.4, ramp 0.01, thin 0.75, ms 1.3. A test or k6-core row that pins an
+  older beam rule passes ALL of them (`beamTop=1&beamThin=1&beamMs=1` with `beamRamp` / `beamScale`): the `beam-ramp` mutation
+  (twins keep ramp 0.75) is degenerate above the new top 0.4 and stops failing. k6-core's `?beam=` still defaults to OFF; its
+  `?beamScale=` etc. default to the library's. Of the 95 k6-frames only 4 move (albedo < 1 with diffusion-class scattering);
+  the K3.9 and demo goldens do not run the beam at albedo < 1, so no Docker retake was needed.

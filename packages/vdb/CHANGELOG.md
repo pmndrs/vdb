@@ -8,6 +8,21 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Breaking (defaults and outputs that change)
 
+- Froxel renderer: the diffusion beam's defaults change (internal settings; K7.4b-a7, D59, #25): `diffusionBeamScale` 0.7
+  (was 1), `diffusionBeamTop` 0.4 (1), `diffusionBeamRamp` 0.01 (0.25), `diffusionBeamThin` 0.75 (1, new in K7.4b-a6) and
+  `diffusionBeamMs` 1.3 (1, new in K7.4b-a6; the 'multi-scale' lookup only). The beam now acts at a flat weight from any
+  albedo below 1 instead of ramping up with the albedo, and weaker on thin media (extinction below 100). Frames move only
+  where diffusion, `'multi-scale'` or (in 'volume' lighting) `'neural'` runs on a medium with albedo below 1, in both
+  lightings, grey and spectral; albedo-1 media and every other mode are byte-identical (95 regression frames: 4 moved,
+  the three absorbing-bunny scenes by at most 8/255 and the spectral dark-smoke medium by 55/255 on 3 % of its pixels).
+  Against the multiple-scattering reference (Metal, 160x90, grid 128): the absorbing bunny at albedo 0.5 / 0.7 / 0.8 / 0.9
+  goes from +20 / +1 / -33 / -65 % to -0.3 / +0.1 / -1.2 / -5.4 % ('frame' diffusion; 'volume' ms on: +24 / +4 / -31 / -64
+  to +3 / +3.5 / +2 / -2.7 %); thin and HG media (extinction 20) from -46 .. -50 % to -6 .. +4 %; spectral smoke from
+  -47 / -54 % to +4.5 / -6 %. Costs: at the default shadow grid 64, 'frame' diffusion at albedo 0.5 goes from +0.6 to
+  -16.8 % (the old beam cancelled the 64 grid's darkened direct light; grid 128 is -0.3 %), haze stays low (-56 to -43 %)
+  and the extinction-100 HG bunny reads +12 % over. For the previous term set `diffusionBeamScale = 1`, `diffusionBeamRamp
+  = 0.25`, `diffusionBeamTop = 1`, `diffusionBeamThin = 1`, `diffusionBeamMs = 1` on `renderer.settings` (internal: set
+  them through a cast).
 - Froxel renderer: the diffusion beam's weight now starts at q = 0.25 instead of 0.75 (internal `diffusionBeamRamp`, default
   0.25; K7.4b-a3, D54), so the beam acts from albedo about 0.4 up instead of about 0.65. On the bunny (extinction 100, sun) the
   bias against the multiple-scattering reference goes from −58 % to +4 % at albedo 0.7 and from −60 % to −30 % at 0.8
