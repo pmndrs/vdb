@@ -389,14 +389,18 @@ fn vdbFrameShadowTransmittance(depths: vec3f, multipleScattering: f32, octaves: 
 // K7.4b-a (V320, internal diffusionBeam): the beam term of the 1D diffusion total, the scattered fluence of the
 // particular solution p * beam with a Robin boundary, from the path depths (extinction x, effective e, reduced r); per
 // unit of extinction q = e / x, a the absorption, t = a + r / x, s = 1 - a; p = 3 t s / (q^2 - 1),
-// p (exp(-x) - K exp(-q x)), K = (1 + 2 / 3t) / (1 + 2q / 3t); weighted by smoothstep(0.75, 1, q) (0 at albedo 1)
-fn vdbFrameDiffusionBeam(depths: vec3f, ramp: f32) -> f32 {
+// p (exp(-x) - K exp(-q x)), K = (1 + 2 / 3t) / (1 + 2q / 3t); weighted by smoothstep(ramp, top, q) (0 at albedo 1)
+fn vdbFrameDiffusionBeam(depths: vec3f, rampWord: f32) -> f32 {
   let x = depths.x;
   if (!(x > 1e-4)) {
     return 0.0;
   }
+  // K7.4b-a4: rampWord = ramp + top code (an integer, 0 = top 1); the ramp's top is code / 32
+  let tc = floor(rampWord);
+  let ramp = rampWord - tc;
+  let top = select(1.0, tc * 0.03125, tc > 0.0);
   let q0 = depths.y / x;
-  let u = clamp((q0 - ramp) / (1.0 - ramp), 0.0, 1.0);
+  let u = clamp((q0 - ramp) / max(top - ramp, 0.001), 0.0, 1.0);
   let w = u * u * (3.0 - 2.0 * u);
   if (!(w > 0.0)) {
     return 0.0;

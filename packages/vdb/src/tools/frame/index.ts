@@ -253,13 +253,18 @@ export function vdbFrameShadowMarchDepth(depths: Vec3, multipleScattering: numbe
 const VDB_FRAME_BEAM_RAMP = 0.25;
 
 /** K7.4b-a3: the beam setting of the twins: off / on, a strength, or a strength and the start `ramp` of the q weight (default 0.25 since D54). */
-export type VDBFrameBeam = boolean | number | { scale?: number; ramp?: number };
-/** K7.4b-a3: [strength, ramp start] of a {@link VDBFrameBeam} (strength 0 = off). */
-export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, number] {
-  if (beam === true) return [1, VDB_FRAME_BEAM_RAMP];
-  if (!beam) return [0, VDB_FRAME_BEAM_RAMP];
-  if (typeof beam === "number") return [beam, VDB_FRAME_BEAM_RAMP];
-  return [beam.scale ?? 1, beam.ramp ?? VDB_FRAME_BEAM_RAMP];
+export type VDBFrameBeam = boolean | number | { scale?: number; ramp?: number; top?: number };
+/** K7.4b-a3: [strength, ramp start, ramp top] of a {@link VDBFrameBeam} (strength 0 = off; top 1 = the K7.4b-a3 ramp, K7.4b-a4). */
+export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, number, number] {
+  if (beam === true) return [1, VDB_FRAME_BEAM_RAMP, 1];
+  if (!beam) return [0, VDB_FRAME_BEAM_RAMP, 1];
+  if (typeof beam === "number") return [beam, VDB_FRAME_BEAM_RAMP, 1];
+  return [beam.scale ?? 1, beam.ramp ?? VDB_FRAME_BEAM_RAMP, beam.top ?? 1];
+}
+/** K7.4b-a4: the ramp top's code the shaders read (x 32, 1..31; 0 = top 1). */
+export function vdbFrameBeamTopCode(top: number | undefined): number {
+  const c = Math.min(32, Math.max(1, Math.round((top ?? 1) * 32)));
+  return c === 32 ? 0 : c;
 }
 
 /**
@@ -271,11 +276,14 @@ export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, num
  * smoothstep(ramp, 1, q) (ramp 0.25 by default since D54; 0.75 before), so it acts only where his total adds little or nothing (V228: q ≥ 1 adds nothing) and is 0
  * at albedo 1 (q = 0). q within 0.01 of 1 is moved to 1.01 (as 'two-sided' moves k).
  */
-export function vdbFrameDiffusionBeam(depths: Vec3, ramp = VDB_FRAME_BEAM_RAMP): number {
+export function vdbFrameDiffusionBeam(depths: Vec3, ramp = VDB_FRAME_BEAM_RAMP, top = 1): number {
   const x = depths[0];
   if (!(x > 1e-4)) return 0;
   const q0 = depths[1] / x;
-  const u = Math.min(Math.max((q0 - ramp) / (1 - ramp), 0), 1);
+  // K7.4b-a4: the weight reaches 1 at q = `top` (quantized to 1/32; top 1 = the K7.4b-a3 term)
+  const tc = vdbFrameBeamTopCode(top);
+  const topQ = tc > 0 ? tc / 32 : 1;
+  const u = Math.min(Math.max((q0 - ramp) / Math.max(topQ - ramp, 0.001), 0), 1);
   const w = u * u * (3 - 2 * u);
   if (!(w > 0)) return 0;
   const q = Math.abs(1 - q0) < 0.01 ? 1.01 : q0;
@@ -297,8 +305,8 @@ export function vdbFrameShadowTransmittance(depths: Vec3, multipleScattering: nu
   if (octaves[0] > 0) return [direct, 1 / (depths[0] + 1)];
   const total = Math.exp(-vdbFrameShadowDepth(depths, multipleScattering));
   // K7.4b-a3: `beam` a number is the strength (true = 1); an object also moves the ramp's start
-  const [scale, ramp] = vdbFrameBeamParams(beam);
-  return [direct, scale > 0 && multipleScattering > 0 ? Math.max(total, direct + scale * vdbFrameDiffusionBeam(depths, ramp)) : total];
+  const [scale, ramp, top] = vdbFrameBeamParams(beam);
+  return [direct, scale > 0 && multipleScattering > 0 ? Math.max(total, direct + scale * vdbFrameDiffusionBeam(depths, ramp, top)) : total];
 }
 
 /** frameShadowOpticalDepth: the optical depth back from the octave shadow value 1 / (1 + τ). */

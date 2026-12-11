@@ -269,12 +269,24 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * where his total adds nothing at depth either; albedo 1 (q = 0) stays 0 for any ramp above 0. Quantized to 1/128.
    */
   diffusionBeamRamp: number;
+  /**
+   * K7.4b-a4 (internal): where the beam's weight ramp ends, in q = sigma_tr / sigma_t: the weight is
+   * smoothstep(ramp, top, q). Default 1 (the K7.4b-a3 ramp, byte-identical). A top below 1 lets the beam reach its full
+   * strength at mid and high albedo (q 0.4 at albedo 0.9), with `diffusionBeamScale` as the strength there. Quantized to 1/32.
+   */
+  diffusionBeamTop: number;
 }
 
 /** The ramp start the shaders read (camera.w, units of 1/128): 32 = 0.25 (D54), 96 = 0.75. */
 export function vdbFrameBeamRampCode(s: { diffusionBeamRamp?: number }): number {
   const r = s.diffusionBeamRamp ?? 0.25;
   return Math.min(127, Math.max(1, Math.round(r * 128)));
+}
+
+/** The ramp word the march shaders read (camera.w): the ramp code plus 128 x the top code (K7.4b-a4; 0 = top 1, the plain ramp code). */
+export function vdbFrameBeamWord(s: { diffusionBeamRamp?: number; diffusionBeamTop?: number }): number {
+  const c = Math.min(32, Math.max(1, Math.round((s.diffusionBeamTop ?? 1) * 32)));
+  return vdbFrameBeamRampCode(s) + (c === 32 ? 0 : 128 * c);
 }
 
 /** The beam term's factor the shaders read: 0 off, else `diffusionBeamScale` (K7.4b-a3). */
@@ -343,6 +355,7 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     diffusionBeam: true,
     diffusionBeamScale: 1,
     diffusionBeamRamp: 0.25,
+    diffusionBeamTop: 1,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,

@@ -378,8 +378,8 @@ export function vdbFrameMultiScaleLight(
   const total = g > 0 ? Math.min(depths[0], depths[1] + Math.log(depths[2] * 0.75 + 1)) : depths[0];
   const scattered = Math.max(Math.exp(-total) - Math.exp(-depths[0]), 0);
   // K7.4b-a2: the march's total = max(his total, direct + beam), so the scattered light is at least the beam
-  const [bs, ramp] = vdbFrameBeamParams(grid.beam); // K7.4b-a3: a number is the strength
-  return bs > 0 && g > 0 ? Math.max(scattered, bs * vdbFrameDiffusionBeam(depths, ramp)) : scattered;
+  const [bs, ramp, beamTop] = vdbFrameBeamParams(grid.beam); // K7.4b-a3: a number is the strength
+  return bs > 0 && g > 0 ? Math.max(scattered, bs * vdbFrameDiffusionBeam(depths, ramp, beamTop)) : scattered;
 }
 
 /**

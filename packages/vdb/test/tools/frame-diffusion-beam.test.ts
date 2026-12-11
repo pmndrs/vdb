@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  vdbFrameBeamTopCode,
   vdbFrameDiffusionBeam,
   vdbFrameMultiScaleLight,
   vdbFrameSpectralMultiScaleLight,
@@ -209,5 +210,26 @@ describe("K7.4b-a3 beam strength and ramp (internal diffusionBeamScale / diffusi
     expect(vdbFrameDiffusionBeam(mid, 0.5)).toBeGreaterThan(0);
     // albedo 1 (q = 0): off for every ramp above 0
     expect(vdbFrameDiffusionBeam(depthsAt(2, 1, DUAL), 0.25)).toBe(0);
+  });
+
+  it("K7.4b-a4: the top ends the weight ramp earlier (full weight from q = top); top 1 is the K7.4b-a3 term; albedo 1 stays off", () => {
+    for (const a of [0.5, 0.7, 0.8, 0.9]) {
+      const d = depthsAt(2, a, DUAL);
+      const q = d[1] / d[0];
+      const plain = vdbFrameDiffusionBeam(d);
+      expect(vdbFrameDiffusionBeam(d, 0.25, 1)).toBe(plain);
+      const u = Math.min(Math.max((q - 0.25) / (0.5 - 0.25), 0), 1);
+      const w = (v: number) => v * v * (3 - 2 * v);
+      const u1 = Math.min(Math.max((q - 0.25) / 0.75, 0), 1);
+      // the weight is the only change: the beam without the ramp is the same, so the ratio is the weight ratio
+      expect(vdbFrameDiffusionBeam(d, 0.25, 0.5) * w(u1)).toBeCloseTo(plain * w(u), 12);
+      expect(vdbFrameDiffusionBeam(d, 0.25, 0.5)).toBeGreaterThanOrEqual(plain);
+    }
+    expect(vdbFrameDiffusionBeam(depthsAt(2, 1, DUAL), 0.01, 0.3)).toBe(0);
+    expect(vdbFrameDiffusionBeam(depthsAt(2, 0.7, DUAL), 0.25, 1.01)).toBe(vdbFrameDiffusionBeam(depthsAt(2, 0.7, DUAL)));
+    const d = depthsAt(2, 0.8, DUAL);
+    expect(vdbFrameShadowTransmittance(d, DUAL, undefined, { scale: 1, top: 0.5 })[1]).toBeGreaterThan(vdbFrameShadowTransmittance(d, DUAL, undefined, true)[1]);
+    expect(vdbFrameBeamTopCode(1)).toBe(0);
+    expect(vdbFrameBeamTopCode(0.4)).toBe(13);
   });
 });

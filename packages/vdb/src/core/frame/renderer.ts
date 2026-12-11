@@ -83,7 +83,7 @@ import { VDB_FRAME_AMBIENT_MAX_PAIRS, vdbFrameAmbientDipoleMatrix, vdbFrameAmbie
 import { vdbFrameMlpFromNeural, type VDBFrameMlp } from "../../tools/frame/mlp.js";
 import { vdbFrameNeuralWeights } from "../../tools/frame/neural-weights.js";
 import { vdbFrameMsExitCode } from "../../tools/frame/ms-exit.js";
-import { vdbFrameBeamRampCode, vdbFrameBeamScale, vdbFrameDefaultInternalSettings, vdbFrameDensityStochastic, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
+import { vdbFrameBeamWord, vdbFrameBeamScale, vdbFrameDefaultInternalSettings, vdbFrameDensityStochastic, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
 import { vdbFrameMultipleScatteringValue, vdbFramePhaseSpectrum, vdbFramePhaseVector, type VDBFramePhaseFields } from "./phase.js";
 import {
   VDB_FRAME_GROUP,
@@ -649,7 +649,7 @@ class FrameRenderer implements VDBFrameRenderer {
     fw.set(U, 0, "jitterFade", [jitter, fade, Math.min(1, Math.max(0.01, s.temporalBlend)), useHistory ? 1 : 0]);
     // w: the frame seed of the stochastic density filter (issue #2 step 2; read only by those kernels)
     fw.set(U, 0, "flags", [Math.max(1, Math.round(s.subSteps)), s.temporal ? 1 : 0, (cam.reversedDepth ? 1 : 0) | (cam.orthographic ? 2 : 0), frame.frameId >>> 0]);
-    fw.set(U, 0, "camera", [cam.near, cam.far, 0, vdbFrameBeamRampCode(s as VDBFrameInternalSettings)]); // w: K7.4b-a3 the beam ramp start (x 128)
+    fw.set(U, 0, "camera", [cam.near, cam.far, 0, vdbFrameBeamWord(s as VDBFrameInternalSettings)]); // w: K7.4b-a4 the ramp word (+ falloff code), K7.4b-a3 the beam ramp start (x 128)
     // K6.3: octaves (count 0: off) and 'two-sided' for both lightings ('frame' rewrites lighting.xzw in #frameGrid)
     fw.set(U, 0, "octaves", vdbFrameScatteringOctaves(s));
     fw.set(U, 0, "lighting", [0, s.multipleScattering === "two-sided" ? 1 : 0, 0, 0]);
@@ -1027,7 +1027,7 @@ class FrameRenderer implements VDBFrameRenderer {
         : { kind: scattering, signature: [] };
     // K6.Q1: the shadowed ambient's pairs and directions
     // K7.15: whether the sky up / down marches run (his frameSkyMarch is in his signature too)
-    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole, vdbFrameBeamScale(s as VDBFrameInternalSettings), vdbFrameBeamRampCode(s as VDBFrameInternalSettings)]; // K7.4b-a: the march total (K7.4b-a3: its strength and ramp)
+    const signature: unknown[] = [this.#gridDraws, gt.shadow, gt.transmittance, shadowSlots, ms, ...lights.sky, lights.skyMarch, envSlot, envSlot ? env.version : -1, twoSided, ...octaves, ...plan.signature, ...lights.ambient, spectral, groups, gt.dipole, vdbFrameBeamScale(s as VDBFrameInternalSettings), vdbFrameBeamWord(s as VDBFrameInternalSettings)]; // K7.4b-a: the march total (K7.4b-a3: its strength and ramp)
     for (let i = 0; i < shadowSlots; i++) signature.push(...lights.sorted[i]!.slice(0, 4));
     // K6.5b: the slot lights' occluder maps (view, matrices, bias, flags, revision); a map without a revision changes
     // every update

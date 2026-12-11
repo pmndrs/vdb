@@ -217,6 +217,7 @@ async function main(): Promise<void> {
   // K7.4b-a3 `?beamScale=0.5`: the beam term's strength (internal diffusionBeamScale, default 1)
   if (params.has("beamScale")) Object.assign(cs, { diffusionBeamScale: Number(params.get("beamScale")) });
   if (params.has("beamRamp")) Object.assign(cs, { diffusionBeamRamp: Number(params.get("beamRamp")) });
+  if (params.has("beamTop")) Object.assign(cs, { diffusionBeamTop: Number(params.get("beamTop")) });
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

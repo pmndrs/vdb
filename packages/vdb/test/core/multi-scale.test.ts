@@ -205,11 +205,15 @@ describe("the WGSL", () => {
     expect(word({ levelOffset: 1 })).toBe(1);
     expect(word({ beam: true })).toBe(0x100);
     expect(word({ levelOffset: 1, beam: true })).toBe(0x101);
-    // K7.4b-a3: strength in bits 16..31 (x 1024; 0 = 1), ramp start in bits 9..15 (x 128; 0 = 0.25 since D54)
+    // K7.4b-a3: strength in bits 16..26 (x 512 since K7.4b-a4; 0 = 1), ramp start in bits 9..15 (x 128; 0 = 0.25 since D54)
     expect(word({ beam: { scale: 1, ramp: 0.25 } })).toBe(0x100);
     expect(word({ beam: { scale: 1, ramp: 0.75 } })).toBe(0x100 | (96 << 9));
-    expect(word({ beam: 0.5 })).toBe(0x100 | (512 << 16));
-    expect(word({ levelOffset: 1, beam: { scale: 0.5, ramp: 0.5 } })).toBe(0x101 | (64 << 9) | (512 << 16));
+    expect(word({ beam: 0.5 })).toBe(0x100 | (256 << 16));
+    expect(word({ levelOffset: 1, beam: { scale: 0.5, ramp: 0.5 } })).toBe(0x101 | (64 << 9) | (256 << 16));
+    // K7.4b-a4: the ramp top x 32 in bits 27..31 (0 = top 1)
+    expect(word({ beam: { scale: 1, top: 1 } })).toBe(0x100);
+    expect(word({ beam: { scale: 1, top: 0.5 } })).toBe((0x100 | (16 << 27)) >>> 0);
+    expect(word({ beam: { scale: 2, ramp: 0.5, top: 0.625 } })).toBe((0x100 | (64 << 9) | (1024 << 16) | (20 << 27)) >>> 0);
     expect(word({ beam: 0 })).toBe(0);
     expect(vdbFrameMultiScaleWgsl()).toContain("(ms.levelOffset & 256u) != 0u");
     expect(vdbFrameMultiScaleWgsl({ spectral: true })).toContain("vdbFrameMultiScaleBeam(vec3f(dx.x, dy.x, dz.x), vdbFrameMultiScaleBeamRamp(ms.levelOffset))");
