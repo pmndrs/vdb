@@ -46,7 +46,7 @@ import { GRID_MIP_BINDINGS, TRANSMITTANCE_MLP_BINDINGS, TRANSMITTANCE_MULTI_SCAL
 import { vdbFrameGridMipSpec } from "./kernels.js";
 import { computePipeline } from "./pipelines.js";
 import { BUFFER_USAGE, TEXTURE_USAGE, VDBRetireQueue } from "./resources.js";
-import { vdbFrameBeamRampCode, vdbFrameBeamScale, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
+import { vdbFrameBeamRampCode, vdbFrameBeamStrength, type VDBFrameInternalSettings, type VDBFrameSettings } from "./settings.js";
 
 /** K6.Nb2: the phase an `extra` network's anisotropy inputs describe (`vdbFramePhaseVector`, `vdbFramePhaseSpectrum`). */
 export interface VDBFrameMlpPhase {
@@ -126,6 +126,9 @@ export class VDBFrameScattering {
    * `'multi-scale'` → `'multi-scale'`, else `'none'` (a bad or missing network warns once and runs as 1D diffusion).
    * K7.4a / K7.4a-3: spectral runs the network and the multi-scale lookup per channel.
    */
+  /** K7.4b-a6: the frame's largest extinction (the renderer sets it before planning); `diffusionBeamThin` scales the lookup's strength by it. */
+  beamExtinction = 0;
+
   kind(settings: VDBFrameSettings, mlp: VDBFrameMlp | null): VDBFrameScatteringKernel {
     const mode = settings.multipleScattering;
     if (mode === "multi-scale") return "multi-scale";
@@ -211,7 +214,7 @@ export class VDBFrameScattering {
       // K7.4a-3 spectral: two rgb chains (extinction stack, absorption stack) instead of the grey (extinction, absorption)
       const spectral = !!settings.spectral;
       // K7.4b-a2: the beam term of the 1D diffusion total in each slot's scattered light, as the march (V320, internal diffusionBeam)
-      const beam = { scale: vdbFrameBeamScale(internal), ramp: vdbFrameBeamRampCode(internal) / 128, top: internal.diffusionBeamTop ?? 1 };
+      const beam = { scale: vdbFrameBeamStrength(internal, this.beamExtinction), ramp: vdbFrameBeamRampCode(internal) / 128, top: internal.diffusionBeamTop ?? 1 };
       const key = `${grid.resolution}:${levels}:${edge}:${levelOffset}:${spectral}`;
       if (!this.#ms || this.#msKey !== key) {
         if (this.#ms) this.#retire.retire(this.#ms);

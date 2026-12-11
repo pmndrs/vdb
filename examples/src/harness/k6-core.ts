@@ -202,6 +202,7 @@ import {
   type VDBFrameVec4,
   type WvdbDenseTexture,
   type WvdbDenseVolume,
+  vdbFrameBeamStrengthByExtinction,
 } from "../../../packages/vdb/src/tools/internal.js";
 import { synthOccluders, type SynthOccluders } from "./k6-occluders-synth.js";
 import { runRawScene, type RawSceneResult } from "./k6-raw-scene.js";
@@ -336,8 +337,17 @@ const DIFFUSION_BEAM = params.get("beam") === "1";
 const BEAM_SCALE = Number(params.get("beamScale") ?? 1);
 const BEAM_RAMP = Math.min(127, Math.max(1, Math.round(Number(params.get("beamRamp") ?? 0.25) * 128))) / 128;
 const BEAM_TOP = Number(params.get("beamTop") ?? 1); // K7.4b-a4 `?beamTop=`: the ramp top (internal diffusionBeamTop, default 1); `?mutate=beam-falloff`: the twins keep top 1
-const twinBeam = (mutate: string): boolean | { scale: number; ramp: number; top: number } => (DIFFUSION_BEAM && MUTATE !== mutate ? { scale: BEAM_SCALE, ramp: MUTATE === "beam-ramp" || MUTATE === "ms-beam-ramp" ? 0.75 : BEAM_RAMP, top: MUTATE === "beam-top" ? 1 : BEAM_TOP } : false);
-const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, diffusionBeamScale: BEAM_SCALE, diffusionBeamRamp: BEAM_RAMP, diffusionBeamTop: BEAM_TOP, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
+// K7.4b-a6 `?beamThin=` / `?beamThick=`: the strength's thin-medium factor (internal diffusionBeamThin / Thick, default 1 = off, 100);
+// the twins take the strength the renderer computes from the probe's volumes (`BEAM_E`: their largest extinction); `?mutate=beam-thin`: the twins keep the plain strength
+const BEAM_THIN = Number(params.get("beamThin") ?? 1);
+const BEAM_THICK = Number(params.get("beamThick") ?? 100);
+let BEAM_E = 0;
+const setBeamExtinction = (ps: Partial<VDBFrameVolumeParams>[]): void => {
+  BEAM_E = Math.max(...ps.map((p) => (p.extinction ?? 100) * (SPECTRAL ? Math.max(...(p.extinctionScale ?? [1, 1, 1])) : 1)));
+};
+const twinBeamScale = (): number => (MUTATE === "beam-thin" ? BEAM_SCALE : vdbFrameBeamStrengthByExtinction(BEAM_SCALE, BEAM_THIN, BEAM_THICK, BEAM_E));
+const twinBeam = (mutate: string): boolean | { scale: number; ramp: number; top: number } => (DIFFUSION_BEAM && MUTATE !== mutate ? { scale: twinBeamScale(), ramp: MUTATE === "beam-ramp" || MUTATE === "ms-beam-ramp" ? 0.75 : BEAM_RAMP, top: MUTATE === "beam-top" ? 1 : BEAM_TOP } : false);
+const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, diffusionBeamScale: BEAM_SCALE, diffusionBeamRamp: BEAM_RAMP, diffusionBeamTop: BEAM_TOP, diffusionBeamThin: BEAM_THIN, diffusionBeamThick: BEAM_THICK, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
 // K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain (`mlpFeatures`, internal). `?squash=<s>` scales the frame probes'
 // volumes by s along world y, so the last cascade gets non-cubic voxels (0.3: 1 x 1/4 x 1 of the largest side); without it
 // the probe's voxels are cubes and 'cubic' is the K6.3 chain. The twin computes the reduction from the cascade's voxel
@@ -1328,6 +1338,7 @@ async function probeFrame(device: GPUDevice): Promise<void> {
   // C: a caster that is not drawn (his collector: casters out of the view still shadow), between the sun and A; with
   // two cascades its box holds the camera, so the fine cascade around the camera is not empty
   const pC: Partial<VDBFrameVolumeParams> = { matrixWorld: squash(compose(cascades > 1 ? [1.6, 1.2, 2.4] : [0.6, 1.6, 0.4], 0.2, cascades > 1 ? [4, 2.4, 5] : [1.4, 0.5, 1.2])), extinction: 5, mipmaps: true, ...albedoParams };
+  setBeamExtinction([pA, pB, pC]);
   const a = renderer.addVolume(scene.slots[0]!, pA);
   const b = renderer.addVolume(scene.slots[1]!, pB);
   const c = renderer.addVolume(scene.slots[2]!, pC);
@@ -1792,6 +1803,7 @@ async function probeFrameSpectral(device: GPUDevice): Promise<void> {
     baseColor: [0.6, 0.9, 0.95],
     ...albedoParams,
   };
+  setBeamExtinction([pA, pB, pC]);
   const a = renderer.addVolume(scene.slots[0]!, pA);
   const b = renderer.addVolume(scene.slots[1]!, pB);
   const c = renderer.addVolume(scene.slots[2]!, pC);
