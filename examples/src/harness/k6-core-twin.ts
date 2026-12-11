@@ -132,6 +132,9 @@ export type TwinMutation =
   // K7.4b-a3: the twins keep the default beam ramp (0.75)
   | "beam-ramp"
   | "ms-beam-ramp"
+  // K7.4b-a4: the twins keep the ramp top 1; the kernels ignore the top code (march and lookup)
+  | "beam-top"
+  | "wgsl-beam-top"
   | "wgsl-beam-ramp"
   | "wgsl-ms-beam-ramp"
   // K7.4a-3 spectral 'multi-scale': the twin feeds every channel's lookup the green channel's levels (a grey lookup)
