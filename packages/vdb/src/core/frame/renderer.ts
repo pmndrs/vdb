@@ -156,8 +156,11 @@ export interface VDBFrameRenderer {
   /**
    * Records the frame's kernels into the host's encoder (one update per submitted encoder). `froxels: false` keeps the
    * last froxels (no froxel work; the composite reads them again). `timestampWrites` brackets every kernel the update
-   * records: `beginningOfPassWriteIndex` is written before the first and `endOfPassWriteIndex` after the last (two empty
-   * compute passes carry them, so the bracket holds whatever the update records).
+   * records: `beginningOfPassWriteIndex` is written at the start of the first compute pass the update opens and
+   * `endOfPassWriteIndex` at the end of every pass it opens (the last pass's write is the one that stays; #84). An update
+   * that opens no pass (nothing to draw) writes two empty passes instead, which Chrome 159 may leave at 0. The WebGPU
+   * spec does not order timestamps across passes: on a browser that overlaps independent passes the span is the
+   * first pass's start to the last pass's end, which can include idle time.
    */
   update(encoder: GPUCommandEncoder, frame: VDBFrameInput, options?: VDBFrameUpdateOptions): VDBFrameUpdate;
   render(encoder: GPUCommandEncoder, targets: VDBFrameTargets): void;
@@ -458,9 +461,39 @@ class FrameRenderer implements VDBFrameRenderer {
 
   update(encoder: GPUCommandEncoder, frame: VDBFrameInput, options: VDBFrameUpdateOptions = {}): VDBFrameUpdate {
     const t = options.timestampWrites;
-    if (t && t.beginningOfPassWriteIndex !== undefined) encoder.beginComputePass({ label: `${this.#label} begin`, timestampWrites: { querySet: t.querySet, beginningOfPassWriteIndex: t.beginningOfPassWriteIndex } }).end();
-    const u = this.#update(encoder, frame, options);
-    if (t && t.endOfPassWriteIndex !== undefined) encoder.beginComputePass({ label: `${this.#label} end`, timestampWrites: { querySet: t.querySet, endOfPassWriteIndex: t.endOfPassWriteIndex } }).end();
+    if (!t || (t.beginningOfPassWriteIndex === undefined && t.endOfPassWriteIndex === undefined)) return this.#update(encoder, frame, options);
+    // #84: the writes ride on the update's own compute passes (Chrome 159 zeroes or reorders empty bracket passes). The
+    // first pass carries the beginning write; EVERY pass carries the end write, so the last pass's value is the one that
+    // stays (a query index may be written in several passes of one encoder).
+    let passes = 0;
+    let begun = false;
+    const wrapped = new Proxy(encoder, {
+      get: (target, prop) => {
+        if (prop !== "beginComputePass") {
+          const v = Reflect.get(target, prop, target) as unknown;
+          return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+        }
+        return (desc?: GPUComputePassDescriptor) => {
+          passes++;
+          // a pass with its own timestamp writes keeps them (one pass writes into one query set)
+          if (desc?.timestampWrites) return encoder.beginComputePass(desc);
+          const writes: GPUComputePassTimestampWrites = { querySet: t.querySet };
+          if (!begun && t.beginningOfPassWriteIndex !== undefined) {
+            writes.beginningOfPassWriteIndex = t.beginningOfPassWriteIndex;
+            begun = true;
+          }
+          if (t.endOfPassWriteIndex !== undefined) writes.endOfPassWriteIndex = t.endOfPassWriteIndex;
+          return encoder.beginComputePass({ ...desc, timestampWrites: writes });
+        };
+      },
+    }) as GPUCommandEncoder;
+    const u = this.#update(wrapped, frame, options);
+    // no kernel pass at all (nothing to draw): fall back to two empty passes, which Chrome 159 may leave unwritten
+    // or unordered; `gpuFrameMs` of such a frame is not meaningful
+    if (passes === 0) {
+      if (t.beginningOfPassWriteIndex !== undefined) encoder.beginComputePass({ label: `${this.#label} begin`, timestampWrites: { querySet: t.querySet, beginningOfPassWriteIndex: t.beginningOfPassWriteIndex } }).end();
+      if (t.endOfPassWriteIndex !== undefined) encoder.beginComputePass({ label: `${this.#label} end`, timestampWrites: { querySet: t.querySet, endOfPassWriteIndex: t.endOfPassWriteIndex } }).end();
+    }
     return u;
   }
 

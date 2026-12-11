@@ -720,3 +720,66 @@ describe("#4 (D49): the density filter defaults to stochastic while temporal is 
     expect(g.every((l) => l.includes("stochastic density") === stochastic)).toBe(true);
   });
 });
+
+// #84: the update's timestamp writes ride on its own compute passes (empty bracket passes read 0 on Chrome 159)
+describe("update timestampWrites (#84)", () => {
+  const querySet = { label: "qs" } as unknown as GPUQuerySet;
+  function recordPasses(t: ReturnType<typeof setup>, run: () => void, timestamps: { beginningOfPassWriteIndex?: number; endOfPassWriteIndex?: number } | null) {
+    void timestamps;
+    const proto = Object.getPrototypeOf(t.device.createCommandEncoder()) as Record<string, (...a: unknown[]) => unknown>;
+    const orig = proto.beginComputePass!;
+    const seen: (GPUComputePassDescriptor | undefined)[] = [];
+    proto.beginComputePass = function (this: object, desc?: GPUComputePassDescriptor) {
+      seen.push(desc);
+      return orig.call(this, desc);
+    };
+    try {
+      run();
+    } finally {
+      proto.beginComputePass = orig;
+    }
+    return seen;
+  }
+  const frameOf = (t: ReturnType<typeof setup>, options: object) => {
+    const enc = t.device.createCommandEncoder();
+    t.renderer.update(enc, { frameId: 0, camera: { view: VIEW, projection: perspective(1, 1, 0.1, 100), near: 0.1, far: 100, id: 1 }, viewport: { drawingBuffer: [64, 64], canvas: [64, 64] }, lights: [SUN] }, options);
+  };
+
+  it("writes begin on the first kernel pass and end on every kernel pass (no empty bracket passes)", () => {
+    const t = setup();
+    const ts = { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 };
+    const seen = recordPasses(t, () => frameOf(t, { timestampWrites: ts }), ts);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((d) => !/ (begin|end)$/.test(d?.label ?? ""))).toBe(true);
+    expect(seen[0]!.timestampWrites).toEqual({ querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 });
+    for (const d of seen.slice(1)) expect(d!.timestampWrites).toEqual({ querySet, endOfPassWriteIndex: 1 });
+    t.renderer.dispose();
+  });
+
+  it("an end-only bracket writes no beginning", () => {
+    const t = setup();
+    const seen = recordPasses(t, () => frameOf(t, { timestampWrites: { querySet, endOfPassWriteIndex: 3 } }), null);
+    for (const d of seen) expect(d!.timestampWrites).toEqual({ querySet, endOfPassWriteIndex: 3 });
+    t.renderer.dispose();
+  });
+
+  it("no timestampWrites leaves the passes untouched", () => {
+    const t = setup();
+    const seen = recordPasses(t, () => frameOf(t, {}), null);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const d of seen) expect(d!.timestampWrites).toBeUndefined();
+    t.renderer.dispose();
+  });
+
+  it("an update with no kernel pass falls back to the two empty bracket passes", () => {
+    const t = setup();
+    t.update(); // textures exist now
+    const ts = { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 };
+    const seen = recordPasses(t, () => frameOf(t, { froxels: false, timestampWrites: ts }), ts);
+    expect(seen.map((d) => d!.timestampWrites)).toEqual([
+      { querySet, beginningOfPassWriteIndex: 0 },
+      { querySet, endOfPassWriteIndex: 1 },
+    ]);
+    t.renderer.dispose();
+  });
+});
