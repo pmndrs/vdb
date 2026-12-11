@@ -35,7 +35,7 @@
  */
 import { VDBError } from "../errors.js";
 import { USAGE, WORKGROUP_AXIS } from "./shared.js";
-import { vdbFrameBeamParams, vdbFrameBeamTopCode, type VDBFrameBeam } from "../../tools/frame/index.js";
+import { vdbFrameBeamParams, vdbFrameBeamDepthCode, vdbFrameBeamTopCode, type VDBFrameBeam } from "../../tools/frame/index.js";
 import {
   VDB_FRAME_MULTI_SCALE_DEFAULT_LEVELS,
   vdbFrameMultiScaleLayout,
@@ -630,7 +630,9 @@ export function vdbFrameMultiScaleParams(p: VDBFrameMultiScaleParams, target: Ar
   const beamCode = beamScale > 0 && beamScale !== 1 ? Math.min(2047, Math.max(1, Math.round(beamScale * 512))) : 0;
   const topCode = vdbFrameBeamTopCode(beamTop);
   const rampCode = beamRamp !== 0.25 ? Math.min(127, Math.max(1, Math.round(beamRamp * 128))) : 0;
-  u[15] = (((p.levelOffset ?? 0) & 0xff) | (beamScale > 0 ? 0x100 : 0) | (rampCode << 9) | (beamCode << 16) | (topCode << 27)) >>> 0;
+  // K7.4b-a6: bits 2..7 the depth code (the offset takes bits 0..1: 0 or 1)
+  const depthCode = vdbFrameBeamDepthCode(typeof p.beam === "object" && p.beam !== null ? p.beam.depth : 0);
+  u[15] = (((p.levelOffset ?? 0) & 3) | (depthCode << 2) | (beamScale > 0 ? 0x100 : 0) | (rampCode << 9) | (beamCode << 16) | (topCode << 27)) >>> 0;
   return target;
 }
 
@@ -651,7 +653,7 @@ struct VdbFrameMultiScale {
 fn vdbFrameMultiScaleBeamRamp(word: u32) -> f32 {
     let c = (word >> 9u) & 127u;
     // K7.4b-a4: the ramp plus the top code (bits 27..31, 0 = top 1), as the march's ramp word
-    return select(f32(c) * 0.0078125, 0.25, c == 0u) + f32(word >> 27u);
+    return select(f32(c) * 0.0078125, 0.25, c == 0u) + f32(word >> 27u) + 32.0 * f32((word >> 2u) & 63u);
 }
 fn vdbFrameMultiScaleBeamScale(word: u32) -> f32 {
     let c = f32((word >> 16u) & 2047u) / 512.0;
@@ -664,8 +666,11 @@ fn vdbFrameMultiScaleBeam(depths: vec3f, rampWord: f32) -> f32 {
     if !(x > 1e-4) {
         return 0.0;
     }
-    let tc = floor(rampWord);
-    let ramp = rampWord - tc;
+    let tw = floor(rampWord);
+    let ramp = rampWord - tw;
+    // K7.4b-a6: top code 5 bits, then the depth code (see the march's vdbFrameDiffusionBeam)
+    let tc = f32(u32(tw) & 31u);
+    let dc = f32(u32(tw) >> 5u);
     let top = select(1.0, tc * 0.03125, tc > 0.0);
     let q0 = depths.y / x;
     let u = clamp((q0 - ramp) / max(top - ramp, 0.001), 0.0, 1.0);
@@ -680,7 +685,7 @@ fn vdbFrameMultiScaleBeam(depths: vec3f, rampWord: f32) -> f32 {
     let s = max(1.0 - a, 0.0);
     let p = (3.0 * t * s) / (q * q - 1.0);
     let k = (1.0 + 2.0 / (3.0 * t)) / (1.0 + (2.0 * q) / (3.0 * t));
-    return w * max(p * (exp(-x) - k * exp(-q * x)), 0.0);
+    return select(1.0, x / (x + dc * 0.25), dc > 0.0) * w * max(p * (exp(-x) - k * exp(-q * x)), 0.0);
 }
 `;
 
@@ -738,7 +743,7 @@ fn vdbFrameMultiScaleLight3(baseE: texture_3d<f32>, baseA: texture_3d<f32>, mips
         let segment = min(scale, maxDistance - start);
         if segment > 0.0 {
             let center = world + direction * (start + segment * 0.5);
-            let read = min(k + (ms.levelOffset & 255u), top);
+            let read = min(k + (ms.levelOffset & 3u), top);
             let s0 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center);
             let s1 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center + u * scale);
             let s2 = vdbFrameMultiScaleSample3(baseE, baseA, mipsE, mipsA, smp, ms, read, center - u * scale);
@@ -858,7 +863,7 @@ fn vdbFrameMultiScaleLight(base: texture_3d<f32>, mips: texture_3d<f32>, smp: sa
         let segment = min(scale, maxDistance - start);
         if segment > 0.0 {
             let center = world + direction * (start + segment * 0.5);
-            let read = min(k + (ms.levelOffset & 255u), top);
+            let read = min(k + (ms.levelOffset & 3u), top);
             let bulk = (vdbFrameMultiScaleSample(base, mips, smp, ms, read, center)
                 + vdbFrameMultiScaleSample(base, mips, smp, ms, read, center + u * scale)
                 + vdbFrameMultiScaleSample(base, mips, smp, ms, read, center - u * scale)

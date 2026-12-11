@@ -211,7 +211,7 @@ export class VDBFrameScattering {
       // K7.4a-3 spectral: two rgb chains (extinction stack, absorption stack) instead of the grey (extinction, absorption)
       const spectral = !!settings.spectral;
       // K7.4b-a2: the beam term of the 1D diffusion total in each slot's scattered light, as the march (V320, internal diffusionBeam)
-      const beam = { scale: vdbFrameBeamScale(internal), ramp: vdbFrameBeamRampCode(internal) / 128, top: internal.diffusionBeamTop ?? 1 };
+      const beam = { scale: vdbFrameBeamScale(internal), ramp: vdbFrameBeamRampCode(internal) / 128, top: internal.diffusionBeamTop ?? 1, depth: internal.diffusionBeamDepth ?? 0 };
       const key = `${grid.resolution}:${levels}:${edge}:${levelOffset}:${spectral}`;
       if (!this.#ms || this.#msKey !== key) {
         if (this.#ms) this.#retire.retire(this.#ms);

@@ -396,8 +396,11 @@ fn vdbFrameDiffusionBeam(depths: vec3f, rampWord: f32) -> f32 {
     return 0.0;
   }
   // K7.4b-a4: rampWord = ramp + top code (an integer, 0 = top 1); the ramp's top is code / 32
-  let tc = floor(rampWord);
-  let ramp = rampWord - tc;
+  let tw = floor(rampWord);
+  let ramp = rampWord - tw;
+  // K7.4b-a6: the integer part is the top code (5 bits) and the depth code (x 32; the optical-depth factor's x0 x 4, 0 = off)
+  let tc = f32(u32(tw) & 31u);
+  let dc = f32(u32(tw) >> 5u);
   let top = select(1.0, tc * 0.03125, tc > 0.0);
   let q0 = depths.y / x;
   let u = clamp((q0 - ramp) / max(top - ramp, 0.001), 0.0, 1.0);
@@ -412,7 +415,7 @@ fn vdbFrameDiffusionBeam(depths: vec3f, rampWord: f32) -> f32 {
   let s = max(1.0 - a, 0.0);
   let p = (3.0 * t * s) / (q * q - 1.0);
   let k = (1.0 + 2.0 / (3.0 * t)) / (1.0 + (2.0 * q) / (3.0 * t));
-  return w * max(p * (exp(-x) - k * exp(-q * x)), 0.0);
+  return select(1.0, x / (x + dc * 0.25), dc > 0.0) * w * max(p * (exp(-x) - k * exp(-q * x)), 0.0);
 }
 // K7.4b-a: frameShadowTransmittance with the beam term (beam: the internal diffusionBeam, diffusion only):
 // total = max(his total, direct + vdbFrameDiffusionBeam)

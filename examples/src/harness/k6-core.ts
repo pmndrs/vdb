@@ -336,8 +336,9 @@ const DIFFUSION_BEAM = params.get("beam") === "1";
 const BEAM_SCALE = Number(params.get("beamScale") ?? 1);
 const BEAM_RAMP = Math.min(127, Math.max(1, Math.round(Number(params.get("beamRamp") ?? 0.25) * 128))) / 128;
 const BEAM_TOP = Number(params.get("beamTop") ?? 1); // K7.4b-a4 `?beamTop=`: the ramp top (internal diffusionBeamTop, default 1); `?mutate=beam-falloff`: the twins keep top 1
-const twinBeam = (mutate: string): boolean | { scale: number; ramp: number; top: number } => (DIFFUSION_BEAM && MUTATE !== mutate ? { scale: BEAM_SCALE, ramp: MUTATE === "beam-ramp" || MUTATE === "ms-beam-ramp" ? 0.75 : BEAM_RAMP, top: MUTATE === "beam-top" ? 1 : BEAM_TOP } : false);
-const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, diffusionBeamScale: BEAM_SCALE, diffusionBeamRamp: BEAM_RAMP, diffusionBeamTop: BEAM_TOP, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
+const BEAM_DEPTH = Number(params.get("beamDepth") ?? 0); // K7.4b-a6 `?beamDepth=`: the optical-depth factor x / (x + x0) (internal diffusionBeamDepth, default 0 = off); `?mutate=beam-depth`: the twins keep it off
+const twinBeam = (mutate: string): boolean | { scale: number; ramp: number; top: number; depth: number } => (DIFFUSION_BEAM && MUTATE !== mutate ? { scale: BEAM_SCALE, ramp: MUTATE === "beam-ramp" || MUTATE === "ms-beam-ramp" ? 0.75 : BEAM_RAMP, top: MUTATE === "beam-top" ? 1 : BEAM_TOP, depth: MUTATE === "beam-depth" ? 0 : BEAM_DEPTH } : false);
+const MS_SETTINGS = { multipleScattering: MS_MODE, msExit: MS_EXIT, diffusionBeam: DIFFUSION_BEAM, diffusionBeamScale: BEAM_SCALE, diffusionBeamRamp: BEAM_RAMP, diffusionBeamTop: BEAM_TOP, diffusionBeamDepth: BEAM_DEPTH, ...OCTAVE_SETTINGS, multiScaleEdge: (params.get("edge") ?? "zero") as "zero" | "clamp", multiScaleLevels: Number(params.get("levels") ?? 6), multiScaleSigma: (params.get("sigma") === "paper" ? "paper" : "his") as "his" | "paper", mlpRuntime: (params.get("mlpRuntime") === "packed" ? "packed" : "generic") as "generic" | "packed", mlpReach: (params.get("mlpReach") === "world" ? "world" : "grid") as "grid" | "world", mlpFeatures: (params.get("mlpFeatures") === "cubic" ? "cubic" : "voxel") as "voxel" | "cubic" };
 // K7.4d-a `?mlpFeatures=cubic`: the cubic feature chain (`mlpFeatures`, internal). `?squash=<s>` scales the frame probes'
 // volumes by s along world y, so the last cascade gets non-cubic voxels (0.3: 1 x 1/4 x 1 of the largest side); without it
 // the probe's voxels are cubes and 'cubic' is the K6.3 chain. The twin computes the reduction from the cascade's voxel
@@ -896,6 +897,9 @@ const WGSL_PATCHES: Record<string, [string, string]> = {
   "wgsl-beam-ramp": ["vec2f(vdbFrame.spectral.w, vdbFrame.camera.w * 0.0078125)", "vec2f(vdbFrame.spectral.w, 0.75)"],
   "wgsl-ms-beam-ramp": ["vdbFrameMultiScaleBeamRamp(ms.levelOffset)", "0.75"],
   "wgsl-beam-top": ["max(top - ramp, 0.001)", "max(1.0 - ramp, 0.001)"],
+  // K7.4b-a6: the march ignores its depth code / the lookup ignores its depth bits
+  "wgsl-beam-depth": ["let dc = f32(u32(tw) >> 5u);\n  let top", "let dc = 0.0;\n  let top"],
+  "wgsl-ms-beam-depth": ["let dc = f32(u32(tw) >> 5u);\n    let top", "let dc = 0.0;\n    let top"],
   "wgsl-ms-beam": ["(ms.levelOffset & 256u) != 0u", "(ms.levelOffset & 256u) == 256u && false"],
   "wgsl-ms-channel": ["let e = (s0.e + s1.e + s2.e + s3.e + s4.e) * 0.2;", "let e = (s0.e + s1.e + s2.e + s3.e + s4.e).yyy * 0.2;"],
   // issue #2 step 2 (`&density=stochastic`): the swapped voxel pick; one key per volume; the seed off by one
