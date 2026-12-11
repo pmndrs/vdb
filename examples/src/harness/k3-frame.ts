@@ -770,7 +770,6 @@ async function main(): Promise<void> {
   if (params.has("beamScale")) Object.assign(s, { diffusionBeamScale: Number(params.get("beamScale")) });
   if (params.has("beamRamp")) Object.assign(s, { diffusionBeamRamp: Number(params.get("beamRamp")) });
   if (params.has("beamTop")) Object.assign(s, { diffusionBeamTop: Number(params.get("beamTop")) });
-  if (params.has("beamDepth")) Object.assign(s, { diffusionBeamDepth: Number(params.get("beamDepth")) }); // K7.4b-a6
   result.backend = "core";
   Object.assign(frameRenderer.settings, {
     width: FROXELS[0],

@@ -44,7 +44,7 @@
 
 import { vdbFloatToHalf } from "../nanovdb/half.js";
 import { VDBToolsError } from "../errors.js";
-import { vdbFrameBeamDepth, vdbFrameBeamParamsQuantized, vdbFrameDiffusionBeam, type VDBFrameBeam, type Vec2, type Vec3 } from "./index.js";
+import { vdbFrameBeamParamsQuantized, vdbFrameDiffusionBeam, type VDBFrameBeam, type Vec2, type Vec3 } from "./index.js";
 
 /** Most levels (base included) the layout takes: level 7 is 128 voxels. */
 export const VDB_FRAME_MULTI_SCALE_MAX_LEVELS = 8;
@@ -379,7 +379,7 @@ export function vdbFrameMultiScaleLight(
   const scattered = Math.max(Math.exp(-total) - Math.exp(-depths[0]), 0);
   // K7.4b-a2: the march's total = max(his total, direct + beam), so the scattered light is at least the beam
   const [bs, ramp, beamTop] = vdbFrameBeamParamsQuantized(grid.beam); // K7.4b-a3: a number is the strength; a6: as the params word stores them
-  return bs > 0 && g > 0 ? Math.max(scattered, bs * vdbFrameDiffusionBeam(depths, ramp, beamTop, vdbFrameBeamDepth(grid.beam))) : scattered;
+  return bs > 0 && g > 0 ? Math.max(scattered, bs * vdbFrameDiffusionBeam(depths, ramp, beamTop)) : scattered;
 }
 
 /**

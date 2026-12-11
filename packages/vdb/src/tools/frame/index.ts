@@ -253,24 +253,13 @@ export function vdbFrameShadowMarchDepth(depths: Vec3, multipleScattering: numbe
 const VDB_FRAME_BEAM_RAMP = 0.25;
 
 /** K7.4b-a3: the beam setting of the twins: off / on, a strength, or a strength and the start `ramp` of the q weight (default 0.25 since D54). */
-export type VDBFrameBeam = boolean | number | { scale?: number; ramp?: number; top?: number; depth?: number };
+export type VDBFrameBeam = boolean | number | { scale?: number; ramp?: number; top?: number };
 /** K7.4b-a3: [strength, ramp start, ramp top] of a {@link VDBFrameBeam} (strength 0 = off; top 1 = the K7.4b-a3 ramp, K7.4b-a4). */
 export function vdbFrameBeamParams(beam: VDBFrameBeam | undefined): [number, number, number] {
   if (beam === true) return [1, VDB_FRAME_BEAM_RAMP, 1];
   if (!beam) return [0, VDB_FRAME_BEAM_RAMP, 1];
   if (typeof beam === "number") return [beam, VDB_FRAME_BEAM_RAMP, 1];
   return [beam.scale ?? 1, beam.ramp ?? VDB_FRAME_BEAM_RAMP, beam.top ?? 1];
-}
-/**
- * K7.4b-a6 (internal `diffusionBeamDepth`): the depth scale x0 of the beam strength's optical-depth factor x / (x + x0), x the
- * march's extinction depth; 0 = off (factor 1, byte-identical). Quantized to 1/4 (6 bits: 0.25 ... 15.75), as the shaders read it.
- */
-export function vdbFrameBeamDepthCode(depth: number | undefined): number {
-  return Math.min(63, Math.max(0, Math.round((depth ?? 0) * 4)));
-}
-/** K7.4b-a6: the (quantized) depth scale of a {@link VDBFrameBeam}; 0 = off. */
-export function vdbFrameBeamDepth(beam: VDBFrameBeam | undefined): number {
-  return typeof beam === "object" && beam !== null ? vdbFrameBeamDepthCode(beam.depth) / 4 : 0;
 }
 /**
  * K7.4b-a6: the beam parameters as the 'multi-scale' params word stores them: strength x 512 (11 bits, at most 4; 1 stays
@@ -299,7 +288,7 @@ export function vdbFrameBeamTopCode(top: number | undefined): number {
  * smoothstep(ramp, 1, q) (ramp 0.25 by default since D54; 0.75 before), so it acts only where his total adds little or nothing (V228: q ≥ 1 adds nothing) and is 0
  * at albedo 1 (q = 0). q within 0.01 of 1 is moved to 1.01 (as 'two-sided' moves k).
  */
-export function vdbFrameDiffusionBeam(depths: Vec3, ramp = VDB_FRAME_BEAM_RAMP, top = 1, depth = 0): number {
+export function vdbFrameDiffusionBeam(depths: Vec3, ramp = VDB_FRAME_BEAM_RAMP, top = 1): number {
   const x = depths[0];
   if (!(x > 1e-4)) return 0;
   const q0 = depths[1] / x;
@@ -316,11 +305,7 @@ export function vdbFrameDiffusionBeam(depths: Vec3, ramp = VDB_FRAME_BEAM_RAMP, 
   const s = Math.max(1 - a, 0);
   const p = (3 * t * s) / (q * q - 1);
   const k = (1 + 2 / (3 * t)) / (1 + (2 * q) / (3 * t));
-  // K7.4b-a6: the strength grows with the light ray's extinction depth, x / (x + x0) (thin media scatter less than the
-  // thick bunny the flat weight was fitted on); depth 0 = off
-  const dc = vdbFrameBeamDepthCode(depth);
-  const rel = dc > 0 ? x / (x + dc / 4) : 1;
-  return rel * w * Math.max(p * (Math.exp(-x) - k * Math.exp(-q * x)), 0);
+  return w * Math.max(p * (Math.exp(-x) - k * Math.exp(-q * x)), 0);
 }
 
 /**
@@ -333,7 +318,7 @@ export function vdbFrameShadowTransmittance(depths: Vec3, multipleScattering: nu
   const total = Math.exp(-vdbFrameShadowDepth(depths, multipleScattering));
   // K7.4b-a3: `beam` a number is the strength (true = 1); an object also moves the ramp's start
   const [scale, ramp, top] = vdbFrameBeamParams(beam);
-  return [direct, scale > 0 && multipleScattering > 0 ? Math.max(total, direct + scale * vdbFrameDiffusionBeam(depths, ramp, top, vdbFrameBeamDepth(beam))) : total];
+  return [direct, scale > 0 && multipleScattering > 0 ? Math.max(total, direct + scale * vdbFrameDiffusionBeam(depths, ramp, top)) : total];
 }
 
 /** frameShadowOpticalDepth: the optical depth back from the octave shadow value 1 / (1 + τ). */

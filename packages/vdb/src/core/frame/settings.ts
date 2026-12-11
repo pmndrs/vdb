@@ -275,12 +275,6 @@ export interface VDBFrameInternalSettings extends VDBFrameSettings {
    * strength at mid and high albedo (q 0.4 at albedo 0.9), with `diffusionBeamScale` as the strength there. Quantized to 1/32.
    */
   diffusionBeamTop: number;
-  /**
-   * K7.4b-a6 (internal): the beam strength's optical-depth factor x / (x + x0) with x the light ray's extinction depth and
-   * x0 this value (0 = off, factor 1, byte-identical; quantized to 1/4, at most 15.75). Thin and HG media (extinction 20) want
-   * ~0.5 of the strength the thick dual-lobe bunny (extinction 100) wants.
-   */
-  diffusionBeamDepth: number;
 }
 
 /** The ramp start the shaders read (camera.w, units of 1/128): 32 = 0.25 (D54), 96 = 0.75. */
@@ -290,10 +284,9 @@ export function vdbFrameBeamRampCode(s: { diffusionBeamRamp?: number }): number 
 }
 
 /** The ramp word the march shaders read (camera.w): the ramp code plus 128 x the top code (K7.4b-a4; 0 = top 1, the plain ramp code). */
-export function vdbFrameBeamWord(s: { diffusionBeamRamp?: number; diffusionBeamTop?: number; diffusionBeamDepth?: number }): number {
+export function vdbFrameBeamWord(s: { diffusionBeamRamp?: number; diffusionBeamTop?: number }): number {
   const c = Math.min(32, Math.max(1, Math.round((s.diffusionBeamTop ?? 1) * 32)));
-  // K7.4b-a6: + 128 x 32 x the depth code (0 = off) above the top code
-  return vdbFrameBeamRampCode(s) + (c === 32 ? 0 : 128 * c) + 4096 * Math.min(63, Math.max(0, Math.round((s.diffusionBeamDepth ?? 0) * 4)));
+  return vdbFrameBeamRampCode(s) + (c === 32 ? 0 : 128 * c);
 }
 
 /** The beam term's factor the shaders read: 0 off, else `diffusionBeamScale` (K7.4b-a3). */
@@ -363,7 +356,6 @@ export function vdbFrameDefaultInternalSettings(): VDBFrameInternalSettings {
     diffusionBeamScale: 1,
     diffusionBeamRamp: 0.25,
     diffusionBeamTop: 1,
-    diffusionBeamDepth: 0,
     occlusion: true,
     ambientOcclusion: true,
     ambientOcclusionPairs: 4,
