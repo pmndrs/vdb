@@ -364,8 +364,9 @@ test("G13c-a1 jitter accumulation: 16 jittered frames are the 4x4 supersampled f
 // velocity must not be worse there either.
 test("G13c-a1a upscaler in motion: the hit's velocity keeps a moving frame closer to the supersampled one than the plain frame, the proxy's does not", async ({ page }) => {
   test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
-  test.setTimeout(1_800_000);
-  const r = await run(page, `?scene=teapot&sparkle=4&sparkleArms=base,u16_m10,u16_p_m10,t16_m10,t16_v_m10&sparkleOffsets=1${MUTATE_QUERY}`, 1_700_000);
+  // 25 min on a CI runner (2026-12-08), over 28 min on a slower one (2026-12-11: two timeouts, shard past 90 min).
+  test.setTimeout(3_000_000);
+  const r = await run(page, `?scene=teapot&sparkle=4&sparkleArms=base,u16_m10,u16_p_m10,t16_m10,t16_v_m10&sparkleOffsets=1${MUTATE_QUERY}`, 2_900_000);
   const detail = detailOf({ ...r, sparkleImages: undefined });
   expect(r.error, detail).toBeUndefined();
   expect(r.uncaptured, detail).toEqual([]);
