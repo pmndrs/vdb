@@ -332,16 +332,16 @@ const MS_EXIT_TWIN = MUTATE === "ms-exit" ? 0 : MS_EXIT_CODE;
 // K7.4b-a `?beam=1`: the internal diffusionBeam (the 1D diffusion total's beam term); `?mutate=beam`: the twins without it
 // (set explicitly: off without `?beam=1` although the renderer's default is on since D45, so the K7.4b rows stay as they were)
 const DIFFUSION_BEAM = params.get("beam") === "1";
-// K7.4b-a3 `?beamScale=` / `?beamRamp=`: the internal strength and ramp start (default 1 and 0.25 since D54; the ramp is quantized to 1/128 as the shaders read it);
+// K7.4b-a3 `?beamScale=` / `?beamRamp=`: the internal strength and ramp start (default 0.7 and 0.01 since D59 (K7.4b-a7); the ramp is quantized to 1/128 as the shaders read it);
 // `?mutate=beam-ramp`: the twins keep the default ramp, `wgsl-beam-ramp` / `wgsl-ms-beam-ramp`: the kernels do
-const BEAM_SCALE = Number(params.get("beamScale") ?? 1);
-const BEAM_RAMP = Math.min(127, Math.max(1, Math.round(Number(params.get("beamRamp") ?? 0.25) * 128))) / 128;
-const BEAM_TOP = Number(params.get("beamTop") ?? 1); // K7.4b-a4 `?beamTop=`: the ramp top (internal diffusionBeamTop, default 1); `?mutate=beam-falloff`: the twins keep top 1
-// K7.4b-a6 `?beamThin=` / `?beamThick=`: the strength's thin-medium factor (internal diffusionBeamThin / Thick, default 1 = off, 100);
+const BEAM_SCALE = Number(params.get("beamScale") ?? 0.7);
+const BEAM_RAMP = Math.min(127, Math.max(1, Math.round(Number(params.get("beamRamp") ?? 0.01) * 128))) / 128;
+const BEAM_TOP = Number(params.get("beamTop") ?? 0.4); // K7.4b-a4 `?beamTop=`: the ramp top (internal diffusionBeamTop, default 0.4); `?mutate=beam-falloff`: the twins keep top 1
+// K7.4b-a6 `?beamThin=` / `?beamThick=`: the strength's thin-medium factor (internal diffusionBeamThin / Thick, default 0.75 and 100);
 // the twins take the strength the renderer computes from the probe's volumes (`BEAM_E`: their largest extinction); `?mutate=beam-thin`: the twins keep the plain strength
-const BEAM_THIN = Number(params.get("beamThin") ?? 1);
+const BEAM_THIN = Number(params.get("beamThin") ?? 0.75);
 const BEAM_THICK = Number(params.get("beamThick") ?? 100);
-const BEAM_MS = Number(params.get("beamMs") ?? 1); // K7.4b-a6 `?beamMs=`: the 'multi-scale' lookup's own factor (internal diffusionBeamMs); `?mutate=beam-ms`: the twin keeps 1
+const BEAM_MS = Number(params.get("beamMs") ?? 1.3); // K7.4b-a6 `?beamMs=`: the 'multi-scale' lookup's own factor (internal diffusionBeamMs); `?mutate=beam-ms`: the twin keeps 1
 let BEAM_E = 0;
 const setBeamExtinction = (ps: Partial<VDBFrameVolumeParams>[]): void => {
   BEAM_E = Math.max(...ps.map((p) => (p.extinction ?? 100) * (SPECTRAL ? Math.max(...(p.extinctionScale ?? [1, 1, 1])) : 1)));
