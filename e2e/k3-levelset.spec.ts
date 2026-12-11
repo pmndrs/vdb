@@ -276,7 +276,8 @@ test("G13c glass behind glass: backdrop 'object' lets a glass level set see the 
 test("G13c specular antialiasing: the clearcoat's 1x linear image is closer to a supersampled one, its extreme pixels gone", async ({ page }) => {
   test.skip(!has("vdb-samples/utahteapot.vdb"), "fixtures/vdb-samples/utahteapot.vdb missing (pnpm fixtures:vdb-samples)");
   test.setTimeout(900_000);
-  const r = await run(page, `?scene=teapot&sparkle=4${MUTATE_QUERY}`);
+  // ~350 s on a CI runner: the default 400 s page wait timed out on slower runners (three tries pushed shard 4 past 90 min).
+  const r = await run(page, `?scene=teapot&sparkle=4${MUTATE_QUERY}`, 850_000);
   const detail = detailOf(r);
   expect(r.error, detail).toBeUndefined();
   expect(r.uncaptured, detail).toEqual([]);
