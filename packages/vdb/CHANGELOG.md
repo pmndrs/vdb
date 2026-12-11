@@ -73,6 +73,8 @@ All notable changes to `@pmndrs/vdb` are documented here. The format follows
 
 ### Fixed
 
+- Froxel renderer: `update({ timestampWrites })` (and `passHook.timestampWrites` in `./three`) now writes the beginning timestamp on the first compute pass the update opens and the end timestamp on every pass it opens (the last one stays), instead of two empty bracket passes. Chrome 159 left the empty end pass at 0 (`gpuFrameMs` about -9.7e7) and no longer ordered passes. An update that opens no pass still writes the two empty passes (K6.T-b, #84).
+
 - Froxel renderer on Metal (#78, K6.S2a, V480): with `temporal` on, the first write into a history texture made in the
   same update could be silently lost (about 2 page loads in 3 on Chrome for Testing 151 / Apple M5 Pro), so the next
   frame blended a zero history (whole-image bias +40 % or more, 15 to 18 dB, decaying over about 16 frames). A new

@@ -1577,3 +1577,4 @@ From v1; details in docs/archive/handoffs/.
   (twins keep ramp 0.75) is degenerate above the new top 0.4 and stops failing. k6-core's `?beam=` still defaults to OFF; its
   `?beamScale=` etc. default to the library's. Of the 95 k6-frames only 4 move (albedo < 1 with diffusion-class scattering);
   the K3.9 and demo goldens do not run the beam at albedo < 1, so no Docker retake was needed.
+- K6.T-b (#84): on Chrome 159 (Metal) empty compute passes that carry only `timestampWrites` read 0 or come out unordered (independent passes overlap), so a bracket of empty passes is useless. The core writes the begin on the update's first kernel pass and the end on every kernel pass (a later write to the same query index wins; one encoder may write an index in several passes). An update that opens no pass still uses the empty pair: its `gpuFrameMs` means nothing.
